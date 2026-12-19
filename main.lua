@@ -74,7 +74,7 @@ do
 end
 
 local DH = {
-	Version        = "2.5",
+	Version        = "2.6",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
@@ -4577,6 +4577,7 @@ do
 		end
 		local npcName = tostring(model:GetAttribute("NPCName") or "")
 		if npcName == "Civilian" or npcName == "Hair Stylist" or model.Name == "DemonHairdresser" then return false end
+		if model:GetAttribute("EscortStalkActive") ~= nil and myRace == "Human" then return false end
 
 		local hum = model:FindFirstChildOfClass("Humanoid")
 		local hrp = model:FindFirstChild("HumanoidRootPart")
@@ -5849,6 +5850,13 @@ do
 		_eyePos          = nil,
 		_eyeDest         = nil,
 		_lastEyeSend     = 0,
+		_flightKeyW      = false,
+		_flightKeySpace  = false,
+		_flightStallPos  = nil,
+		_flightStallAt   = 0,
+		_lastFlightJump  = 0,
+		_lastFlightUnstk = 0,
+		_lastSpectateClk = 0,
 		-- Payload state
 		_lastGreenSend   = 0,
 		_lastDropSend    = 0,
@@ -6175,16 +6183,17 @@ do
 		local seen = {}
 		local myRace = myChar and myChar:GetAttribute("Race") or "Human"
 
-		local function pushMarker(pos, kind, targetInst, sourceName)
+		local function pushMarker(pos, kind, targetInst, sourceName, camSubject)
 			if not pos or pos.Y < -500 or pos.Y > 3000 then return end
 			local key = ("%d_%d_%d_%s"):format(math.floor(pos.X / 4), math.floor(pos.Y / 4), math.floor(pos.Z / 4), tostring(kind or ""))
 			if seen[key] then return end
 			seen[key] = true
 			list[#list + 1] = {
-				pos    = pos,
-				kind   = tostring(kind or "Objective"),
-				target = targetInst,
-				name   = tostring(sourceName or "marker"),
+				pos        = pos,
+				kind       = tostring(kind or "Objective"),
+				target     = targetInst,
+				name       = tostring(sourceName or "marker"),
+				camSubject = camSubject,
 			}
 		end
 
@@ -6213,12 +6222,14 @@ do
 			end
 		end
 
-		-- 2. WorldMarkers CollectionService tags (verified from WorldMarkers.luau:243-245)
+		-- 2. WorldMarkers CollectionService tags (verified from WorldMarkers.luau:142-153, 243-245)
 		local propsFolder = Workspace:FindFirstChild("Props")
+		local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
 		local tags = (myRace == "Demon") and { "stalkerOnly", "marker" } or { "slayerOnly", "marker" }
 		for _, tag in ipairs(tags) do
 			for _, gui in ipairs(CollectionService:GetTagged(tag)) do
-				if gui:IsA("BillboardGui") and gui:IsDescendantOf(Workspace) and gui.PlayerToHideFrom ~= LocalPlayer then
+				local inValidRoot = gui:IsDescendantOf(Workspace) or (playerGui and gui:IsDescendantOf(playerGui))
+				if gui:IsA("BillboardGui") and inValidRoot and gui.PlayerToHideFrom ~= LocalPlayer then
 					local par = gui.Parent
 					-- Skip dead demon/slayer corpses moved into Workspace.Props (verified live in Tokyo Escort!)
 					if propsFolder and par and par:IsDescendantOf(propsFolder) then
@@ -6242,7 +6253,7 @@ do
 							local p = target:FindFirstChild("HumanoidRootPart") or target.PrimaryPart or target:FindFirstChildWhichIsA("BasePart", true)
 							if p then pos = p.Position end
 						end
-					elseif adr then
+					elseif adr and adr:IsDescendantOf(Workspace) then
 						if adr:IsA("BasePart") then pos = adr.Position
 						elseif adr:IsA("Attachment") then pos = adr.WorldPosition
 						elseif adr:IsA("Model") then
@@ -6260,7 +6271,7 @@ do
 							kind = "Objective"
 						end
 					end
-					pushMarker(pos, kind, target, gui.Name)
+					pushMarker(pos, kind, target, gui.Name, gui:GetAttribute("MarkerCameraSubject"))
 				end
 			end
 		end
@@ -6621,9 +6632,10 @@ do
 			local probe = vPos + dir * math.min(12, math.max(3.5, clearDist * 0.75))
 			local fl = Workspace:Raycast(probe + Vector3.new(0, 6, 0), Vector3.new(0, -28, 0), rp)
 			if fl and math.abs(fl.Position.Y - vPos.Y) <= 14 then
-				local score = clearDist * 2.0
-				-- Bonus for corridors that open into a perpendicular street within 6..24 studs (L-turn exits!)
-				if clearDist >= 8 then
+				local score = clearDist * 2.5
+				-- Bonus for short/walled alleys that open into a perpendicular street (L-turn exits!),
+				-- without outscoring an already wide-open straight road (clearDist >= 36)
+				if clearDist >= 8 and clearDist < 36 then
 					local leftD = Vector3.new(-dir.Z, 0, dir.X)
 					local rightD = Vector3.new(dir.Z, 0, -dir.X)
 					local cornerD = math.min(20, math.max(6, clearDist - 2.5))
@@ -6634,14 +6646,15 @@ do
 					local cR = hR and hR.Distance or 30
 					local maxSide = math.max(cL, cR)
 					if maxSide >= 16 then
-						score += 38.0 + math.min(maxSide, 30) * 0.8
-						-- Extra bonus if the side opening heads toward goal!
+						score += 28.0 + math.min(maxSide, 30) * 0.6
 						local bestSideDir = (cL >= cR) and leftD or rightD
 						score += bestSideDir:Dot(goalDir) * 14.0
 					end
 				end
-				-- Mild bonus for general direction of goal ONLY when reasonably clear (>18 st)
-				if clearDist >= 18 then
+				-- Goal alignment bonus scales up on open roads
+				if clearDist >= 24 then
+					score += dir:Dot(goalDir) * 18.0
+				elseif clearDist >= 16 then
 					score += dir:Dot(goalDir) * 8.0
 				end
 				-- Penalize reversing 180-deg straight back down the alley we just walked
@@ -6983,17 +6996,64 @@ do
 	end
 
 	-- ========================================================================
-	-- CROW DISPATCH & DEMON EYE RECON AUTO-PILOT
+	-- CROW DISPATCH & DEMON EYE RECON CONFLICT-FREE NATIVE AUTO-PILOT
+	-- Verified against CrowMissionClient.luau & DemonEyeReconClient.luau:
+	--   - Primary mode drives the game's own client controller via CurrentCamera +
+	--     VirtualInputManager (W / Space) so ONLY ONE clean crowPosition/eyePosition
+	--     stream is sent to server (eliminates 2-stream rubber-banding!).
+	--   - Direct remote fallback runs ONLY if VirtualInputManager is unavailable.
 	-- ========================================================================
+	local function setFlightKey(keyCode, isDown)
+		if not VirtualInputMgr then return end
+		if keyCode == Enum.KeyCode.W then
+			if AutoMission._flightKeyW == isDown then return end
+			AutoMission._flightKeyW = isDown
+		elseif keyCode == Enum.KeyCode.Space then
+			if AutoMission._flightKeySpace == isDown then return end
+			AutoMission._flightKeySpace = isDown
+		end
+		pcall(function()
+			VirtualInputMgr:SendKeyEvent(isDown, keyCode, false, game)
+		end)
+	end
+
+	local function releaseFlightKeys()
+		setFlightKey(Enum.KeyCode.W, false)
+		setFlightKey(Enum.KeyCode.Space, false)
+		AutoMission._flightStallPos = nil
+	end
+
+	local function tryClickFlightUnstuck(isCrow, now)
+		if (now - AutoMission._lastFlightUnstk) < 5.5 then return end
+		local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+		local hud = pg and pg:FindFirstChild("HUD_Stay_Inset")
+		local holder = hud and hud:FindFirstChild(isCrow and "CrowUnstuck" or "EyeUnstuck")
+		local btn = holder and holder:FindFirstChild("Unstuck")
+		if btn and btn:IsA("GuiButton") and holder.Visible then
+			AutoMission._lastFlightUnstk = now
+			fireGuiButton(btn)
+		end
+	end
+
 	local function stepRemoteFlight(isCrow, cdt, now, markers)
 		local active = isCrow and AutoMission._crowActive or AutoMission._eyeActive
 		local frozen = isCrow and AutoMission._crowFrozen or AutoMission._eyeFrozen
-		if not active or frozen then return false end
+		if not active or frozen then
+			releaseFlightKeys()
+			return false
+		end
 
+		-- Discover destination: (1) event arg, (2) MarkerCameraSubject match, (3) CrowDelivery, (4) markers[1]
 		local dest = isCrow and AutoMission._crowDest or AutoMission._eyeDest
 		if not dest then
-			-- Fallback destination discovery from Workspace.CrowDelivery or mission markers
-			if isCrow then
+			local wantSubj = isCrow and "CrowCamTarget" or "EyeCamTarget"
+			for _, mk in ipairs(markers) do
+				if mk.camSubject == wantSubj then
+					dest = mk.pos
+					break
+				end
+			end
+			if (not dest) and isCrow then
 				local cdFolder = Workspace:FindFirstChild("CrowDelivery")
 				if cdFolder then
 					local p = cdFolder:FindFirstChildWhichIsA("BasePart", true)
@@ -7003,28 +7063,100 @@ do
 			if (not dest) and #markers > 0 then
 				dest = markers[1].pos
 			end
-			if not dest then return false end
+			if not dest then
+				releaseFlightKeys()
+				return false
+			end
 			if isCrow then AutoMission._crowDest = dest else AutoMission._eyeDest = dest end
 		end
 
 		local thrown = Workspace:FindFirstChild("Thrown")
-		local modelName = isCrow and "CrowMission_ActiveCrow" or "DemonEyeRecon_ActiveEye"
+		-- Exact verified model names (CrowMissionClient.luau:168, DemonEyeReconClient.luau:512)
+		local modelName = isCrow and "CrowMission_ActiveCrow" or "DemonEyeRecon_Active"
 		local activeModel = thrown and thrown:FindFirstChild(modelName)
 		local prim = activeModel and (activeModel.PrimaryPart or activeModel:FindFirstChildWhichIsA("BasePart", true))
+		local camTarget = Workspace:FindFirstChild(isCrow and "CrowCamTarget" or "EyeCamTarget")
+		local cam = Workspace.CurrentCamera
 
-		local curPos = (isCrow and AutoMission._crowPos) or (not isCrow and AutoMission._eyePos) or (prim and prim.Position)
+		local curPos = (prim and prim.Position)
+			or (camTarget and camTarget.Position)
+			or (isCrow and AutoMission._crowPos or AutoMission._eyePos)
 		if not curPos then
 			local char = LocalPlayer.Character
 			local hrp = char and char:FindFirstChild("HumanoidRootPart")
-			curPos = hrp and (hrp.Position + Vector3.new(0, 15, 0)) or dest
+			curPos = hrp and (hrp.Position + Vector3.new(0, isCrow and 15 or 2, 0)) or dest
 		end
 
 		local dx = dest.X - curPos.X
 		local dz = dest.Z - curPos.Z
 		local horizDist = math.sqrt(dx * dx + dz * dz)
-		local flySpeed = isCrow and 96 or 65 -- strictly below CrowMissionClient's 120 st/s clamp
-		local step = flySpeed * cdt
 
+		-- PRIMARY CONFLICT-FREE MODE: drive CrowMissionClient / DemonEyeReconClient natively via Camera + VIM!
+		if VirtualInputMgr and cam and (prim or camTarget) then
+			if isCrow then AutoMission._crowPos = curPos else AutoMission._eyePos = curPos end
+
+			local hDir = (horizDist > 0.5) and Vector3.new(dx / horizDist, 0, dz / horizDist) or Vector3.new(0, 0, -1)
+			local lookTarget
+			if isCrow then
+				local surfHere = Movement.resolveGroundSurfaceY(curPos.X, curPos.Z, math.max(curPos.Y, dest.Y)) or curPos.Y
+				local aheadP = curPos + hDir * math.min(35, horizDist)
+				local surfAhead = Movement.resolveGroundSurfaceY(aheadP.X, aheadP.Z, math.max(curPos.Y, dest.Y)) or surfHere
+				local maxSurf = math.max(surfHere, surfAhead)
+				if horizDist > 75 then
+					-- High safe cruise over all buildings/trees
+					local cruiseY = math.max(maxSurf + 42, dest.Y + 32)
+					lookTarget = Vector3.new(dest.X, cruiseY, dest.Z)
+					setFlightKey(Enum.KeyCode.Space, curPos.Y < (maxSurf + 18))
+				else
+					-- Smooth dive straight into arrival cylinder (distance <= 30 triggers native crowArrived!)
+					lookTarget = Vector3.new(dest.X, math.max(dest.Y + 6, maxSurf + 8), dest.Z)
+					setFlightKey(Enum.KeyCode.Space, false)
+				end
+			else
+				-- DemonEye ground runner: aim horizontally toward destination, hop over curbs/obstacles
+				lookTarget = Vector3.new(dest.X, curPos.Y, dest.Z)
+				setFlightKey(Enum.KeyCode.Space, false)
+			end
+
+			local camDir = (lookTarget - curPos)
+			if camDir.Magnitude > 0.2 then
+				local u = camDir.Unit
+				pcall(function()
+					cam.CFrame = CFrame.lookAt(curPos - u * 12 + Vector3.new(0, 3, 0), curPos + u * 40)
+				end)
+			end
+			setFlightKey(Enum.KeyCode.W, horizDist > 8)
+
+			-- Stall detector: jump (DemonEye) or fire native CrowUnstuck / EyeUnstuck button
+			if not AutoMission._flightStallPos or (curPos - AutoMission._flightStallPos).Magnitude >= 3.0 then
+				AutoMission._flightStallPos = curPos
+				AutoMission._flightStallAt = now
+			else
+				local stalledFor = now - AutoMission._flightStallAt
+				if (not isCrow) and stalledFor >= 0.9 and (now - AutoMission._lastFlightJump) >= 1.1 then
+					AutoMission._lastFlightJump = now
+					pcall(function()
+						VirtualInputMgr:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+						task.delay(0.08, function()
+							pcall(function() VirtualInputMgr:SendKeyEvent(false, Enum.KeyCode.Space, false, game) end)
+						end)
+					end)
+				end
+				if stalledFor >= 3.5 then
+					tryClickFlightUnstuck(isCrow, now)
+					AutoMission._flightStallAt = now
+				end
+			end
+
+			requestStreamIfFar(dest, curPos, now)
+			AutoMission.Phase = isCrow and "CrowFly" or "EyeFly"
+			AutoMission.StatusText = ("%s native pilot (%dst)"):format(isCrow and "Crow Dispatch" or "Demon Eye", math.floor(horizDist))
+			return true
+		end
+
+		-- FALLBACK MODE (only if VirtualInputManager is unavailable on executor)
+		local flySpeed = isCrow and 96 or 42 -- strictly below Crow 120 / DemonEye 45 st/s client caps
+		local step = flySpeed * cdt
 		local nextX, nextZ
 		if horizDist <= step or horizDist <= 22 then
 			nextX, nextZ = dest.X, dest.Z
@@ -7036,7 +7168,7 @@ do
 		local surfY = Movement.resolveGroundSurfaceY(nextX, nextZ, math.max(curPos.Y, dest.Y))
 		local targetY = isCrow
 			and math.max((surfY or dest.Y) + 18, dest.Y + 12)
-			or ((surfY or dest.Y) + 3.5)
+			or ((surfY or dest.Y) + 0.8)
 		local nextY = curPos.Y + math.clamp(targetY - curPos.Y, -step, step)
 		local nextPos = Vector3.new(nextX, nextY, nextZ)
 
@@ -7060,7 +7192,7 @@ do
 				AutoMission._lastCrowSend = now
 				if CrowMissionEvent then
 					pcall(function() CrowMissionEvent:FireServer("crowPosition", nextPos) end)
-					if horizDist <= 28 then
+					if horizDist <= 30 then
 						pcall(function() CrowMissionEvent:FireServer("crowArrived") end)
 					end
 				end
@@ -7068,7 +7200,7 @@ do
 				AutoMission._lastEyeSend = now
 				if DemonEyeReconEvent then
 					pcall(function() DemonEyeReconEvent:FireServer("eyePosition", nextPos) end)
-					if horizDist <= 22 then
+					if horizDist <= 30 then
 						pcall(function() DemonEyeReconEvent:FireServer("eyeArrived") end)
 					end
 				end
@@ -7125,6 +7257,7 @@ do
 					AutoMission._crowDest   = typeof(b) == "Vector3" and b or nil
 				elseif cmd == "freezeCrow" then
 					AutoMission._crowFrozen = true
+					releaseFlightKeys()
 				elseif cmd == "resumeCrow" then
 					AutoMission._crowActive = true
 					AutoMission._crowFrozen = false
@@ -7135,6 +7268,7 @@ do
 					AutoMission._crowFrozen = false
 					AutoMission._crowPos    = nil
 					AutoMission._crowDest   = nil
+					releaseFlightKeys()
 				end
 			end))
 		end
@@ -7142,18 +7276,21 @@ do
 			_eyeHooked = true
 			DH.regConn(DemonEyeReconEvent.OnClientEvent:Connect(function(cmd, a, b)
 				if not DH.isAlive() then return end
-				if cmd == "startGroundMovement" or cmd == "resumeEye" then
+				-- Verified remote name from DemonEyeReconClient.luau:1018 ("startEye", NOT "startGroundMovement")
+				if cmd == "startEye" or cmd == "resumeEye" then
 					AutoMission._eyeActive = true
 					AutoMission._eyeFrozen = false
 					if typeof(a) == "Vector3" then AutoMission._eyePos = a end
 					if typeof(b) == "Vector3" then AutoMission._eyeDest = b end
 				elseif cmd == "freezeEye" then
 					AutoMission._eyeFrozen = true
+					releaseFlightKeys()
 				elseif cmd == "stopEye" then
 					AutoMission._eyeActive = false
 					AutoMission._eyeFrozen = false
 					AutoMission._eyePos    = nil
 					AutoMission._eyeDest   = nil
+					releaseFlightKeys()
 				end
 			end))
 		end
@@ -7190,6 +7327,7 @@ do
 			ensureRemoteHooks()
 		end
 		if not Cfg.autoMissionEnabled then
+			releaseFlightKeys()
 			AutoMission._needNoclip = false
 			AutoMission.Phase = "Off"
 			AutoMission.StatusText = "Off"
@@ -7200,8 +7338,9 @@ do
 		local cdt = math.clamp(dt or 0.016, 0.002, 0.08)
 		local curWorld = Movement.getCurrentWorld()
 
-		-- Guard 1: Non-playable lobby / Menu / Death World
-		if NON_PLAY_WORLDS[curWorld] then
+		-- Guard 1: Non-playable lobby / Menu / Death World / Tutorial
+		if NON_PLAY_WORLDS[curWorld] or Workspace:GetAttribute("MissionGamemode") == "Tutorial" then
+			releaseFlightKeys()
 			AutoMission._needNoclip = false
 			AutoMission.Phase = "Lobby"
 			AutoMission.StatusText = "Idle (" .. curWorld .. ")"
@@ -7210,6 +7349,7 @@ do
 
 		-- Guard 2: Server teleport in progress
 		if LocalPlayer:GetAttribute("Teleporting") == true then
+			releaseFlightKeys()
 			AutoMission._needNoclip = false
 			AutoMission._crowActive = false
 			AutoMission._eyeActive = false
@@ -7218,9 +7358,29 @@ do
 			return
 		end
 
+		-- Guard 2b: Co-op Mission Spectate auto-exit (verified from SpectateMission.luau:15-17)
+		do
+			local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+			local spec = pg and pg:FindFirstChild("Spectate")
+			if spec and spec:IsA("ScreenGui") and spec.Enabled then
+				local mainF = spec:FindFirstChild("Main")
+				local sendBack = mainF and mainF:FindFirstChild("SendBack")
+				if sendBack and sendBack:IsA("GuiButton") and sendBack.Visible and (now - AutoMission._lastSpectateClk) >= 1.5 then
+					AutoMission._lastSpectateClk = now
+					fireGuiButton(sendBack)
+					releaseFlightKeys()
+					AutoMission._needNoclip = false
+					AutoMission.Phase = "SpectateExit"
+					AutoMission.StatusText = "Exiting mission spectate..."
+					return
+				end
+			end
+		end
+
 		-- Guard 3: LoadingScreen / Spawn readiness (critical for clean Autoload!)
 		local loadBlocked, lsGui = isLoadingBlocking()
 		if loadBlocked then
+			releaseFlightKeys()
 			tryAutoSkipLoading(lsGui)
 			AutoMission._needNoclip = false
 			AutoMission.Phase = "Loading"
@@ -7230,6 +7390,7 @@ do
 
 		local char, hrp, hum = Adapter.getLocalCharacter()
 		if not char or not hrp or not hum or hum.Health <= 0 then
+			releaseFlightKeys()
 			AutoMission._needNoclip = false
 			AutoMission.Phase = "Respawn"
 			AutoMission.StatusText = "Waiting for character..."
@@ -7284,6 +7445,7 @@ do
 		-- MODE A: OVERWORLD QUEUE LOOP (not in a Mission Server & no active mission)
 		-- ====================================================================
 		if (not inMissionServer) and (not hasActiveMission) then
+			releaseFlightKeys()
 			AutoMission._crowActive = false
 			AutoMission._eyeActive = false
 			AutoMission._hadActiveMission = false
@@ -7471,20 +7633,26 @@ do
 		)
 		updateProgressAndWatchdog(progressSig, hrp, hasActiveMission, now)
 
-		-- Late-join recovery for CrowDispatch / DemonEyeRecon when autoload runs after startCrow/startGroundMovement
+		-- Late-join recovery for CrowDispatch / DemonEyeRecon when autoload runs after startCrow / startEye
+		-- Verified model & camera subject names (CrowMissionClient.luau:168,224; DemonEyeReconClient.luau:512,575)
 		local thrownF = Workspace:FindFirstChild("Thrown")
+		local curCamSubj = Workspace.CurrentCamera and Workspace.CurrentCamera.CameraSubject
 		if thrownF then
 			local activeCrow = thrownF:FindFirstChild("CrowMission_ActiveCrow")
 			if activeCrow and (not AutoMission._crowActive) and (not AutoMission._crowFrozen) then
-				AutoMission._crowActive = true
-				local cp = activeCrow.PrimaryPart or activeCrow:FindFirstChildWhichIsA("BasePart", true)
-				if cp then AutoMission._crowPos = cp.Position end
+				if (not curCamSubj) or curCamSubj.Name == "CrowCamTarget" then
+					AutoMission._crowActive = true
+					local cp = activeCrow.PrimaryPart or activeCrow:FindFirstChildWhichIsA("BasePart", true)
+					if cp then AutoMission._crowPos = cp.Position end
+				end
 			end
-			local activeEye = thrownF:FindFirstChild("DemonEyeRecon_ActiveEye")
+			local activeEye = thrownF:FindFirstChild("DemonEyeRecon_Active")
 			if activeEye and (not AutoMission._eyeActive) and (not AutoMission._eyeFrozen) then
-				AutoMission._eyeActive = true
-				local ep = activeEye.PrimaryPart or activeEye:FindFirstChildWhichIsA("BasePart", true)
-				if ep then AutoMission._eyePos = ep.Position end
+				if (not curCamSubj) or curCamSubj.Name == "EyeCamTarget" then
+					AutoMission._eyeActive = true
+					local ep = activeEye.PrimaryPart or activeEye:FindFirstChildWhichIsA("BasePart", true)
+					if ep then AutoMission._eyePos = ep.Position end
+				end
 			end
 		end
 
@@ -7514,15 +7682,29 @@ do
 		elseif action == "eye_fly" then
 			stepRemoteFlight(false, cdt, now, markers)
 			return
-		elseif action == "dialogue_advance" then
+		end
+
+		-- Release flight keys whenever not actively piloting Crow / DemonEye (unless legacy CartDrag needs W)
+		local inLegacyCartDrag = (action == "payload_pull") and pullingCart and (char:FindFirstChild("PauseCharacter") ~= nil) and (char:FindFirstChild("NoAutoRotate") ~= nil)
+		if not inLegacyCartDrag then
+			releaseFlightKeys()
+		end
+
+		if action == "dialogue_advance" then
 			stepMissionDialogue(now)
 			AutoMission.Phase = "Dialogue"
 			AutoMission.StatusText = ("%s: Advancing dialogue%s"):format(AutoMission.ActiveTitle, timerTag)
 			return
 		elseif action == "payload_drop_and_kill" and cartThreat then
-			if pullingCart and PayloadCartEvent and (now - AutoMission._lastDropSend) >= 0.8 then
-				AutoMission._lastDropSend = now
-				pcall(function() PayloadCartEvent:FireServer("drop") end)
+			if pullingCart then
+				if PayloadCartEvent and (now - AutoMission._lastDropSend) >= 0.5 then
+					AutoMission._lastDropSend = now
+					pcall(function() PayloadCartEvent:FireServer("drop") end)
+				end
+				-- Wait 1-2 frames for CharacterPulling + AlignPosition to release cleanly before diving underground
+				AutoMission.Phase = "PayloadDrop"
+				AutoMission.StatusText = ("%s: Dropping cart for ambush%s"):format(AutoMission.ActiveTitle, timerTag)
+				return
 			end
 			AutoMission._needNoclip = true
 			Movement.engageTargetModel(char, hrp, hum, cartThreat, cdt, Cfg.missionAutoAttack)
@@ -7592,6 +7774,9 @@ do
 		elseif action == "payload_pull" and cartModel and cartPart then
 			if pullingCart then
 				AutoMission._needNoclip = false
+				if inLegacyCartDrag then
+					setFlightKey(Enum.KeyCode.W, true)
+				end
 				if PayloadCartEvent and (now - AutoMission._lastGreenSend) >= 0.30 then
 					AutoMission._lastGreenSend = now
 					pcall(function() PayloadCartEvent:FireServer("onGreen", true, true) end)
@@ -7893,6 +8078,7 @@ do
 		DH.regConn(RunService.Heartbeat:Connect(stepMissionHeartbeat))
 
 		DH.regCleanup(function()
+			releaseFlightKeys()
 			AutoMission.Running = false
 			AutoMission._needNoclip = false
 			AutoMission._crowActive = false

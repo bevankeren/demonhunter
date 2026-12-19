@@ -417,6 +417,7 @@ do
 		end
 		local npcName = tostring(model:GetAttribute("NPCName") or "")
 		if npcName == "Civilian" or npcName == "Hair Stylist" or model.Name == "DemonHairdresser" then return false end
+		if model:GetAttribute("EscortStalkActive") ~= nil and myRace == "Human" then return false end
 
 		local hum = model:FindFirstChildOfClass("Humanoid")
 		local hrp = model:FindFirstChild("HumanoidRootPart")
