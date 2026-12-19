@@ -74,7 +74,7 @@ do
 end
 
 local DH = {
-	Version        = "2.1",
+	Version        = "2.2",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
@@ -4576,11 +4576,11 @@ do
 			return false
 		end
 		local npcName = tostring(model:GetAttribute("NPCName") or "")
-		if npcName == "Civilian" then return false end
+		if npcName == "Civilian" or npcName == "Hair Stylist" or model.Name == "DemonHairdresser" then return false end
 
 		local hum = model:FindFirstChildOfClass("Humanoid")
 		local hrp = model:FindFirstChild("HumanoidRootPart")
-		if not hum or not hrp or hum.Health <= 0 then return false end
+		if not hum or not hrp or hum.Health <= 0 or hum.MaxHealth >= 1000000 then return false end
 
 		if targetMode ~= "AllCombatNPC" then
 			local friendlyRace = model:GetAttribute("FriendlyToRace")
@@ -6488,7 +6488,35 @@ do
 		return bestP, bestPos
 	end
 
-	-- Async PathfindingService segment planner for Villager Escort (computes walkable street route around buildings!)
+	-- Street-only raycast (excludes Buildings/Roofs/Trees/Props so Escort navmesh NEVER climbs onto roofs!)
+	local function resolveStreetGroundY(x, z, refY)
+		local rp = RaycastParams.new()
+		rp.FilterType = Enum.RaycastFilterType.Exclude
+		rp.RespectCanCollide = true
+		local excl = {}
+		for _, n in ipairs({ "Live", "Thrown", "Heads", "NewTrees", "Yasu's_Stylized_Tree_Pack", "Props", "Brushables", "MapProps", "Clothes", "InvisibleWalls", "DarknessBarriers", "Debris", "SnowForest" }) do
+			local f = Workspace:FindFirstChild(n)
+			if f then excl[#excl + 1] = f end
+		end
+		local mapF = Workspace:FindFirstChild("Map")
+		if mapF then
+			local bld = mapF:FindFirstChild("Buildings")
+			if bld then excl[#excl + 1] = bld end
+			local loose = mapF:FindFirstChild("Loose Parts")
+			if loose then excl[#excl + 1] = loose end
+		end
+		if LocalPlayer.Character then excl[#excl + 1] = LocalPlayer.Character end
+		rp.FilterDescendantsInstances = excl
+		local topY = math.max((refY or 60) + 180, 450)
+		local hit = Workspace:Raycast(Vector3.new(x, topY, z), Vector3.new(0, -(topY + 400), 0), rp)
+		if hit then
+			return hit.Position.Y
+		end
+		return nil
+	end
+
+	-- Async PathfindingService street-only segment planner for Villager Escort
+	-- Uses AgentCanJump=false + Building/Loose-Parts exclusion + angle fan so VIP stays strictly on wide roads!
 	local function requestEscortPathAsync(fromPos, areaPos, now)
 		if AutoMission._escortComputing then return end
 		if (now - AutoMission._escortPathAt) < 2.2 then return end
@@ -6499,27 +6527,51 @@ do
 			local ok, wps = pcall(function()
 				local flat = Vector3.new(areaPos.X - fromPos.X, 0, areaPos.Z - fromPos.Z)
 				local dist = flat.Magnitude
-				local segGoal = areaPos
-				if dist > 260 then
-					local midXZ = fromPos + flat.Unit * 260
-					local midSurf = Movement.resolveGroundSurfaceY(midXZ.X, midXZ.Z, fromPos.Y)
-					segGoal = Vector3.new(midXZ.X, (midSurf or fromPos.Y) + 1.0, midXZ.Z)
+				if dist < 8 then return { areaPos } end
+				local baseDir = flat.Unit
+
+				-- Try direct path if close (< 340 st), else try street-level fan segments at 220 st & 120 st
+				local candidates = {}
+				if dist <= 340 then
+					candidates[#candidates + 1] = areaPos
 				end
-				local path = PathfindingSvc:CreatePath({
-					AgentRadius = 3.0,
-					AgentHeight = 6.0,
-					AgentCanJump = true,
-					WaypointSpacing = 12,
-				})
-				path:ComputeAsync(fromPos, segGoal)
-				if path.Status == Enum.PathStatus.Success or path.Status == Enum.PathStatus.ClosestNoPath then
-					local raw = path:GetWaypoints()
-					if raw and #raw >= 2 then
-						local pts = {}
-						for i = 2, #raw do
-							pts[#pts + 1] = raw[i].Position
+				for _, segLen in ipairs({ math.min(dist, 220), math.min(dist, 120) }) do
+					for _, deg in ipairs({ 0, 22, -22, 48, -48, 78, -78 }) do
+						local rad = math.rad(deg)
+						local c, s = math.cos(rad), math.sin(rad)
+						local dir = Vector3.new(baseDir.X * c - baseDir.Z * s, 0, baseDir.X * s + baseDir.Z * c)
+						local tx = fromPos.X + dir.X * segLen
+						local tz = fromPos.Z + dir.Z * segLen
+						local sy = resolveStreetGroundY(tx, tz, fromPos.Y)
+						if sy and math.abs(sy - fromPos.Y) <= 45 then
+							candidates[#candidates + 1] = Vector3.new(tx, sy + 1.0, tz)
 						end
-						return pts
+					end
+				end
+
+				for _, segGoal in ipairs(candidates) do
+					local path = PathfindingSvc:CreatePath({
+						AgentRadius = 3.5,
+						AgentHeight = 6.0,
+						AgentCanJump = false,
+						WaypointSpacing = 10,
+					})
+					path:ComputeAsync(fromPos, segGoal)
+					if path.Status == Enum.PathStatus.Success or path.Status == Enum.PathStatus.ClosestNoPath then
+						local raw = path:GetWaypoints()
+						if raw and #raw >= 2 then
+							local pts = {}
+							for i = 2, #raw do
+								local wpPos = raw[i].Position
+								-- Guard: reject roof spikes (> 14 st sudden jump above street)
+								if wpPos.Y <= fromPos.Y + 14 then
+									pts[#pts + 1] = wpPos
+								end
+							end
+							if #pts >= 2 then
+								return pts
+							end
+						end
 					end
 				end
 				return nil
@@ -7389,40 +7441,43 @@ do
 				requestStreamIfFar(vPos + flatDir * math.min(distToGoal, 180), myPos, now)
 			end
 
-			-- Pick lead point along navmesh ~14-20 studs ahead of VIP (never on building roofs!)
-			local leadPos = vPos + Vector3.new(0, 0, 0)
+			-- Pick lead point along street navmesh ~9-15 studs ahead of VIP (tight tether so VIP never stops following!)
+			local leadPos = vPos
 			local wps = AutoMission._escortWaypoints
 			if type(wps) == "table" and #wps > 0 then
 				-- Advance waypoint index past points VIP has already reached
-				while AutoMission._escortWpIdx < #wps and (wps[AutoMission._escortWpIdx] - vPos).Magnitude < 12 do
+				while AutoMission._escortWpIdx < #wps and (wps[AutoMission._escortWpIdx] - vPos).Magnitude < 9 do
 					AutoMission._escortWpIdx += 1
 				end
-				-- Find first waypoint 12..24 studs ahead of VIP along the navmesh
+				-- Find first waypoint 9..15 studs ahead of VIP along the navmesh
 				local chosen = wps[AutoMission._escortWpIdx]
 				for i = AutoMission._escortWpIdx, #wps do
 					local dVip = (wps[i] - vPos).Magnitude
 					chosen = wps[i]
-					if dVip >= 14 then break end
+					if dVip >= 10 then break end
+				end
+				-- Clamp lead distance strictly <= 15 studs from VIP so VIP follow radius never breaks!
+				local toChosen = chosen - vPos
+				if toChosen.Magnitude > 15 then
+					chosen = vPos + toChosen.Unit * 15
 				end
 				leadPos = chosen
 			elseif areaPos and distToGoal > 12 then
-				-- Brief fallback while first navmesh computes: stay right next to VIP at VIP's ground elevation!
 				local flatDir = Vector3.new(areaPos.X - vPos.X, 0, areaPos.Z - vPos.Z).Unit
 				leadPos = Vector3.new(vPos.X + flatDir.X * 10, vPos.Y, vPos.Z + flatDir.Z * 10)
 			end
 
-			-- Tether check: never outrun the VIP! If > 26 st away from VIP, wait/return near VIP's street level
+			-- Tether check: never outrun the VIP!
 			local meToVip = (myPos - vPos).Magnitude
-			local targetStand = Vector3.new(leadPos.X, leadPos.Y + 2.5, leadPos.Z)
-			if meToVip > 45 then
-				-- Far away (e.g. just came back from combat): underground glide smoothly back to VIP first
-				moveToPosition(hrp, vPos, cdt, true, 3.0)
+			local targetStand = Vector3.new(leadPos.X, math.min(leadPos.Y, vPos.Y + 4) + 2.2, leadPos.Z)
+			if meToVip > 40 then
+				moveToPosition(hrp, vPos, cdt, true, 2.5)
 			else
 				AutoMission._needNoclip = false
 				local diff = targetStand - myPos
 				local dStep = diff.Magnitude
-				local escortMoveSpd = 38 -- smooth street-level lead speed so VIP never loses pathing
-				if dStep > 2.5 then
+				local escortMoveSpd = 34
+				if dStep > 2.0 then
 					hrp.AssemblyLinearVelocity = Vector3.zero
 					hrp.AssemblyAngularVelocity = Vector3.zero
 					local nextP = myPos + diff.Unit * math.min(dStep, escortMoveSpd * cdt)

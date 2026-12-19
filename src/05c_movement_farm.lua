@@ -416,11 +416,11 @@ do
 			return false
 		end
 		local npcName = tostring(model:GetAttribute("NPCName") or "")
-		if npcName == "Civilian" then return false end
+		if npcName == "Civilian" or npcName == "Hair Stylist" or model.Name == "DemonHairdresser" then return false end
 
 		local hum = model:FindFirstChildOfClass("Humanoid")
 		local hrp = model:FindFirstChild("HumanoidRootPart")
-		if not hum or not hrp or hum.Health <= 0 then return false end
+		if not hum or not hrp or hum.Health <= 0 or hum.MaxHealth >= 1000000 then return false end
 
 		if targetMode ~= "AllCombatNPC" then
 			local friendlyRace = model:GetAttribute("FriendlyToRace")
