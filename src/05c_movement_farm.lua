@@ -1,332 +1,1263 @@
 -- ============================================================================
--- FLUFFY (DEMON HUNTER) — 05C MOVEMENT (FLY / HIGH SPEED) & AUTO-FARM ATTACH
+-- FLUFFY (DEMON HUNTER) — 05C MOVEMENT (FLY / HIGH SPEED) & PRIORITY AUTO-FARM
 -- LaunchGuard-safe (strictly below 600 velocity cap; zero angular velocity).
--- Supports Fly, CFrame High Speed (coexists with UpdateSpeeds.luau), and
--- Auto-Farm Attach modes: Behind, Below, Above, Orbit + AP-friendly Auto-M1.
+-- Supports:
+--   - 3D Fly + CFrame High Speed (coexists with UpdateSpeeds.luau)
+--   - Single-Toggle Auto-Farm with 4-Slot Priority Queue:
+--       Selected Boss (multi-select, real BossCD check, Raid Ring Join + Force Start,
+--                      Boss NPC Talk/Start Raid + Force Start, arena boss lock)
+--       Selected Mob  (multi-select, zone streaming tween when unstreamed)
+--       Nearest       (nearest valid combat NPC)
+--       Roam Farm     (dynamic world patrol waypoints -> auto-engage on stream-in)
+--   - Safe underground surface pop-up on disabling Below/Fly
 -- ============================================================================
-local DH = rawget(_G, "__DH_AP_NS")
-assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 05c_movement_farm.lua")
+do
+	local DH = rawget(_G, "__DH_AP_NS")
+	assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 05c_movement_farm.lua")
 
-local Players           = DH.Services.Players
-local RunService        = DH.Services.RunService
-local Workspace         = DH.Services.Workspace
-local ReplicatedStorage = DH.Services.ReplicatedStorage
-local UserInputService  = DH.Services.UserInputService
-local LocalPlayer       = DH.Services.LocalPlayer
-local Cfg               = DH.Cfg
-local Adapter           = DH.Adapter
+	local Players           = DH.Services.Players
+	local RunService        = DH.Services.RunService
+	local Workspace         = DH.Services.Workspace
+	local ReplicatedStorage = DH.Services.ReplicatedStorage
+	local UserInputService  = DH.Services.UserInputService
+	local CollectionService = game:GetService("CollectionService")
+	local LocalPlayer       = DH.Services.LocalPlayer
+	local Cfg               = DH.Cfg
+	local Adapter           = DH.Adapter
 
-local EVENTS        = ReplicatedStorage:FindFirstChild("EVENTS")
-local ServerInput   = EVENTS and EVENTS:FindFirstChild("ServerInput")
+	local EVENTS        = ReplicatedStorage:FindFirstChild("EVENTS")
+	local ServerInput   = EVENTS and EVENTS:FindFirstChild("ServerInput")
+	local DialogueEvent = EVENTS and EVENTS:FindFirstChild("Dialogue")
+	local BossHPEvent   = EVENTS and EVENTS:FindFirstChild("bossHP")
 
-local Movement = {
-	Running         = false,
-	CurrentTarget   = nil,
-	_orbitAngle     = 0,
-	_lastM1At       = 0,
-	_noclipActive   = false,
-	_origCollide    = setmetatable({}, { __mode = "k" }),
-}
+	local SharedFunctions = nil
+	pcall(function()
+		local mod = ReplicatedStorage:FindFirstChild("SharedFunctions")
+		if mod then SharedFunctions = require(mod) end
+	end)
 
--- Pure attach position/CFrame solver (exposed for isolated unit verification)
--- mode: "Behind" | "Below" | "Above" | "Orbit"
-function Movement.computeAttachCFrame(targetCF, mode, dist, orbitAngle)
-	local d = math.clamp(tonumber(dist) or 10.0, 2.0, 24.0)
-	local tPos = targetCF.Position
-	local look = targetCF.LookVector
-	local flatLook = Vector3.new(look.X, 0, look.Z)
-	if flatLook.Magnitude < 0.01 then
-		flatLook = Vector3.new(0, 0, -1)
-	else
-		flatLook = flatLook.Unit
+	local WorldInfo = nil
+	pcall(function()
+		local info = ReplicatedStorage:FindFirstChild("Info")
+		local w = info and info:FindFirstChild("World")
+		if w then WorldInfo = require(w) end
+	end)
+
+	local DialogueLocalMod = nil
+	pcall(function()
+		local assets = ReplicatedStorage:FindFirstChild("Assets")
+		local misc = assets and assets:FindFirstChild("Misc")
+		local lem = misc and misc:FindFirstChild("LocalEffectModules")
+		local d = lem and lem:FindFirstChild("Dialogue")
+		if d then DialogueLocalMod = require(d) end
+	end)
+
+	-- ========================================================================
+	-- VERIFIED BOSS & MOB CATALOGS (sourced from Info/Guides.luau + Bosses.luau + live Forest PV1055)
+	-- ========================================================================
+	local WORLD_FALLBACK = {
+		[14220581261] = "Tokyo",
+		[14220581641] = "Forest",
+		[14220581884] = "Plains",
+		[14220582083] = "Infinity Fortress",
+		[14970367103] = "Mount Fuji",
+		[15240226383] = "Slayer Village",
+		[17231846331] = "Entertainment District",
+		[82773233023080] = "Outskirts",
+	}
+
+	local BOSS_ORDER = {
+		"Rui",
+		"Susamaru & Yahaba",
+		"Obanai & Sanemi",
+		"Water Students",
+		"String Father",
+		"String Mother",
+		"Tanjiro",
+		"Hand Demon",
+		"Zenitsu",
+		"Slasher",
+		"Kanae",
+		"Gyokko",
+		"Hantengu",
+		"Akaza",
+		"Rengoku",
+	}
+
+	local BOSS_CATALOG = {
+		["Rui"] = {
+			kind = "ring", cdKey = "String", spawnerType = "String", world = "Forest", minLvl = 0,
+			verifiedPos = Vector3.new(333, 5, -1203),
+			liveMatch = { "rui", "string" },
+		},
+		["Susamaru & Yahaba"] = {
+			kind = "ring", cdKey = "Temari Arrow", spawnerType = "Temari Arrow", world = "Forest", minLvl = 0,
+			verifiedPos = nil, -- dynamically discovered from Forest bossspawn_MapMarkers
+			liveMatch = { "temari", "arrow", "susamaru", "yahaba" },
+		},
+		["Obanai & Sanemi"] = {
+			kind = "ring", cdKey = "Snake Wind", spawnerType = "Snake Wind", world = "Forest", minLvl = 0,
+			verifiedPos = nil, -- dynamically discovered from Forest bossspawn_MapMarkers
+			liveMatch = { "snake_boss", "wind_boss", "obanai", "sanemi" },
+		},
+		["Water Students"] = {
+			kind = "npc", cdKey = "Water Students", world = "Forest", minLvl = 20,
+			marker = "WaterStudentRaidSpot_MapMarker",
+			verifiedPos = Vector3.new(-664, 258, 519),
+			dialogueHint = "water",
+			liveMatch = { "makomo", "sabito", "water student" },
+		},
+		["String Father"] = {
+			kind = "npc", cdKey = "String Father", world = "Forest", minLvl = 35,
+			marker = "StringFatherRaidSpot_MapMarker",
+			verifiedPos = Vector3.new(458, 2, -1338),
+			dialogueId = "Demon_StringFather",
+			dialogueHint = "father",
+			liveMatch = { "string father", "spider father", "stringfather" },
+		},
+		["String Mother"] = {
+			kind = "npc", cdKey = "String Mother", world = "Forest", minLvl = 50,
+			marker = "StringMotherRaidSpot_MapMarker",
+			verifiedPos = Vector3.new(550, 3, -1317),
+			dialogueId = "Demon_StringMother",
+			dialogueHint = "mother",
+			liveMatch = { "string mother", "spider mother", "stringmother" },
+		},
+		["Tanjiro"] = {
+			kind = "npc", cdKey = "Tanjiro", world = "Forest", minLvl = 75,
+			marker = "TanjiroRaidSpot_MapMarker",
+			verifiedPos = Vector3.new(134, 2, -1199),
+			dialogueId = "Slayer_Tanjiro",
+			dialogueHint = "tanjiro",
+			liveMatch = { "tanjiro" },
+		},
+		["Hand Demon"] = {
+			kind = "npc", cdKey = "Hand Demon", world = "Forest", minLvl = 100,
+			marker = "HandDemonRaidSpot_MapMarker",
+			verifiedPos = Vector3.new(0, 138, 1046),
+			dialogueHint = "hand",
+			liveMatch = { "hand demon", "handdemon" },
+		},
+		["Zenitsu"] = {
+			kind = "npc", cdKey = "Zenitsu", world = "Outskirts", minLvl = 125,
+			marker = "ZenitsuRaidSpot_MapMarker",
+			dialogueHint = "zenitsu",
+			liveMatch = { "zenitsu" },
+		},
+		["Slasher"] = {
+			kind = "npc", cdKey = "Slasher", world = "Tokyo", minLvl = 150,
+			marker = "SlasherRaidSpot_MapMarker",
+			dialogueHint = "slasher",
+			liveMatch = { "slasher" },
+		},
+		["Kanae"] = {
+			kind = "npc", cdKey = "Kanae", world = "Tokyo", minLvl = 175,
+			marker = "KanaeRaidSpot_MapMarker",
+			dialogueHint = "kanae",
+			liveMatch = { "kanae" },
+		},
+		["Gyokko"] = {
+			kind = "npc", cdKey = "Gyokko", world = "Plains", minLvl = 185,
+			marker = "GyokkoRaidSpot_MapMarker",
+			dialogueHint = "gyokko",
+			liveMatch = { "gyokko" },
+		},
+		["Hantengu"] = {
+			kind = "npc", cdKey = "Hantengu", world = "Plains", minLvl = 195,
+			marker = "HantenguRaidSpot_MapMarker",
+			dialogueHint = "hantengu",
+			liveMatch = { "hantengu" },
+		},
+		["Akaza"] = {
+			kind = "npc", cdKey = "Akaza", world = "Outskirts", minLvl = 200,
+			marker = "AkazaRaidSpot_MapMarker",
+			dialogueHint = "akaza",
+			liveMatch = { "akaza" },
+		},
+		["Rengoku"] = {
+			kind = "npc", cdKey = "Rengoku", world = "Outskirts", minLvl = 200,
+			marker = "RengokuRaidSpot_MapMarker",
+			dialogueHint = "rengoku",
+			liveMatch = { "rengoku" },
+		},
+	}
+
+	local MOB_ORDER = {
+		"Spider Demon",
+		"Savage Demon",
+		"Fat Savage Demon",
+		"Skinny Savage Demon",
+		"Mantis Demon",
+		"Demon NPC (Any)",
+		"Slayer NPC (Any)",
+	}
+
+	local PRIO_MODES = {
+		"Selected Boss",
+		"Selected Mob",
+		"Nearest",
+		"Roam Farm",
+		"None",
+	}
+
+	local Movement = {
+		Running          = false,
+		CurrentTarget    = nil,
+		StatusText       = "Idle",
+		ActivePrioSlot   = 0,
+		ActivePrioMode   = "Idle",
+		BOSS_ORDER       = BOSS_ORDER,
+		BOSS_CATALOG     = BOSS_CATALOG,
+		MOB_ORDER        = MOB_ORDER,
+		PRIO_MODES       = PRIO_MODES,
+		_orbitAngle      = 0,
+		_lastM1At        = 0,
+		_noclipActive    = false,
+		_origCollide     = setmetatable({}, { __mode = "k" }),
+		_discoveredRings = {}, -- [spawnerType] = Vector3
+		_ringProbeIdx    = 1,
+		_ringDwellUntil  = 0,
+		_lastPromptAt    = 0,
+		_lastDialogueAt  = 0,
+		_activeBossUntil = 0,
+		_roamIdx         = 1,
+		_roamDwellUntil  = 0,
+		_mobZoneIdx      = 1,
+		_mobDwellUntil   = 0,
+		_roamCacheWorld  = nil,
+		_roamWaypoints   = {},
+	}
+
+	-- ========================================================================
+	-- PURE MATH & PRIORITY RESOLVER HELPERS (exposed for isolated unit tests)
+	-- ========================================================================
+	function Movement.computeAttachCFrame(targetCF, mode, dist, orbitAngle)
+		local d = math.clamp(tonumber(dist) or 10.0, 2.0, 24.0)
+		local tPos = targetCF.Position
+		local look = targetCF.LookVector
+		local flatLook = Vector3.new(look.X, 0, look.Z)
+		if flatLook.Magnitude < 0.01 then
+			flatLook = Vector3.new(0, 0, -1)
+		else
+			flatLook = flatLook.Unit
+		end
+
+		local desiredPos
+		if mode == "Below" then
+			desiredPos = tPos - Vector3.new(0, d, 0)
+			return CFrame.lookAt(desiredPos, tPos, flatLook)
+		elseif mode == "Above" then
+			desiredPos = tPos + Vector3.new(0, d, 0)
+			return CFrame.lookAt(desiredPos, tPos, flatLook)
+		elseif mode == "Orbit" then
+			local ang = tonumber(orbitAngle) or 0
+			desiredPos = tPos + Vector3.new(math.cos(ang) * d, 0.5, math.sin(ang) * d)
+			return CFrame.lookAt(desiredPos, tPos)
+		else
+			desiredPos = tPos - flatLook * d
+			return CFrame.lookAt(desiredPos, tPos)
+		end
 	end
 
-	local desiredPos
-	if mode == "Below" then
-		desiredPos = tPos - Vector3.new(0, d, 0)
-		return CFrame.lookAt(desiredPos, tPos, flatLook)
-	elseif mode == "Above" then
-		desiredPos = tPos + Vector3.new(0, d, 0)
-		return CFrame.lookAt(desiredPos, tPos, flatLook)
-	elseif mode == "Orbit" then
-		local ang = tonumber(orbitAngle) or 0
-		desiredPos = tPos + Vector3.new(math.cos(ang) * d, 0.5, math.sin(ang) * d)
-		return CFrame.lookAt(desiredPos, tPos)
-	else
-		-- Default "Behind"
-		desiredPos = tPos - flatLook * d
-		return CFrame.lookAt(desiredPos, tPos)
+	function Movement.normalizeMultiSelection(val)
+		local out = {}
+		if type(val) ~= "table" then return out end
+		for k, v in pairs(val) do
+			if type(k) == "string" and v == true then
+				out[k] = true
+			elseif type(k) == "number" and type(v) == "string" and v ~= "" then
+				out[v] = true
+			end
+		end
+		return out
 	end
-end
 
-local function setNoclip(char, enabled)
-	if not char then return end
-	if enabled then
-		Movement._noclipActive = true
-		for _, p in ipairs(char:GetDescendants()) do
-			if p:IsA("BasePart") then
-				if Movement._origCollide[p] == nil then
-					Movement._origCollide[p] = p.CanCollide
+	function Movement.countSelected(selMap)
+		local n = 0
+		if type(selMap) == "table" then
+			for _, on in pairs(selMap) do
+				if on == true then n += 1 end
+			end
+		end
+		return n
+	end
+
+	-- Pure 4-slot priority decision helper (easy to unit test offline & live)
+	function Movement.resolvePrioritySlot(prios, availability)
+		for idx = 1, 4 do
+			local mode = prios[idx]
+			if type(mode) == "string" and mode ~= "" and mode ~= "None" then
+				local avail = availability[mode]
+				if avail == true then
+					return idx, mode
 				end
-				p.CanCollide = false
 			end
 		end
-	elseif Movement._noclipActive then
-		Movement._noclipActive = false
-		for p, orig in pairs(Movement._origCollide) do
-			if p and p.Parent then
-				pcall(function() p.CanCollide = orig end)
-			end
-		end
-		table.clear(Movement._origCollide)
+		return 0, "None"
 	end
-end
 
-local function isValidFarmTarget(model, myChar, myRace, targetMode)
-	if not model or not model:IsA("Model") or not model.Parent or model == myChar then return false end
-	if Players:GetPlayerFromCharacter(model) then return false end
-	if model:GetAttribute("__DH_SIL_DUMMY") == true then return false end
-	if model:GetAttribute("NoTarget") == true
-		or model:GetAttribute("StaticDisplayNPC") == true
-		or model:GetAttribute("STATIC_NPC") == true then
+	-- ========================================================================
+	-- WORLD / COOLDOWN / TARGET CLASSIFICATION HELPERS
+	-- ========================================================================
+	local function getCurrentWorld()
+		if WorldInfo and type(WorldInfo.GetWorld) == "function" then
+			local ok, w = pcall(WorldInfo.GetWorld)
+			if ok and type(w) == "string" and w ~= "" then return w end
+		end
+		return WORLD_FALLBACK[game.PlaceId] or "Unknown"
+	end
+
+	local function getPlayerLevel(char)
+		if char then
+			local tl = tonumber(char:GetAttribute("trueLVL"))
+			if tl and tl > 0 then return tl end
+			local l = tonumber(char:GetAttribute("LVL"))
+			if l then return l end
+		end
+		return 0
+	end
+
+	local function getServerNow()
+		local tj = tonumber(LocalPlayer:GetAttribute("TimeJoined")) or 0
+		return tj + (Workspace.DistributedGameTime or 0)
+	end
+
+	local function getProfileData()
+		if SharedFunctions and type(SharedFunctions.GetData) == "function" then
+			local ok, d = pcall(SharedFunctions.GetData, LocalPlayer)
+			if ok and type(d) == "table" then return d end
+		end
+		return nil
+	end
+
+	function Movement.getBossCooldownRemaining(bossName)
+		local entry = BOSS_CATALOG[bossName]
+		if not entry or not entry.cdKey then return 0 end
+		local data = getProfileData()
+		if not data then return 0 end
+		local cdEnd = tonumber(data["BossCD" .. entry.cdKey])
+		if not cdEnd then return 0 end
+		local rem = cdEnd - getServerNow()
+		return rem > 0 and rem or 0
+	end
+
+	local function formatShortDuration(sec)
+		local s = math.max(0, math.floor(sec))
+		local h = math.floor(s / 3600)
+		local m = math.floor((s % 3600) / 60)
+		if h > 0 then return ("%dh%02dm"):format(h, m) end
+		if m > 0 then return ("%dm%02ds"):format(m, s % 60) end
+		return ("%ds"):format(s)
+	end
+
+	local function isInCombat(char)
+		if SharedFunctions and type(SharedFunctions.InCombat) == "function" then
+			local ok, res = pcall(SharedFunctions.InCombat, char)
+			if ok then return res == true end
+		end
+		local tags = char and char:FindFirstChild("CombatTags")
+		return tags ~= nil and #tags:GetChildren() > 0
+	end
+
+	local function isModelBoss(model, hum)
+		if not model then return false end
+		if model:GetAttribute("Boss") == true
+			or model:GetAttribute("IsBoss") == true
+			or model:GetAttribute("RaidBoss") == true then
+			return true
+		end
+		if hum and hum.MaxHealth >= 350 then return true end
+		local tag = (tostring(model:GetAttribute("NPCName") or "") .. " " .. tostring(model:GetAttribute("ModelName") or "") .. " " .. tostring(model.Name)):lower()
+		if tag:find("_boss", 1, true) or tag:find("boss", 1, true) then
+			return true
+		end
 		return false
 	end
-	local hum = model:FindFirstChildOfClass("Humanoid")
-	local hrp = model:FindFirstChild("HumanoidRootPart")
-	if not hum or not hrp or hum.Health <= 0 then return false end
 
-	if targetMode ~= "AllCombatNPC" then
-		local friendlyRace = model:GetAttribute("FriendlyToRace")
-		if friendlyRace and myRace and friendlyRace == myRace then return false end
-		local tRace = model:GetAttribute("Race")
-		local isBoss = (model:GetAttribute("Boss") == true)
-			or (model:GetAttribute("IsBoss") == true)
-			or (model:GetAttribute("RaidBoss") == true)
-			or (hum.MaxHealth >= 400)
-		if (not isBoss) and myRace and tRace and tRace == myRace then
+	local function isValidFarmTarget(model, myChar, myRace, targetMode)
+		if not model or not model:IsA("Model") or not model.Parent or model == myChar then return false end
+		if Players:GetPlayerFromCharacter(model) then return false end
+		if model:GetAttribute("__DH_SIL_DUMMY") == true then return false end
+		if model:GetAttribute("NoTarget") == true
+			or model:GetAttribute("StaticDisplayNPC") == true
+			or model:GetAttribute("STATIC_NPC") == true
+			or model:GetAttribute("Civ") == true then
 			return false
 		end
-	end
-	return true
-end
+		local npcName = tostring(model:GetAttribute("NPCName") or "")
+		if npcName == "Civilian" then return false end
 
-local function acquireFarmTarget(myChar, myPos)
-	local myRace = myChar:GetAttribute("Race")
-	local targetMode = Cfg.farmTargetMode or "HostileNPC"
+		local hum = model:FindFirstChildOfClass("Humanoid")
+		local hrp = model:FindFirstChild("HumanoidRootPart")
+		if not hum or not hrp or hum.Health <= 0 then return false end
 
-	if Movement.CurrentTarget and isValidFarmTarget(Movement.CurrentTarget, myChar, myRace, targetMode) then
-		return Movement.CurrentTarget
-	end
-	Movement.CurrentTarget = nil
-
-	local live = Workspace:FindFirstChild("Live")
-	if not live then return nil end
-
-	local best, bestDist = nil, 1e9
-	for _, m in ipairs(live:GetChildren()) do
-		if isValidFarmTarget(m, myChar, myRace, targetMode) then
-			local hrp = m:FindFirstChild("HumanoidRootPart")
-			local d = (hrp.Position - myPos).Magnitude
-			if d < bestDist then
-				bestDist = d
-				best = m
+		if targetMode ~= "AllCombatNPC" then
+			local friendlyRace = model:GetAttribute("FriendlyToRace")
+			if friendlyRace and myRace and friendlyRace == myRace then return false end
+			local tRace = model:GetAttribute("Race")
+			if (not isModelBoss(model, hum)) and myRace and tRace and tRace == myRace then
+				return false
 			end
 		end
+		return true
 	end
-	Movement.CurrentTarget = best
-	return best
-end
+	Movement.isValidFarmTarget = isValidFarmTarget
 
-local function tryAutoM1(char, hum)
-	local now = os.clock()
-	if (now - Movement._lastM1At) < 0.38 then return end
+	local function matchesMobEntry(model, selectedMobs)
+		local npcName = tostring(model:GetAttribute("NPCName") or ""):lower()
+		local modelName = tostring(model:GetAttribute("ModelName") or ""):lower()
+		local race = tostring(model:GetAttribute("Race") or ""):lower()
 
-	-- Yield cleanly when Auto-Parry is actively parrying, blocking, dodging, feinting, or stunned!
-	local def = Adapter.getDefenseState()
-	if (not def.alive) or def.isStunned or def.isParrying or def.isBlocking or def.isDodging then return end
-	if DH.Engine and DH.Engine._feintBusy then return end
-
-	local combat = char:FindFirstChild("Combat")
-	if not combat then
-		local bp = LocalPlayer:FindFirstChild("Backpack")
-		local tool = bp and bp:FindFirstChild("Combat")
-		if tool then
-			pcall(function() hum:EquipTool(tool) end)
-			Movement._lastM1At = now
-			return
+		if selectedMobs["Demon NPC (Any)"] and race == "demon" then
+			return true
 		end
-	end
-
-	Movement._lastM1At = now
-	Adapter.lastM1FireAt = now
-	local toggleAct = combat and combat:FindFirstChild("ToggleActivated")
-	if toggleAct and toggleAct:IsA("RemoteEvent") then
-		pcall(function() toggleAct:FireServer(true) end)
-	end
-	if ServerInput and ServerInput:IsA("RemoteEvent") then
-		pcall(function() ServerInput:FireServer("M1", true) end)
-	end
-	task.delay(0.06, function()
-		if toggleAct and toggleAct.Parent then
-			pcall(function() toggleAct:FireServer(false) end)
+		if selectedMobs["Slayer NPC (Any)"] and race == "human" then
+			return true
 		end
-		if ServerInput and ServerInput.Parent then
-			pcall(function() ServerInput:FireServer("M1", false) end)
+		if selectedMobs["Spider Demon"] and (npcName:find("spider demon", 1, true) or modelName:find("spider", 1, true)) then
+			return true
 		end
-	end)
-end
-
-local function makeWallRayParams()
-	local rp = RaycastParams.new()
-	rp.FilterType = Enum.RaycastFilterType.Exclude
-	rp.RespectCanCollide = true
-	local excl = {}
-	for _, n in ipairs({ "Live", "Thrown", "Heads" }) do
-		local f = Workspace:FindFirstChild(n)
-		if f then excl[#excl + 1] = f end
+		if selectedMobs["Fat Savage Demon"] and npcName:find("fat savage", 1, true) then
+			return true
+		end
+		if selectedMobs["Skinny Savage Demon"] and npcName:find("skinny savage", 1, true) then
+			return true
+		end
+		if selectedMobs["Savage Demon"] and npcName:find("savage demon", 1, true) then
+			return true
+		end
+		if selectedMobs["Mantis Demon"] and (npcName:find("mantis", 1, true) or modelName:find("mantis", 1, true)) then
+			return true
+		end
+		return false
 	end
-	if LocalPlayer.Character then excl[#excl + 1] = LocalPlayer.Character end
-	rp.FilterDescendantsInstances = excl
-	return rp
-end
 
-local function stepHeartbeat(dt)
-	if not DH.isAlive() then return end
-	local char, hrp, hum = Adapter.getLocalCharacter()
-	if not char then return end
-	local cdt = math.clamp(dt or 0.016, 0.002, 0.08)
+	local function matchesBossModel(model, bossName)
+		local entry = BOSS_CATALOG[bossName]
+		if not entry then return false end
+		local hay = (
+			tostring(model:GetAttribute("NPCName") or "") .. " " ..
+			tostring(model:GetAttribute("ModelName") or "") .. " " ..
+			tostring(model:GetAttribute("StyleBDA") or "") .. " " ..
+			tostring(model.Name)
+		):lower()
+		for _, tok in ipairs(entry.liveMatch or {}) do
+			if hay:find(tok, 1, true) then return true end
+		end
+		return false
+	end
 
-	-- Priority 1: Auto-Farm Attach (Behind / Below / Above / Orbit)
-	if Cfg.farmEnabled then
-		local target = acquireFarmTarget(char, hrp.Position)
-		if target then
-			local tHrp = target:FindFirstChild("HumanoidRootPart")
-			if tHrp then
-				local mode = Cfg.farmMode or "Below"
-				if mode == "Orbit" then
-					Movement._orbitAngle = (Movement._orbitAngle + cdt * (Cfg.farmOrbitSpeed or 3.2)) % (math.pi * 2)
-				end
-				local desiredCF = Movement.computeAttachCFrame(tHrp.CFrame, mode, Cfg.farmDist or 10.0, Movement._orbitAngle)
-				local toDest = desiredCF.Position - hrp.Position
-				local dist = toDest.Magnitude
-				local travelSpeed = math.clamp(Cfg.farmTravelSpeed or 220, 40, 420)
-				local maxStep = travelSpeed * cdt
+	-- ========================================================================
+	-- SAFE MOVEMENT, NOCLIP & UNDERGROUND SURFACE POP-UP
+	-- ========================================================================
+	local function makeWallRayParams()
+		local rp = RaycastParams.new()
+		rp.FilterType = Enum.RaycastFilterType.Exclude
+		rp.RespectCanCollide = true
+		local excl = {}
+		for _, n in ipairs({ "Live", "Thrown", "Heads" }) do
+			local f = Workspace:FindFirstChild(n)
+			if f then excl[#excl + 1] = f end
+		end
+		if LocalPlayer.Character then excl[#excl + 1] = LocalPlayer.Character end
+		rp.FilterDescendantsInstances = excl
+		return rp
+	end
 
-				hrp.AssemblyLinearVelocity = Vector3.zero
-				hrp.AssemblyAngularVelocity = Vector3.zero
-				if dist <= maxStep or dist <= 2.5 then
-					hrp.CFrame = desiredCF
-					if Cfg.farmAutoM1 then
-						tryAutoM1(char, hum)
+	local function setNoclip(char, enabled)
+		if not char then return end
+		if enabled then
+			Movement._noclipActive = true
+			for _, p in ipairs(char:GetDescendants()) do
+				if p:IsA("BasePart") then
+					if Movement._origCollide[p] == nil then
+						Movement._origCollide[p] = p.CanCollide
 					end
-				else
-					local nextPos = hrp.Position + toDest.Unit * maxStep
-					hrp.CFrame = CFrame.lookAt(nextPos, tHrp.Position)
+					p.CanCollide = false
 				end
 			end
+		elseif Movement._noclipActive then
+			Movement._noclipActive = false
+			for p, orig in pairs(Movement._origCollide) do
+				if p and p.Parent then
+					pcall(function() p.CanCollide = orig end)
+				end
+			end
+			table.clear(Movement._origCollide)
 		end
-		return
-	else
-		Movement.CurrentTarget = nil
 	end
 
-	-- Priority 2: Safe Camera-Relative 3D Fly (LaunchGuard-safe velocity=0 CFrame step)
-	if Cfg.flyEnabled then
-		local cam = Workspace.CurrentCamera
-		local moveVec = Vector3.zero
-		if cam and not UserInputService:GetFocusedTextBox() then
-			local cf = cam.CFrame
-			if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveVec += cf.LookVector end
-			if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveVec -= cf.LookVector end
-			if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveVec += cf.RightVector end
-			if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveVec -= cf.RightVector end
-			if UserInputService:IsKeyDown(Enum.KeyCode.Space) then moveVec += Vector3.new(0, 1, 0) end
-			if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.C) then
-				moveVec -= Vector3.new(0, 1, 0)
-			end
-		end
-
-		local speed = math.clamp(Cfg.flySpeed or 120, 20, 380)
+	local function popToSurfaceIfUnderground(char)
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if not hrp then return end
+		local rp = makeWallRayParams()
+		local upHit = Workspace:Raycast(hrp.Position, Vector3.new(0, 45, 0), rp)
+		if not upHit then return end
+		local topStart = Vector3.new(hrp.Position.X, upHit.Position.Y + 35, hrp.Position.Z)
+		local downHit = Workspace:Raycast(topStart, Vector3.new(0, -80, 0), rp)
+		local targetY = downHit and (downHit.Position.Y + 3.5) or (upHit.Position.Y + 4.0)
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-		if moveVec.Magnitude > 0.01 then
-			local step = moveVec.Unit * speed * cdt
-			local nextPos = hrp.Position + step
-			if cam then
-				local flatLook = Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z)
-				if flatLook.Magnitude > 0.01 then
-					hrp.CFrame = CFrame.lookAt(nextPos, nextPos + flatLook.Unit)
+		hrp.CFrame = CFrame.new(hrp.Position.X, targetY, hrp.Position.Z)
+	end
+
+	local function stepGlideToPos(hrp, destPos, cdt, lookAtPos)
+		local toDest = destPos - hrp.Position
+		local dist = toDest.Magnitude
+		local travelSpeed = math.clamp(tonumber(Cfg.farmTravelSpeed) or 220, 40, 320)
+		local maxStep = travelSpeed * cdt
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		if dist <= maxStep or dist <= 2.5 then
+			if lookAtPos and (lookAtPos - destPos).Magnitude > 0.2 then
+				hrp.CFrame = CFrame.lookAt(destPos, lookAtPos)
+			else
+				hrp.CFrame = CFrame.new(destPos)
+			end
+			return true, dist
+		end
+		local nextPos = hrp.Position + toDest.Unit * maxStep
+		local aim = lookAtPos or destPos
+		if (aim - nextPos).Magnitude > 0.2 then
+			hrp.CFrame = CFrame.lookAt(nextPos, aim)
+		else
+			hrp.CFrame = CFrame.new(nextPos)
+		end
+		return false, dist
+	end
+
+	-- ========================================================================
+	-- AUTO-M1 (AP-YIELDING) & PROXIMITY PROMPT / DIALOGUE INTERACTORS
+	-- ========================================================================
+	local function tryAutoM1(char, hum)
+		if not Cfg.farmAutoM1 then return end
+		local now = os.clock()
+		if (now - Movement._lastM1At) < 0.38 then return end
+
+		local def = Adapter.getDefenseState()
+		if (not def.alive) or def.isStunned or def.isParrying or def.isBlocking or def.isDodging then return end
+		if DH.Engine and DH.Engine._feintBusy then return end
+
+		local combat = char:FindFirstChild("Combat")
+		if not combat then
+			local bp = LocalPlayer:FindFirstChild("Backpack")
+			local tool = bp and bp:FindFirstChild("Combat")
+			if tool then
+				pcall(function() hum:EquipTool(tool) end)
+				Movement._lastM1At = now
+				return
+			end
+		end
+
+		Movement._lastM1At = now
+		Adapter.lastM1FireAt = now
+		local toggleAct = combat and combat:FindFirstChild("ToggleActivated")
+		if toggleAct and toggleAct:IsA("RemoteEvent") then
+			pcall(function() toggleAct:FireServer(true) end)
+		end
+		if ServerInput and ServerInput:IsA("RemoteEvent") then
+			pcall(function() ServerInput:FireServer("M1", true) end)
+		end
+		task.delay(0.06, function()
+			if toggleAct and toggleAct.Parent then
+				pcall(function() toggleAct:FireServer(false) end)
+			end
+			if ServerInput and ServerInput.Parent then
+				pcall(function() ServerInput:FireServer("M1", false) end)
+			end
+		end)
+	end
+
+	local function triggerPrompt(prompt)
+		if not prompt or not prompt.Parent or not prompt.Enabled then return false end
+		local now = os.clock()
+		if (now - Movement._lastPromptAt) < 1.15 then return false end
+		Movement._lastPromptAt = now
+		if type(fireproximityprompt) == "function" then
+			local ok = pcall(fireproximityprompt, prompt)
+			if ok then return true end
+		end
+		pcall(function()
+			prompt:InputHoldBegin()
+			task.delay(math.clamp(prompt.HoldDuration or 0.1, 0.05, 1.8), function()
+				if prompt and prompt.Parent then
+					pcall(function() prompt:InputHoldEnd() end)
+				end
+			end)
+		end)
+		return true
+	end
+
+	local function stepBossDialogueAutoSelect()
+		if not DialogueLocalMod or not DialogueEvent then return false end
+		local active = DialogueLocalMod.ActiveDialogue
+		if not active or active.Destroyed then return false end
+		local now = os.clock()
+		if (now - Movement._lastDialogueAt) < 0.35 then return true end
+		Movement._lastDialogueAt = now
+
+		pcall(function()
+			if active.Message and active.Message.Message then
+				if active.Message.Message.TypingText and type(active.Message.Message.SkipText) == "function" then
+					active.Message.Message:SkipText()
+				end
+				active.MessageConfirmed = true
+			end
+		end)
+
+		local choicesObj = active.Choices
+		local list = choicesObj and choicesObj.CurrentChoices
+		if type(list) == "table" and #list > 0 then
+			for _, ch in ipairs(list) do
+				local txt = tostring(ch.Text or ""):lower()
+				if txt:find("force start", 1, true) or txt:find("start raid", 1, true)
+					or txt:find("join raid", 1, true) or txt:find("challenge", 1, true)
+					or txt:find("fight", 1, true) or txt:find("begin", 1, true) then
+					if ch.SendPacket ~= nil and ch.SendPacket ~= -1 then
+						pcall(function() DialogueEvent:FireServer({ choice = ch.SendPacket }) end)
+						return true
+					end
+				end
+			end
+		end
+		return true
+	end
+
+	-- ========================================================================
+	-- BOSS DISCOVERY, RING / NPC RESOLUTION & ARENA COMBAT DETECTION
+	-- ========================================================================
+	local function cacheStreamedBossSpawners()
+		for _, sp in ipairs(CollectionService:GetTagged("BossSpawner")) do
+			local spType = sp:GetAttribute("Type") or sp:GetAttribute("BossToSpawn")
+			if type(spType) == "string" and spType ~= "" then
+				local p = sp:IsA("BasePart") and sp.Position or (sp:IsA("Model") and pcall(function() return sp:GetPivot().Position end) and sp:GetPivot().Position)
+				if p then
+					Movement._discoveredRings[spType] = p
+				end
+			end
+		end
+	end
+
+	local function getAllBossRingMarkers()
+		local pts = {}
+		local mm = Workspace:FindFirstChild("MapMarkers")
+		if mm then
+			for _, c in ipairs(mm:GetChildren()) do
+				if c.Name:lower():find("bossspawn", 1, true) then
+					local p = c:IsA("BasePart") and c.Position or (c:IsA("Model") and pcall(function() return c:GetPivot().Position end) and c:GetPivot().Position)
+					if p and p.Y > -400 and p.Y < 2500 then
+						pts[#pts + 1] = p
+					end
+				end
+			end
+		end
+		table.sort(pts, function(a, b) return a.X < b.X end)
+		return pts
+	end
+
+	local function findStreamedBossSpawner(spawnerType, nearPos)
+		for _, sp in ipairs(CollectionService:GetTagged("BossSpawner")) do
+			local t = sp:GetAttribute("Type") or sp:GetAttribute("BossToSpawn")
+			if t == spawnerType then
+				local p = sp:IsA("BasePart") and sp.Position or (sp:IsA("Model") and sp:GetPivot().Position)
+				if p then return sp, p end
+			end
+		end
+		if nearPos then
+			for _, sp in ipairs(CollectionService:GetTagged("BossSpawner")) do
+				local p = sp:IsA("BasePart") and sp.Position or (sp:IsA("Model") and sp:GetPivot().Position)
+				if p and (p - nearPos).Magnitude < 45 then
+					return sp, p
+				end
+			end
+		end
+		return nil, nil
+	end
+
+	local function findBossSpotPos(bossName)
+		local entry = BOSS_CATALOG[bossName]
+		if not entry then return nil, false end
+		cacheStreamedBossSpawners()
+
+		if entry.kind == "ring" then
+			local cached = Movement._discoveredRings[entry.spawnerType]
+			if cached then return cached, false end
+			if entry.verifiedPos then return entry.verifiedPos, false end
+			local ringPts = getAllBossRingMarkers()
+			if #ringPts > 0 then
+				-- Pick next uncached bossspawn marker to probe & discover which boss it belongs to
+				local uncached = {}
+				for _, pt in ipairs(ringPts) do
+					local known = false
+					for _, cp in pairs(Movement._discoveredRings) do
+						if (cp - pt).Magnitude < 40 then known = true; break end
+					end
+					if not known then uncached[#uncached + 1] = pt end
+				end
+				local list = (#uncached > 0) and uncached or ringPts
+				local idx = ((Movement._ringProbeIdx - 1) % #list) + 1
+				return list[idx], true
+			end
+			return nil, false
+		else
+			-- Boss Raid NPC: prefer live streamed NPC -> MapMarker -> verifiedPos
+			local live = Workspace:FindFirstChild("Live")
+			if live and entry.dialogueId then
+				for _, m in ipairs(live:GetChildren()) do
+					if m:GetAttribute("RaidDialogueId") == entry.dialogueId then
+						local nhrp = m:FindFirstChild("HumanoidRootPart")
+						if nhrp then return nhrp.Position, false end
+					end
+				end
+			end
+			local mm = Workspace:FindFirstChild("MapMarkers")
+			if mm and entry.marker then
+				local mk = mm:FindFirstChild(entry.marker)
+				if mk then
+					local p = mk:IsA("BasePart") and mk.Position or (mk:IsA("Model") and mk:GetPivot().Position)
+					if p and p.Y > -400 and p.Y < 2500 then return p, false end
+				end
+			end
+			if entry.verifiedPos then return entry.verifiedPos, false end
+			return nil, false
+		end
+	end
+
+	local function findActiveBossInArena(myChar, myPos, selectedBosses)
+		local live = Workspace:FindFirstChild("Live")
+		if not live then return nil end
+		local bossBarActive = (os.clock() < Movement._activeBossUntil)
+		local pg = LocalPlayer:FindFirstChild("PlayerGui")
+		if not bossBarActive and pg then
+			local hud = pg:FindFirstChild("HUD_Stay_IgnoreInset")
+			local gp = hud and hud:FindFirstChild("Gameplay")
+			local bb = gp and gp:FindFirstChild("BossBars")
+			if bb then
+				for _, ch in ipairs(bb:GetChildren()) do
+					if ch:IsA("GuiObject") and ch.Visible then bossBarActive = true; break end
+				end
+			end
+		end
+
+		local best, bestDist = nil, 1e9
+		for _, m in ipairs(live:GetChildren()) do
+			if isValidFarmTarget(m, myChar, myChar:GetAttribute("Race"), "AllCombatNPC") then
+				local nhrp = m:FindFirstChild("HumanoidRootPart")
+				local nhum = m:FindFirstChildOfClass("Humanoid")
+				local d = (nhrp.Position - myPos).Magnitude
+				local matched = false
+				if isModelBoss(m, nhum) and d <= 260 then
+					matched = true
+				elseif bossBarActive and d <= 220 then
+					matched = true
+				elseif selectedBosses then
+					for bName, on in pairs(selectedBosses) do
+						if on == true and matchesBossModel(m, bName) and d <= 260 then
+							matched = true
+							break
+						end
+					end
+				end
+				if matched and d < bestDist then
+					best = m
+					bestDist = d
+				end
+			end
+		end
+		return best
+	end
+
+	local function pickNextReadyBoss(char, selectedBosses)
+		local curWorld = getCurrentWorld()
+		local myLvl = getPlayerLevel(char)
+		local skipReason = nil
+		for _, bName in ipairs(BOSS_ORDER) do
+			if selectedBosses[bName] == true then
+				local entry = BOSS_CATALOG[bName]
+				if entry then
+					if entry.world ~= curWorld then
+						skipReason = skipReason or (bName .. " in " .. entry.world)
+					elseif myLvl < (entry.minLvl or 0) then
+						skipReason = skipReason or (bName .. " needs Lv." .. tostring(entry.minLvl))
+					else
+						local cd = Movement.getBossCooldownRemaining(bName)
+						if cd > 0 then
+							skipReason = skipReason or (bName .. " CD " .. formatShortDuration(cd))
+						else
+							return bName, nil
+						end
+					end
+				end
+			end
+		end
+		return nil, skipReason
+	end
+
+	-- ========================================================================
+	-- MOB ZONE & ROAM FARM WAYPOINTS (dynamic per-world + verified Forest zones)
+	-- ========================================================================
+	local function addUniqueWaypoint(list, pos)
+		if not pos or pos.Y < -400 or pos.Y > 2200 then return end
+		for _, p in ipairs(list) do
+			if (p - pos).Magnitude < 160 then return end
+		end
+		list[#list + 1] = Vector3.new(pos.X, pos.Y + 18, pos.Z)
+	end
+
+	local function getMobZoneWaypoints(selectedMobs)
+		local pts = {}
+		local curWorld = getCurrentWorld()
+		if curWorld == "Forest" then
+			if selectedMobs["Spider Demon"] then
+				addUniqueWaypoint(pts, Vector3.new(246, 18, -1157))
+				addUniqueWaypoint(pts, Vector3.new(618, 130, -646))
+				addUniqueWaypoint(pts, Vector3.new(118, 130, -565))
+				addUniqueWaypoint(pts, Vector3.new(-41, 261, 310))
+			end
+			if selectedMobs["Mantis Demon"] then
+				local mm = Workspace:FindFirstChild("MapMarkers")
+				local sv = mm and mm:FindFirstChild("Snow Village Exit_MapMarker")
+				if sv then
+					local p = sv:IsA("BasePart") and sv.Position or sv:GetPivot().Position
+					addUniqueWaypoint(pts, p)
+				end
+				addUniqueWaypoint(pts, Vector3.new(-1485, 292, 299))
+			end
+		end
+		if #pts > 0 then return pts end
+
+		-- Fallback: world roam patrol waypoints
+		return Movement.getRoamWaypoints()
+	end
+
+	function Movement.getRoamWaypoints()
+		local curWorld = getCurrentWorld()
+		if Movement._roamCacheWorld == curWorld and #Movement._roamWaypoints > 0 then
+			return Movement._roamWaypoints
+		end
+		local pts = {}
+		local tz = Workspace:FindFirstChild("townZones")
+		if tz then
+			for _, c in ipairs(tz:GetChildren()) do
+				local ok, p = pcall(function() return c:IsA("BasePart") and c.Position or c:GetPivot().Position end)
+				if ok and p then addUniqueWaypoint(pts, p) end
+			end
+		end
+		local mm = Workspace:FindFirstChild("MapMarkers")
+		if mm then
+			for _, c in ipairs(mm:GetChildren()) do
+				local n = c.Name:lower()
+				if not n:find("teleport") and not n:find("fuji") then
+					local ok, p = pcall(function() return c:IsA("BasePart") and c.Position or c:GetPivot().Position end)
+					if ok and p then addUniqueWaypoint(pts, p) end
+				end
+				if #pts >= 10 then break end
+			end
+		end
+		if #pts == 0 and curWorld == "Forest" then
+			addUniqueWaypoint(pts, Vector3.new(1600, 140, -760))
+			addUniqueWaypoint(pts, Vector3.new(618, 140, -646))
+			addUniqueWaypoint(pts, Vector3.new(246, 20, -1157))
+			addUniqueWaypoint(pts, Vector3.new(1100, 20, 100))
+			addUniqueWaypoint(pts, Vector3.new(-664, 260, 519))
+		end
+		Movement._roamCacheWorld = curWorld
+		Movement._roamWaypoints = pts
+		return pts
+	end
+
+	-- ========================================================================
+	-- ATTACH & COMBAT ENGAGEMENT HELPER
+	-- ========================================================================
+	local function engageTargetModel(char, hrp, hum, target, cdt)
+		Movement.CurrentTarget = target
+		local tHrp = target:FindFirstChild("HumanoidRootPart")
+		if not tHrp then return end
+		local mode = Cfg.farmMode or "Below"
+		if mode == "Orbit" then
+			Movement._orbitAngle = (Movement._orbitAngle + cdt * (Cfg.farmOrbitSpeed or 3.2)) % (math.pi * 2)
+		end
+		local desiredCF = Movement.computeAttachCFrame(tHrp.CFrame, mode, Cfg.farmDist or 10.0, Movement._orbitAngle)
+		local toDest = desiredCF.Position - hrp.Position
+		local dist = toDest.Magnitude
+		local travelSpeed = math.clamp(tonumber(Cfg.farmTravelSpeed) or 220, 40, 320)
+		local maxStep = travelSpeed * cdt
+
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		if dist <= maxStep or dist <= 2.5 then
+			hrp.CFrame = desiredCF
+			tryAutoM1(char, hum)
+		else
+			local nextPos = hrp.Position + toDest.Unit * maxStep
+			hrp.CFrame = CFrame.lookAt(nextPos, tHrp.Position)
+		end
+	end
+
+	local function findNearestMob(myChar, myPos, selectedMobs)
+		local myRace = myChar:GetAttribute("Race")
+		local targetMode = Cfg.farmTargetMode or "HostileNPC"
+		local live = Workspace:FindFirstChild("Live")
+		if not live then return nil end
+
+		if Movement.CurrentTarget and isValidFarmTarget(Movement.CurrentTarget, myChar, myRace, targetMode) then
+			if (not selectedMobs) or matchesMobEntry(Movement.CurrentTarget, selectedMobs) then
+				return Movement.CurrentTarget
+			end
+		end
+
+		local best, bestDist = nil, 1e9
+		for _, m in ipairs(live:GetChildren()) do
+			if isValidFarmTarget(m, myChar, myRace, targetMode) then
+				if (not selectedMobs) or matchesMobEntry(m, selectedMobs) then
+					local nhrp = m:FindFirstChild("HumanoidRootPart")
+					local d = (nhrp.Position - myPos).Magnitude
+					if d < bestDist then
+						bestDist = d
+						best = m
+					end
+				end
+			end
+		end
+		return best
+	end
+
+	-- ========================================================================
+	-- BOSS RAID EXECUTION STEP (Ring Join + Force Start | NPC Talk + Force Start)
+	-- ========================================================================
+	local function stepBossRaid(char, hrp, hum, bossName, cdt)
+		local entry = BOSS_CATALOG[bossName]
+		if not entry then return end
+
+		if isInCombat(char) then
+			Movement.StatusText = ("P%d Boss: %s (wait combat tag)"):format(Movement.ActivePrioSlot, bossName)
+			return
+		end
+
+		local spotPos, isProbe = findBossSpotPos(bossName)
+		if not spotPos then
+			Movement.StatusText = ("P%d Boss: %s (spot not found)"):format(Movement.ActivePrioSlot, bossName)
+			return
+		end
+
+		local hoverPos = spotPos + Vector3.new(0, 3.5, 0)
+		local arrived, dist = stepGlideToPos(hrp, hoverPos, cdt, spotPos)
+		if not arrived then
+			Movement.StatusText = ("P%d Boss: Tween %s (%dst)"):format(Movement.ActivePrioSlot, bossName, math.floor(dist))
+			return
+		end
+
+		cacheStreamedBossSpawners()
+		if isProbe then
+			if Movement._discoveredRings[entry.spawnerType] then
+				return
+			end
+			local now = os.clock()
+			if Movement._ringDwellUntil <= 0 then
+				Movement._ringDwellUntil = now + 1.2
+			elseif now >= Movement._ringDwellUntil then
+				Movement._ringDwellUntil = 0
+				Movement._ringProbeIdx += 1
+			end
+			Movement.StatusText = ("P%d Boss: Discovering %s ring..."):format(Movement.ActivePrioSlot, bossName)
+			return
+		end
+
+		if entry.kind == "ring" then
+			local sp = findStreamedBossSpawner(entry.spawnerType, spotPos)
+			if sp then
+				local joinP, forceP = nil, nil
+				for _, ch in ipairs(sp:GetDescendants()) do
+					if ch:IsA("ProximityPrompt") then
+						local obj = tostring(ch.ObjectText or ""):lower()
+						local act = tostring(ch.ActionText or ""):lower()
+						if obj:find("force start", 1, true) or act:find("hold to start", 1, true) then
+							forceP = ch
+						elseif obj:find("join raid", 1, true) or obj:find("raid", 1, true) then
+							joinP = ch
+						end
+					end
+				end
+				if forceP and forceP.Enabled then
+					triggerPrompt(forceP)
+					Movement.StatusText = ("P%d Boss: Force Starting %s!"):format(Movement.ActivePrioSlot, bossName)
+					return
+				elseif joinP and joinP.Enabled then
+					triggerPrompt(joinP)
+					Movement.StatusText = ("P%d Boss: Joining %s ring..."):format(Movement.ActivePrioSlot, bossName)
+					return
+				end
+			end
+			Movement.StatusText = ("P%d Boss: Waiting %s raid start..."):format(Movement.ActivePrioSlot, bossName)
+		else
+			-- NPC Raid Boss: handle open dialogue OR nearby Force Start prompt OR trigger Talk prompt
+			if stepBossDialogueAutoSelect() then
+				Movement.StatusText = ("P%d Boss: Selecting Start Raid (%s)"):format(Movement.ActivePrioSlot, bossName)
+				return
+			end
+			-- Check any nearby Force Start prompt first
+			for _, sp in ipairs(CollectionService:GetTagged("BossSpawner")) do
+				local spPos = sp:IsA("BasePart") and sp.Position or (sp:IsA("Model") and sp:GetPivot().Position)
+				if spPos and (spPos - hrp.Position).Magnitude < 45 then
+					for _, ch in ipairs(sp:GetDescendants()) do
+						if ch:IsA("ProximityPrompt") and ch.Enabled then
+							local obj = tostring(ch.ObjectText or ""):lower()
+							if obj:find("force start", 1, true) then
+								triggerPrompt(ch)
+								Movement.StatusText = ("P%d Boss: Force Starting %s!"):format(Movement.ActivePrioSlot, bossName)
+								return
+							end
+						end
+					end
+				end
+			end
+			-- Find NPC's Talk ProximityPrompt near spotPos
+			local live = Workspace:FindFirstChild("Live")
+			if live then
+				for _, m in ipairs(live:GetChildren()) do
+					local nhrp = m:FindFirstChild("HumanoidRootPart")
+					if nhrp and (nhrp.Position - spotPos).Magnitude < 25 then
+						local matchId = entry.dialogueId and (m:GetAttribute("RaidDialogueId") == entry.dialogueId)
+						local matchHint = entry.dialogueHint and tostring(m:GetAttribute("RaidDialogueSpeaker") or m:GetAttribute("RaidDialogueId") or ""):lower():find(entry.dialogueHint, 1, true)
+						if matchId or matchHint or m:GetAttribute("StaticDisplayNPC") == true then
+							for _, d in ipairs(m:GetDescendants()) do
+								if d:IsA("ProximityPrompt") and d.Enabled then
+									triggerPrompt(d)
+									Movement.StatusText = ("P%d Boss: Talking to %s NPC..."):format(Movement.ActivePrioSlot, bossName)
+									return
+								end
+							end
+						end
+					end
+				end
+			end
+			Movement.StatusText = ("P%d Boss: Waiting %s NPC..."):format(Movement.ActivePrioSlot, bossName)
+		end
+	end
+
+	-- ========================================================================
+	-- MAIN HEARTBEAT & STEPPED LOOPS
+	-- ========================================================================
+	local function stepHeartbeat(dt)
+		if not DH.isAlive() then return end
+		local char, hrp, hum = Adapter.getLocalCharacter()
+		if not char then return end
+		local cdt = math.clamp(dt or 0.016, 0.002, 0.08)
+
+		-- Priority 1: Master Auto-Farm (4-Slot Priority Queue)
+		if Cfg.farmEnabled then
+			local selBosses = Movement.normalizeMultiSelection(Cfg.farmSelectedBosses)
+			local selMobs   = Movement.normalizeMultiSelection(Cfg.farmSelectedMobs)
+
+			-- Sticky Lock: if currently inside a live Boss Arena fight, ALWAYS finish the live boss first!
+			local liveBoss = findActiveBossInArena(char, hrp.Position, selBosses)
+			if liveBoss then
+				local bHum = liveBoss:FindFirstChildOfClass("Humanoid")
+				local bLabel = tostring(liveBoss:GetAttribute("NPCName") or liveBoss:GetAttribute("ModelName") or liveBoss.Name)
+				Movement.ActivePrioSlot = 1
+				Movement.ActivePrioMode = "Active Boss"
+				Movement.StatusText = ("Boss Arena: %s (%d/%d)"):format(bLabel, bHum and math.floor(bHum.Health) or 0, bHum and math.floor(bHum.MaxHealth) or 0)
+				engageTargetModel(char, hrp, hum, liveBoss, cdt)
+				return
+			end
+
+			local readyBoss, bossSkip = pickNextReadyBoss(char, selBosses)
+			local hasSelectedMobs = Movement.countSelected(selMobs) > 0
+			local matchedMob = hasSelectedMobs and findNearestMob(char, hrp.Position, selMobs) or nil
+			local nearestMob = findNearestMob(char, hrp.Position, nil)
+
+			local prios = { Cfg.farmPrio1, Cfg.farmPrio2, Cfg.farmPrio3, Cfg.farmPrio4 }
+			local avail = {
+				["Selected Boss"] = (readyBoss ~= nil),
+				["Selected Mob"]  = hasSelectedMobs,
+				["Nearest"]       = (nearestMob ~= nil),
+				["Roam Farm"]     = true,
+			}
+			local slot, mode = Movement.resolvePrioritySlot(prios, avail)
+			Movement.ActivePrioSlot = slot
+			Movement.ActivePrioMode = mode
+
+			if mode == "Selected Boss" and readyBoss then
+				Movement.CurrentTarget = nil
+				stepBossRaid(char, hrp, hum, readyBoss, cdt)
+				return
+			elseif mode == "Selected Mob" then
+				if matchedMob then
+					Movement._mobDwellUntil = 0
+					local mHum = matchedMob:FindFirstChildOfClass("Humanoid")
+					local mName = tostring(matchedMob:GetAttribute("NPCName") or matchedMob.Name)
+					local cdNote = bossSkip and (" | " .. bossSkip) or ""
+					Movement.StatusText = ("P%d Mob: %s (%d/%d)%s"):format(slot, mName, mHum and math.floor(mHum.Health) or 0, mHum and math.floor(mHum.MaxHealth) or 0, cdNote)
+					engageTargetModel(char, hrp, hum, matchedMob, cdt)
+				else
+					Movement.CurrentTarget = nil
+					local wps = getMobZoneWaypoints(selMobs)
+					if #wps > 0 then
+						local idx = ((Movement._mobZoneIdx - 1) % #wps) + 1
+						local arrived, dist = stepGlideToPos(hrp, wps[idx], cdt)
+						if arrived then
+							local now = os.clock()
+							if Movement._mobDwellUntil <= 0 then
+								Movement._mobDwellUntil = now + 1.5
+							elseif now >= Movement._mobDwellUntil then
+								Movement._mobDwellUntil = 0
+								Movement._mobZoneIdx = (idx % #wps) + 1
+							end
+							Movement.StatusText = ("P%d Mob: Scanning zone %d/%d..."):format(slot, idx, #wps)
+						else
+							Movement.StatusText = ("P%d Mob: Tween zone %d/%d (%dst)"):format(slot, idx, #wps, math.floor(dist))
+						end
+					else
+						Movement.StatusText = ("P%d Mob: Waiting stream..."):format(slot)
+					end
+				end
+				return
+			elseif mode == "Nearest" and nearestMob then
+				local mHum = nearestMob:FindFirstChildOfClass("Humanoid")
+				local mName = tostring(nearestMob:GetAttribute("NPCName") or nearestMob.Name)
+				Movement.StatusText = ("P%d Nearest: %s (%d/%d)"):format(slot, mName, mHum and math.floor(mHum.Health) or 0, mHum and math.floor(mHum.MaxHealth) or 0)
+				engageTargetModel(char, hrp, hum, nearestMob, cdt)
+				return
+			elseif mode == "Roam Farm" then
+				if nearestMob then
+					Movement._roamDwellUntil = 0
+					local mHum = nearestMob:FindFirstChildOfClass("Humanoid")
+					local mName = tostring(nearestMob:GetAttribute("NPCName") or nearestMob.Name)
+					Movement.StatusText = ("P%d Roam: %s (%d/%d)"):format(slot, mName, mHum and math.floor(mHum.Health) or 0, mHum and math.floor(mHum.MaxHealth) or 0)
+					engageTargetModel(char, hrp, hum, nearestMob, cdt)
+				else
+					Movement.CurrentTarget = nil
+					local wps = Movement.getRoamWaypoints()
+					if #wps > 0 then
+						local idx = ((Movement._roamIdx - 1) % #wps) + 1
+						local arrived, dist = stepGlideToPos(hrp, wps[idx], cdt)
+						if arrived then
+							local now = os.clock()
+							if Movement._roamDwellUntil <= 0 then
+								Movement._roamDwellUntil = now + 1.5
+							elseif now >= Movement._roamDwellUntil then
+								Movement._roamDwellUntil = 0
+								Movement._roamIdx = (idx % #wps) + 1
+							end
+							Movement.StatusText = ("P%d Roam: Scanning WP %d/%d"):format(slot, idx, #wps)
+						else
+							Movement.StatusText = ("P%d Roam: Patrol WP %d/%d (%dst)"):format(slot, idx, #wps, math.floor(dist))
+						end
+					else
+						Movement.StatusText = ("P%d Roam: No waypoints"):format(slot)
+					end
+				end
+				return
+			else
+				Movement.CurrentTarget = nil
+				Movement.StatusText = bossSkip and ("Idle (" .. bossSkip .. ")") or "Idle (select Boss/Mob or set Priority)"
+				return
+			end
+		else
+			Movement.CurrentTarget = nil
+			Movement.ActivePrioSlot = 0
+			Movement.ActivePrioMode = "Off"
+			Movement.StatusText = "Off"
+		end
+
+		-- Priority 2: Safe Camera-Relative 3D Fly (LaunchGuard-safe velocity=0 CFrame step)
+		if Cfg.flyEnabled then
+			local cam = Workspace.CurrentCamera
+			local moveVec = Vector3.zero
+			if cam and not UserInputService:GetFocusedTextBox() then
+				local cf = cam.CFrame
+				if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveVec += cf.LookVector end
+				if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveVec -= cf.LookVector end
+				if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveVec += cf.RightVector end
+				if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveVec -= cf.RightVector end
+				if UserInputService:IsKeyDown(Enum.KeyCode.Space) then moveVec += Vector3.new(0, 1, 0) end
+				if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.C) then
+					moveVec -= Vector3.new(0, 1, 0)
+				end
+			end
+
+			local speed = math.clamp(Cfg.flySpeed or 120, 20, 380)
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+			if moveVec.Magnitude > 0.01 then
+				local step = moveVec.Unit * speed * cdt
+				local nextPos = hrp.Position + step
+				if cam then
+					local flatLook = Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z)
+					if flatLook.Magnitude > 0.01 then
+						hrp.CFrame = CFrame.lookAt(nextPos, nextPos + flatLook.Unit)
+					else
+						hrp.CFrame = hrp.CFrame + step
+					end
 				else
 					hrp.CFrame = hrp.CFrame + step
 				end
-			else
-				hrp.CFrame = hrp.CFrame + step
 			end
+			return
 		end
-		return
-	end
 
-	-- Priority 3: Smooth CFrame High Speed (coexists cleanly with UpdateSpeeds.luau & LaunchGuard)
-	if Cfg.speedEnabled then
-		local def = Adapter.getDefenseState()
-		if not def.isStunned then
-			local moveDir = hum.MoveDirection
-			local flat = Vector3.new(moveDir.X, 0, moveDir.Z)
-			if flat.Magnitude > 0.05 then
-				flat = flat.Unit
-				local targetSpeed = math.clamp(Cfg.walkSpeed or 70, 16, 240)
-				local curSpeed = math.max(0, hum.WalkSpeed or 16)
-				local extra = targetSpeed - curSpeed
-				if extra > 0.5 then
-					local stepDist = extra * cdt
-					local hit = Workspace:Raycast(hrp.Position, flat * (stepDist + 1.8), makeWallRayParams())
-					if hit then
-						stepDist = math.max(0, hit.Distance - 1.8)
-					end
-					if stepDist > 0.001 then
-						hrp.CFrame = hrp.CFrame + flat * stepDist
+		-- Priority 3: Smooth CFrame High Speed (coexists cleanly with UpdateSpeeds.luau & LaunchGuard)
+		if Cfg.speedEnabled then
+			local def = Adapter.getDefenseState()
+			if not def.isStunned then
+				local moveDir = hum.MoveDirection
+				local flat = Vector3.new(moveDir.X, 0, moveDir.Z)
+				if flat.Magnitude > 0.05 then
+					flat = flat.Unit
+					local targetSpeed = math.clamp(Cfg.walkSpeed or 70, 16, 240)
+					local curSpeed = math.max(0, hum.WalkSpeed or 16)
+					local extra = targetSpeed - curSpeed
+					if extra > 0.5 then
+						local stepDist = extra * cdt
+						local hit = Workspace:Raycast(hrp.Position, flat * (stepDist + 1.8), makeWallRayParams())
+						if hit then
+							stepDist = math.max(0, hit.Distance - 1.8)
+						end
+						if stepDist > 0.001 then
+							hrp.CFrame = hrp.CFrame + flat * stepDist
+						end
 					end
 				end
 			end
 		end
 	end
-end
 
-local function popToSurfaceIfUnderground(char)
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if not hrp then return end
-	local rp = makeWallRayParams()
-	local upHit = Workspace:Raycast(hrp.Position, Vector3.new(0, 45, 0), rp)
-	if not upHit then return end
-	local topStart = Vector3.new(hrp.Position.X, upHit.Position.Y + 35, hrp.Position.Z)
-	local downHit = Workspace:Raycast(topStart, Vector3.new(0, -80, 0), rp)
-	local targetY = downHit and (downHit.Position.Y + 3.5) or (upHit.Position.Y + 4.0)
-	hrp.AssemblyLinearVelocity = Vector3.zero
-	hrp.AssemblyAngularVelocity = Vector3.zero
-	hrp.CFrame = CFrame.new(hrp.Position.X, targetY, hrp.Position.Z)
-end
-
-local function stepStepped()
-	if not DH.isAlive() then return end
-	local char = LocalPlayer.Character
-	if not char then return end
-	local needNoclip = (Cfg.flyEnabled == true) or (Cfg.farmEnabled == true)
-	if (not needNoclip) and Movement._noclipActive then
-		popToSurfaceIfUnderground(char)
+	local function stepStepped()
+		if not DH.isAlive() then return end
+		local char = LocalPlayer.Character
+		if not char then return end
+		local needNoclip = (Cfg.flyEnabled == true) or (Cfg.farmEnabled == true)
+		if (not needNoclip) and Movement._noclipActive then
+			popToSurfaceIfUnderground(char)
+		end
+		setNoclip(char, needNoclip)
 	end
-	setNoclip(char, needNoclip)
-end
 
-function Movement.start()
-	if Movement.Running then return end
-	Movement.Running = true
-	DH.regConn(RunService.Heartbeat:Connect(stepHeartbeat))
-	DH.regConn(RunService.Stepped:Connect(stepStepped))
-	DH.regCleanup(function()
-		Movement.Running = false
-		Movement.CurrentTarget = nil
-		setNoclip(LocalPlayer.Character, false)
-	end)
-end
+	function Movement.start()
+		if Movement.Running then return end
+		Movement.Running = true
+		cacheStreamedBossSpawners()
+		DH.regConn(CollectionService:GetInstanceAddedSignal("BossSpawner"):Connect(function()
+			if DH.isAlive() then cacheStreamedBossSpawners() end
+		end))
+		if BossHPEvent and BossHPEvent:IsA("RemoteEvent") then
+			DH.regConn(BossHPEvent.OnClientEvent:Connect(function()
+				if DH.isAlive() then
+					Movement._activeBossUntil = os.clock() + 12.0
+				end
+			end))
+		end
+		DH.regConn(RunService.Heartbeat:Connect(stepHeartbeat))
+		DH.regConn(RunService.Stepped:Connect(stepStepped))
+		DH.regCleanup(function()
+			Movement.Running = false
+			Movement.CurrentTarget = nil
+			if Movement._noclipActive then
+				popToSurfaceIfUnderground(LocalPlayer.Character)
+			end
+			setNoclip(LocalPlayer.Character, false)
+		end)
+	end
 
-DH.Movement = Movement
+	DH.Movement = Movement
+end

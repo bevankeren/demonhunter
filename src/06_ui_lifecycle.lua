@@ -129,21 +129,29 @@ do
 	end))
 end
 
+local function loadAddon(baseUrl, relPath)
+	local okG, src = pcall(function() return game:HttpGet(baseUrl .. relPath) end)
+	if not okG or type(src) ~= "string" or #src < 100 then return nil end
+	local fn = loadstring(src)
+	if type(fn) ~= "function" then return nil end
+	local okR, mod = pcall(fn)
+	return (okR and type(mod) == "table") and mod or nil
+end
+
 -- ============================================================================
--- MINIMALIST BEVERLYLIB (OBSIDIAN) WINDOW (Auto-Parry + Hitbox + Logger)
+-- BEVERLYLIB (OBSIDIAN) WINDOW — 5 TABS + SAVEMANAGER / THEMEMANAGER CONFIG
 -- ============================================================================
 local function initUI()
 	local base = "https://raw.githubusercontent.com/bevankeren/BeverlyLIB/refs/heads/main/"
-	local okGet, libSrc = pcall(function() return game:HttpGet(base .. "Library.lua?v=b2dc65c") end)
-	if not okGet or type(libSrc) ~= "string" or #libSrc < 200 then
-		warn("[DH_AP] Could not fetch BeverlyLIB; running headless with HUD.")
+	local Library = loadAddon(base, "Library.lua?v=b2dc65c")
+	if not Library then
+		warn("[DH_AP] Could not fetch BeverlyLIB; running headless.")
 		return
 	end
-	local fn = loadstring(libSrc)
-	if type(fn) ~= "function" then return end
-	local okRun, Library = pcall(fn)
-	if not okRun or type(Library) ~= "table" then return end
 	DH.Library = Library
+
+	local ThemeManager = loadAddon(base, "addons/ThemeManager.lua")
+	local SaveManager  = loadAddon(base, "addons/SaveManager.lua")
 
 	local Window = Library:CreateWindow({
 		Title       = "Fluffy",
@@ -152,44 +160,32 @@ local function initUI()
 		TabLayout   = "Top",
 		ShowProfile = true,
 		Username    = true,
-		Footer      = ("Tokyo PV%d | %d Attacks | %d VFX"):format(game.PlaceVersion, nAttacks, nPackets),
+		Footer      = ("PV%d | %d Attacks | %d VFX"):format(game.PlaceVersion, nAttacks, nPackets),
 	})
 	DH.Window = Window
 
+	-- ------------------------------------------------------------------------
+	-- TAB 1: AUTO-PARRY (all toggles default OFF on fresh exec)
+	-- ------------------------------------------------------------------------
 	local tabAP   = Window:AddTab("Auto-Parry", "shield")
 	local leftAP  = tabAP:AddLeftGroupbox("Controls")
 	local rightAP = tabAP:AddRightGroupbox("Telemetry & Miss Logger")
 
 	leftAP:AddToggle("DH_Enabled", {
 		Text = "Auto-Parry",
-		Default = Cfg.enabled,
+		Default = false,
 		Callback = function(v) Cfg.enabled = v end,
-	})
-	leftAP:AddToggle("DH_Hitbox3D", {
-		Text = "Hitbox Visualizer (3D)",
-		Default = Cfg.showHitbox3D,
-		Callback = function(v) Cfg.showHitbox3D = v end,
-	})
-	leftAP:AddToggle("DH_EspPlayers", {
-		Text = "Player ESP",
-		Default = Cfg.espPlayers,
-		Callback = function(v) Cfg.espPlayers = v end,
-	})
-	leftAP:AddToggle("DH_EspNpcs", {
-		Text = "NPC / Boss ESP",
-		Default = Cfg.espNpcs,
-		Callback = function(v) Cfg.espNpcs = v end,
 	})
 	leftAP:AddToggle("DH_TelemetryLogger", {
 		Text = "Telemetry Logger & HUD",
-		Default = Cfg.showParryHud,
+		Default = false,
 		Callback = function(v)
 			Cfg.showParryHud = v
 			Cfg.debugTelemetry = v
 		end,
 	})
 	leftAP:AddLabel(
-		("Built-In Coverage:\n%d Moves | %d Counters | %d VFX/Proj\nAuto-Feint, GB/Grab Dodge & Ping Comp ON"):format(
+		("Built-In Coverage:\n%d Moves | %d Counters | %d VFX/Proj\nAuto-Feint, GB/Grab Dodge & Ping Comp"):format(
 			nAttacks, nCounters, nPackets
 		),
 		true
@@ -219,56 +215,38 @@ local function initUI()
 			DH.notify("Telemetry Cleared", "Stats & miss log reset.", 3)
 		end,
 	})
-	rightAP:AddButton({
-		Text = "Unload Script",
-		Func = function()
-			if type(DH.Unload) == "function" then DH.Unload() end
-		end,
-	})
 
-	local tabMove   = Window:AddTab("Movement & Farm", "zap")
-	local leftMove  = tabMove:AddLeftGroupbox("Fly & Speed")
-	local rightFarm = tabMove:AddRightGroupbox("Auto-Farm Attach")
+	-- ------------------------------------------------------------------------
+	-- TAB 2: AUTO-FARM (1 Toggle + 4-Slot Priority + Multi Boss/Mob + Roam)
+	-- ------------------------------------------------------------------------
+	local Movement   = DH.Movement
+	local prioModes  = (Movement and Movement.PRIO_MODES) or { "Selected Boss", "Selected Mob", "Nearest", "Roam Farm", "None" }
+	local bossValues = (Movement and Movement.BOSS_ORDER) or { "Rui" }
+	local mobValues  = (Movement and Movement.MOB_ORDER) or { "Spider Demon", "Savage Demon", "Demon NPC (Any)" }
 
-	leftMove:AddToggle("DH_Fly", {
-		Text = "Fly (WASD + Space/Ctrl)",
-		Default = Cfg.flyEnabled,
-		Callback = function(v) Cfg.flyEnabled = v end,
-	})
-	leftMove:AddSlider("DH_FlySpeed", {
-		Text = "Fly Speed",
-		Default = Cfg.flySpeed,
-		Min = 30,
-		Max = 350,
-		Rounding = 0,
-		Callback = function(v) Cfg.flySpeed = v end,
-	})
-	leftMove:AddToggle("DH_Speed", {
-		Text = "High Speed",
-		Default = Cfg.speedEnabled,
-		Callback = function(v) Cfg.speedEnabled = v end,
-	})
-	leftMove:AddSlider("DH_WalkSpeed", {
-		Text = "Walk Speed",
-		Default = Cfg.walkSpeed,
-		Min = 24,
-		Max = 220,
-		Rounding = 0,
-		Callback = function(v) Cfg.walkSpeed = v end,
-	})
+	local tabFarm   = Window:AddTab("Auto-Farm", "swords")
+	local leftFarm  = tabFarm:AddLeftGroupbox("Farm & Attach")
+	local rightFarm = tabFarm:AddRightGroupbox("Priority & Targets")
 
-	rightFarm:AddToggle("DH_Farm", {
-		Text = "Auto-Farm NPC",
-		Default = Cfg.farmEnabled,
+	leftFarm:AddToggle("DH_Farm", {
+		Text = "Auto-Farm",
+		Default = false,
+		Tooltip = "Runs Priority 1 -> 4 automatically (Boss Raid auto-join & Force Start included)",
 		Callback = function(v) Cfg.farmEnabled = v end,
 	})
-	rightFarm:AddDropdown("DH_FarmMode", {
+	leftFarm:AddToggle("DH_FarmM1", {
+		Text = "Auto M1 Attack",
+		Default = false,
+		Tooltip = "Equips Combat & swings M1 while attached (yields during Auto-Parry)",
+		Callback = function(v) Cfg.farmAutoM1 = v end,
+	})
+	leftFarm:AddDropdown("DH_FarmMode", {
 		Text = "Attach Mode",
-		Values = { "Behind", "Below", "Above", "Orbit" },
+		Values = { "Below", "Behind", "Above", "Orbit" },
 		Default = Cfg.farmMode,
 		Callback = function(v) Cfg.farmMode = v end,
 	})
-	rightFarm:AddSlider("DH_FarmDist", {
+	leftFarm:AddSlider("DH_FarmDist", {
 		Text = "Attach Distance",
 		Default = Cfg.farmDist,
 		Min = 9,
@@ -277,7 +255,7 @@ local function initUI()
 		Suffix = " st",
 		Callback = function(v) Cfg.farmDist = v end,
 	})
-	rightFarm:AddSlider("DH_OrbitSpd", {
+	leftFarm:AddSlider("DH_OrbitSpd", {
 		Text = "Orbit Speed",
 		Default = Cfg.farmOrbitSpeed,
 		Min = 1,
@@ -285,17 +263,183 @@ local function initUI()
 		Rounding = 1,
 		Callback = function(v) Cfg.farmOrbitSpeed = v end,
 	})
-	rightFarm:AddToggle("DH_FarmM1", {
-		Text = "Auto M1 Attack",
-		Default = Cfg.farmAutoM1,
-		Callback = function(v) Cfg.farmAutoM1 = v end,
+	leftFarm:AddSlider("DH_TravelSpd", {
+		Text = "Tween Speed",
+		Default = Cfg.farmTravelSpeed,
+		Min = 80,
+		Max = 320,
+		Rounding = 0,
+		Suffix = " st/s",
+		Callback = function(v) Cfg.farmTravelSpeed = v end,
 	})
-	rightFarm:AddDropdown("DH_FarmTarget", {
+	leftFarm:AddDropdown("DH_FarmTarget", {
 		Text = "Target Filter",
 		Values = { "HostileNPC", "AllCombatNPC" },
 		Default = Cfg.farmTargetMode,
 		Callback = function(v) Cfg.farmTargetMode = v end,
 	})
+	local lblFarmStatus = leftFarm:AddLabel("Status: Off", true)
+
+	rightFarm:AddDropdown("DH_Prio1", {
+		Text = "Priority 1",
+		Values = prioModes,
+		Default = Cfg.farmPrio1,
+		Callback = function(v) Cfg.farmPrio1 = v end,
+	})
+	rightFarm:AddDropdown("DH_Prio2", {
+		Text = "Priority 2",
+		Values = prioModes,
+		Default = Cfg.farmPrio2,
+		Callback = function(v) Cfg.farmPrio2 = v end,
+	})
+	rightFarm:AddDropdown("DH_Prio3", {
+		Text = "Priority 3",
+		Values = prioModes,
+		Default = Cfg.farmPrio3,
+		Callback = function(v) Cfg.farmPrio3 = v end,
+	})
+	rightFarm:AddDropdown("DH_Prio4", {
+		Text = "Priority 4",
+		Values = prioModes,
+		Default = Cfg.farmPrio4,
+		Callback = function(v) Cfg.farmPrio4 = v end,
+	})
+	rightFarm:AddDivider()
+	rightFarm:AddDropdown("DH_SelectedBosses", {
+		Text = "Selected Bosses",
+		Values = bossValues,
+		Default = {},
+		Multi = true,
+		Searchable = true,
+		MaxVisibleDropdownItems = 6,
+		Tooltip = "Pick 1 or more bosses; skips bosses on 3h CD and cascades to next Priority",
+		Callback = function(val)
+			Cfg.farmSelectedBosses = Movement and Movement.normalizeMultiSelection(val) or {}
+		end,
+	})
+	rightFarm:AddDropdown("DH_SelectedMobs", {
+		Text = "Selected Mobs",
+		Values = mobValues,
+		Default = {},
+		Multi = true,
+		Searchable = true,
+		MaxVisibleDropdownItems = 6,
+		Tooltip = "Pick 1 or more mobs; tweens to zone waypoints when unstreamed",
+		Callback = function(val)
+			Cfg.farmSelectedMobs = Movement and Movement.normalizeMultiSelection(val) or {}
+		end,
+	})
+
+	local lastFarmLblTick = 0
+	DH.regConn(RunService.Heartbeat:Connect(function()
+		if not DH.isAlive() or not Movement or not lblFarmStatus then return end
+		local now = os.clock()
+		if now - lastFarmLblTick < 0.25 then return end
+		lastFarmLblTick = now
+		pcall(function()
+			lblFarmStatus:SetText("Status: " .. tostring(Movement.StatusText or "Idle"))
+		end)
+	end))
+
+	-- ------------------------------------------------------------------------
+	-- TAB 3: VISUAL (ESP & Combat Hitbox Visualizer — all OFF by default)
+	-- ------------------------------------------------------------------------
+	local tabVisual   = Window:AddTab("Visual", "eye")
+	local leftVisual  = tabVisual:AddLeftGroupbox("ESP")
+	local rightVisual = tabVisual:AddRightGroupbox("Combat Visuals")
+
+	leftVisual:AddToggle("DH_EspPlayers", {
+		Text = "Player ESP",
+		Default = false,
+		Callback = function(v) Cfg.espPlayers = v end,
+	})
+	leftVisual:AddToggle("DH_EspNpcs", {
+		Text = "NPC / Boss ESP",
+		Default = false,
+		Callback = function(v) Cfg.espNpcs = v end,
+	})
+	rightVisual:AddToggle("DH_Hitbox3D", {
+		Text = "Hitbox Visualizer (3D)",
+		Default = false,
+		Callback = function(v) Cfg.showHitbox3D = v end,
+	})
+
+	-- ------------------------------------------------------------------------
+	-- TAB 4: MOVEMENT (Fly & High Speed — separate from Auto-Farm)
+	-- ------------------------------------------------------------------------
+	local tabMove   = Window:AddTab("Movement", "zap")
+	local leftMove  = tabMove:AddLeftGroupbox("Fly")
+	local rightMove = tabMove:AddRightGroupbox("High Speed")
+
+	leftMove:AddToggle("DH_Fly", {
+		Text = "Fly (WASD + Space/Ctrl)",
+		Default = false,
+		Callback = function(v) Cfg.flyEnabled = v end,
+	})
+	leftMove:AddSlider("DH_FlySpeed", {
+		Text = "Fly Speed",
+		Default = Cfg.flySpeed,
+		Min = 30,
+		Max = 350,
+		Rounding = 0,
+		Suffix = " st/s",
+		Callback = function(v) Cfg.flySpeed = v end,
+	})
+	rightMove:AddToggle("DH_Speed", {
+		Text = "High Speed",
+		Default = false,
+		Callback = function(v) Cfg.speedEnabled = v end,
+	})
+	rightMove:AddSlider("DH_WalkSpeed", {
+		Text = "Walk Speed",
+		Default = Cfg.walkSpeed,
+		Min = 24,
+		Max = 220,
+		Rounding = 0,
+		Suffix = " st/s",
+		Callback = function(v) Cfg.walkSpeed = v end,
+	})
+
+	-- ------------------------------------------------------------------------
+	-- TAB 5: CONFIG (BeverlyLIB SaveManager + ThemeManager + Menu Controls)
+	-- ------------------------------------------------------------------------
+	local tabConfig = Window:AddTab("Config", "settings")
+	local menuBox   = tabConfig:AddLeftGroupbox("Menu")
+
+	menuBox:AddLabel("Menu bind"):AddKeyPicker("MenuKeybind", {
+		Default = "RightShift",
+		NoUI = true,
+		Text = "Menu keybind",
+	})
+	if Library.Options and Library.Options.MenuKeybind then
+		Library.ToggleKeybind = Library.Options.MenuKeybind
+	end
+	menuBox:AddButton({
+		Text = "Unload Script",
+		Func = function()
+			if type(DH.Unload) == "function" then DH.Unload() end
+		end,
+	})
+
+	if ThemeManager then
+		pcall(function()
+			ThemeManager:SetLibrary(Library)
+			ThemeManager:SetFolder("Fluffy")
+			ThemeManager:ApplyToTab(tabConfig)
+		end)
+	end
+	if SaveManager then
+		pcall(function()
+			SaveManager:SetLibrary(Library)
+			SaveManager:IgnoreThemeSettings()
+			SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
+			SaveManager:SetFolder("Fluffy/demon-hunter")
+			SaveManager:BuildConfigSection(tabConfig)
+			SaveManager:LoadAutoloadConfig()
+		end)
+	end
+	DH.SaveManager  = SaveManager
+	DH.ThemeManager = ThemeManager
 
 	DH.regCleanup(function()
 		pcall(function() Library:Unload() end)

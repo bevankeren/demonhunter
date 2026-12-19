@@ -74,7 +74,7 @@ do
 end
 
 local DH = {
-	Version        = "1.4",
+	Version        = "1.5",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
@@ -131,8 +131,8 @@ DH.Physics = {
 -- USER-CONFIGURABLE AUTO-PARRY SETTINGS
 -- ============================================================================
 DH.Cfg = {
-	enabled           = true,
-	-- Per-category toggles (all ON by default)
+	enabled           = false, -- ALL UI toggles default OFF on fresh exec (use Config Autoload to persist)
+	-- Per-category toggles (built-in active whenever Auto-Parry is turned ON)
 	catWeapon         = true,
 	catBreathing      = true,
 	catBda            = true,
@@ -162,27 +162,33 @@ DH.Cfg = {
 	feintOwnSwing     = true,  -- 2-layer mid-swing Feint -> 0.12s -> Block/Dodge
 	blockFallback     = true,  -- allow raw Block fallback when both Parry & Dodge are on CD
 	ignoreSameRace    = false, -- keep false by default so PvP sparring / same-race duels still parry
-	-- Visuals, ESP & Diagnostics
+	-- Visuals, ESP & Diagnostics (all OFF on fresh exec)
 	showHitbox3D      = false,
-	showParryHud      = true,
+	showParryHud      = false,
 	debugTelemetry    = false,
-	espPlayers        = true,
-	espNpcs           = true,
+	espPlayers        = false,
+	espNpcs           = false,
 	espPlayerMaxDist  = 3500,
 	espNpcMaxDist     = 900,
-	-- Movement (strictly below LaunchGuard 600 velocity ceiling)
+	-- Movement (strictly below LaunchGuard 600 velocity ceiling; OFF on fresh exec)
 	flyEnabled        = false,
 	flySpeed          = 120,   -- studs/s (clamped 30..350)
 	speedEnabled      = false,
 	walkSpeed         = 70,    -- studs/s via smooth CFrame nudge (works alongside UpdateSpeeds.luau)
-	-- Auto-Farm Attach (Behind / Below / Above / Orbit)
-	farmEnabled       = false,
-	farmMode          = "Below",  -- "Behind" | "Below" | "Above" | "Orbit"
-	farmDist          = 10.0,     -- studs offset from target (range 9..12; measured Bokken hit 9..11, long weapons up to 12)
-	farmOrbitSpeed    = 3.2,      -- rad/s in Orbit mode
-	farmTravelSpeed   = 220,      -- studs/s approach speed (< 600 LaunchGuard cap)
-	farmAutoM1        = true,     -- auto-equip Combat & M1 when attached (yields during AP parry/dodge)
-	farmTargetMode    = "HostileNPC", -- "HostileNPC" | "AllCombatNPC"
+	-- Auto-Farm (1 Master Toggle + 4-Slot Priority Queue + Multi-Select Boss/Mob + Roam Farm)
+	farmEnabled        = false,
+	farmMode           = "Below",  -- "Below" | "Behind" | "Above" | "Orbit"
+	farmDist           = 10.0,     -- studs offset from target (range 9..12; measured Bokken hit 9..11, long weapons up to 12)
+	farmOrbitSpeed     = 3.2,      -- rad/s in Orbit mode
+	farmTravelSpeed    = 220,      -- studs/s approach/roam speed (< 600 LaunchGuard cap)
+	farmAutoM1         = false,    -- auto-equip Combat & M1 when attached (yields during AP parry/dodge)
+	farmTargetMode     = "HostileNPC", -- "HostileNPC" | "AllCombatNPC"
+	farmPrio1          = "Selected Boss", -- "Selected Boss" | "Selected Mob" | "Nearest" | "Roam Farm" | "None"
+	farmPrio2          = "Selected Mob",
+	farmPrio3          = "Nearest",
+	farmPrio4          = "Roam Farm",
+	farmSelectedBosses = {},       -- multi-select map: { ["Rui"] = true, ... }
+	farmSelectedMobs   = {},       -- multi-select map: { ["Spider Demon"] = true, ... }
 	-- Safety
 	staffGuardEnabled = true,
 	staffGuardAction  = "Notify", -- "Notify" | "DisableAP"
