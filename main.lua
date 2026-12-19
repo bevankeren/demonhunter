@@ -187,7 +187,15 @@ DH.Cfg = {
 	farmRoamEnabled     = false,      -- standalone Auto Roam Farm (underground world patrol)
 	farmPriorityEnabled = false,      -- dedicated 4-slot Auto Priority Farm runner (Priority 1 -> 4)
 	farmMode            = "Below",    -- "Below" | "Behind" | "Above" | "Orbit"
-	farmDist            = 10.0,       -- studs offset from target (range 9..12; measured Bokken hit 9..11, long weapons up to 12)
+	farmDist            = 10.0,       -- studs offset from target (range 9..16; measured Bokken hit 9..11, long weapons up to 12)
+	-- Auto Backoff When Low HP (retreat underground under a threshold, resume after comeback)
+	farmAutoBackoff     = false,      -- master toggle
+	farmBackoffHpPct    = 35,         -- HP % at or below which farm backs off
+	farmComebackHpPct   = 70,         -- HP % at or above which farm resumes
+	-- Insta-Kill (only on targets whose network ownership we hold)
+	instaKillEnabled    = false,      -- master toggle
+	instaKillRadius     = 60,         -- studs scan radius around player
+	instaKillHpPct      = 100,        -- only targets at or below this HP %
 	farmOrbitSpeed      = 3.2,        -- rad/s in Orbit mode
 	farmTravelSpeed     = 220,        -- studs/s approach/roam speed (< 600 LaunchGuard cap)
 	farmAutoM1          = false,      -- auto-equip Combat & M1 when attached (yields during AP parry/dodge)
@@ -4387,6 +4395,7 @@ do
 		_lastSeenMobPos  = {}, -- [mobKey] = Vector3 (camps real spawn point when mob respawns)
 		_roamCacheWorld  = nil,
 		_roamWaypoints   = {},
+		_backoffActive   = false,
 	}
 
 	-- ========================================================================
@@ -4485,6 +4494,46 @@ do
 			or (Cfg.farmMobEnabled == true)
 			or (Cfg.farmBossEnabled == true)
 			or (Cfg.farmRoamEnabled == true)
+	end
+
+	-- ========================================================================
+	-- INSTA-KILL (HANYA untuk target yang network ownership-nya dipegang client ini)
+	-- ========================================================================
+	local function ownsNetworkOf(part)
+		if not part then return false end
+		local ok, owner = pcall(function() return part:GetNetworkOwner() end)
+		if not ok or not owner then return false end
+		return owner == LocalPlayer
+	end
+
+	local function tryInstaKill(char, myPos)
+		if not Cfg.instaKillEnabled then return 0 end
+		local radius = math.clamp(tonumber(Cfg.instaKillRadius) or 60, 5, 200)
+		local hpPctMax = math.clamp(tonumber(Cfg.instaKillHpPct) or 100, 1, 100)
+		local live = Workspace:FindFirstChild("Live")
+		if not live then return 0 end
+
+		local killed = 0
+		for _, m in ipairs(live:GetChildren()) do
+			if m:IsA("Model") and m ~= char and Adapter.isHostile(m) then
+				local hrp = m:FindFirstChild("HumanoidRootPart")
+				local hum = m:FindFirstChildOfClass("Humanoid")
+				if hrp and hum and hum.Health > 0 and (hrp.Position - myPos).Magnitude <= radius then
+					local hpPct = (hum.Health / math.max(hum.MaxHealth, 1)) * 100
+					if hpPct <= hpPctMax and ownsNetworkOf(hrp) then
+						pcall(function() hum.Health = 0 end)
+						pcall(function() hum:TakeDamage(hum.MaxHealth * 10) end)
+						killed += 1
+						if Movement._lastInstaKillAt and (os.clock() - Movement._lastInstaKillAt) > 2.0 then
+							Movement._lastInstaKillAt = os.clock()
+							local nm = tostring(m:GetAttribute("NPCName") or m.Name)
+							if DH.notify then DH.notify("Insta-Kill", nm .. " (ownership held)", 2) end
+						end
+					end
+				end
+			end
+		end
+		return killed
 	end
 
 	-- ========================================================================
@@ -5439,6 +5488,34 @@ do
 		local char, hrp, hum = Adapter.getLocalCharacter()
 		if not char then return end
 		local cdt = math.clamp(dt or 0.016, 0.002, 0.08)
+
+		-- Insta-Kill (ownership-gated): runs before farm priority so owned targets die instantly
+		local killedNow = tryInstaKill(char, hrp.Position)
+		if killedNow > 0 then
+			Movement.StatusText = ("INSTA-KILL x%d"):format(killedNow)
+		end
+
+		-- Auto Backoff When Low HP: retreat underground and hold until comeback threshold
+		if isAnyFarmEnabled() and Cfg.farmAutoBackoff then
+			local hpPct = hum and (hum.Health / math.max(hum.MaxHealth, 1)) * 100 or 100
+			local backoffAt = tonumber(Cfg.farmBackoffHpPct) or 35
+			local comebackAt = math.max(tonumber(Cfg.farmComebackHpPct) or 70, backoffAt + 1)
+			if not Movement._backoffActive then
+				if hpPct <= backoffAt then
+					Movement._backoffActive = true
+					Movement.CurrentTarget = nil
+				end
+			elseif hpPct >= comebackAt then
+				Movement._backoffActive = false
+			end
+			if Movement._backoffActive then
+				holdUndergroundFloat(hrp, cdt, math.max(getUndergroundDepth(), 16))
+				Movement.StatusText = ("BACKOFF: HP %d%% (resume at %d%%)"):format(math.floor(hpPct), math.floor(comebackAt))
+				return
+			end
+		elseif Movement._backoffActive then
+			Movement._backoffActive = false
+		end
 
 		-- Priority 1: Auto-Farm (Dedicated Auto Priority Farm OR Standalone Mob / Boss-Raid / Roam)
 		if isAnyFarmEnabled() then
@@ -8425,10 +8502,63 @@ local function initUI()
 		Text = "Attach Distance",
 		Default = Cfg.farmDist,
 		Min = 9,
-		Max = 12,
+		Max = 16,
 		Rounding = 1,
 		Suffix = " st",
 		Callback = function(v) Cfg.farmDist = v end,
+	})
+	leftAttach:AddToggle("DH_FarmBackoff", {
+		Text = "Auto Backoff When Low",
+		Default = Cfg.farmAutoBackoff,
+		Tooltip = "Retreat underground below Backoff HP and resume farm at Comeback HP",
+		Callback = function(v) Cfg.farmAutoBackoff = v end,
+	})
+	leftAttach:AddSlider("DH_BackoffHp", {
+		Text = "Backoff HP %",
+		Default = Cfg.farmBackoffHpPct,
+		Min = 5,
+		Max = 90,
+		Rounding = 0,
+		Suffix = "%",
+		Callback = function(v) Cfg.farmBackoffHpPct = v end,
+	})
+	leftAttach:AddSlider("DH_ComebackHp", {
+		Text = "Comeback HP %",
+		Default = Cfg.farmComebackHpPct,
+		Min = 10,
+		Max = 100,
+		Rounding = 0,
+		Suffix = "%",
+		Callback = function(v) Cfg.farmComebackHpPct = math.max(v, (Cfg.farmBackoffHpPct or 35) + 1) end,
+	})
+	leftAttach:AddToggle("DH_InstaKill", {
+		Text = "Insta-Kill (Owned)",
+		Default = Cfg.instaKillEnabled,
+		Tooltip = "Kills targets within radius only when this client holds their network ownership",
+		Callback = function(v) Cfg.instaKillEnabled = v end,
+	}):AddKeyPicker("DH_Key_InstaKill", {
+		Default = "None",
+		Mode = "Toggle",
+		SyncToggleState = true,
+		Text = "Insta-Kill (Owned)",
+	})
+	leftAttach:AddSlider("DH_InstaKillRadius", {
+		Text = "Insta-Kill Radius",
+		Default = Cfg.instaKillRadius,
+		Min = 10,
+		Max = 200,
+		Rounding = 0,
+		Suffix = " st",
+		Callback = function(v) Cfg.instaKillRadius = v end,
+	})
+	leftAttach:AddSlider("DH_InstaKillHp", {
+		Text = "Insta-Kill HP Threshold",
+		Default = Cfg.instaKillHpPct,
+		Min = 5,
+		Max = 100,
+		Rounding = 0,
+		Suffix = "%",
+		Callback = function(v) Cfg.instaKillHpPct = v end,
 	})
 	leftAttach:AddSlider("DH_OrbitSpd", {
 		Text = "Orbit Speed",

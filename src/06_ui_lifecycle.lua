@@ -334,10 +334,63 @@ local function initUI()
 		Text = "Attach Distance",
 		Default = Cfg.farmDist,
 		Min = 9,
-		Max = 12,
+		Max = 16,
 		Rounding = 1,
 		Suffix = " st",
 		Callback = function(v) Cfg.farmDist = v end,
+	})
+	leftAttach:AddToggle("DH_FarmBackoff", {
+		Text = "Auto Backoff When Low",
+		Default = Cfg.farmAutoBackoff,
+		Tooltip = "Retreat underground below Backoff HP and resume farm at Comeback HP",
+		Callback = function(v) Cfg.farmAutoBackoff = v end,
+	})
+	leftAttach:AddSlider("DH_BackoffHp", {
+		Text = "Backoff HP %",
+		Default = Cfg.farmBackoffHpPct,
+		Min = 5,
+		Max = 90,
+		Rounding = 0,
+		Suffix = "%",
+		Callback = function(v) Cfg.farmBackoffHpPct = v end,
+	})
+	leftAttach:AddSlider("DH_ComebackHp", {
+		Text = "Comeback HP %",
+		Default = Cfg.farmComebackHpPct,
+		Min = 10,
+		Max = 100,
+		Rounding = 0,
+		Suffix = "%",
+		Callback = function(v) Cfg.farmComebackHpPct = math.max(v, (Cfg.farmBackoffHpPct or 35) + 1) end,
+	})
+	leftAttach:AddToggle("DH_InstaKill", {
+		Text = "Insta-Kill (Owned)",
+		Default = Cfg.instaKillEnabled,
+		Tooltip = "Kills targets within radius only when this client holds their network ownership",
+		Callback = function(v) Cfg.instaKillEnabled = v end,
+	}):AddKeyPicker("DH_Key_InstaKill", {
+		Default = "None",
+		Mode = "Toggle",
+		SyncToggleState = true,
+		Text = "Insta-Kill (Owned)",
+	})
+	leftAttach:AddSlider("DH_InstaKillRadius", {
+		Text = "Insta-Kill Radius",
+		Default = Cfg.instaKillRadius,
+		Min = 10,
+		Max = 200,
+		Rounding = 0,
+		Suffix = " st",
+		Callback = function(v) Cfg.instaKillRadius = v end,
+	})
+	leftAttach:AddSlider("DH_InstaKillHp", {
+		Text = "Insta-Kill HP Threshold",
+		Default = Cfg.instaKillHpPct,
+		Min = 5,
+		Max = 100,
+		Rounding = 0,
+		Suffix = "%",
+		Callback = function(v) Cfg.instaKillHpPct = v end,
 	})
 	leftAttach:AddSlider("DH_OrbitSpd", {
 		Text = "Orbit Speed",

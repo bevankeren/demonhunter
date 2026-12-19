@@ -187,7 +187,15 @@ DH.Cfg = {
 	farmRoamEnabled     = false,      -- standalone Auto Roam Farm (underground world patrol)
 	farmPriorityEnabled = false,      -- dedicated 4-slot Auto Priority Farm runner (Priority 1 -> 4)
 	farmMode            = "Below",    -- "Below" | "Behind" | "Above" | "Orbit"
-	farmDist            = 10.0,       -- studs offset from target (range 9..12; measured Bokken hit 9..11, long weapons up to 12)
+	farmDist            = 10.0,       -- studs offset from target (range 9..16; measured Bokken hit 9..11, long weapons up to 12)
+	-- Auto Backoff When Low HP (retreat underground under a threshold, resume after comeback)
+	farmAutoBackoff     = false,      -- master toggle
+	farmBackoffHpPct    = 35,         -- HP % at or below which farm backs off
+	farmComebackHpPct   = 70,         -- HP % at or above which farm resumes
+	-- Insta-Kill (only on targets whose network ownership we hold)
+	instaKillEnabled    = false,      -- master toggle
+	instaKillRadius     = 60,         -- studs scan radius around player
+	instaKillHpPct      = 100,        -- only targets at or below this HP %
 	farmOrbitSpeed      = 3.2,        -- rad/s in Orbit mode
 	farmTravelSpeed     = 220,        -- studs/s approach/roam speed (< 600 LaunchGuard cap)
 	farmAutoM1          = false,      -- auto-equip Combat & M1 when attached (yields during AP parry/dodge)
