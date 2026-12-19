@@ -130,12 +130,20 @@ do
 end
 
 local function loadAddon(baseUrl, relPath)
-	local okG, src = pcall(function() return game:HttpGet(baseUrl .. relPath) end)
-	if not okG or type(src) ~= "string" or #src < 100 then return nil end
-	local fn = loadstring(src)
-	if type(fn) ~= "function" then return nil end
-	local okR, mod = pcall(fn)
-	return (okR and type(mod) == "table") and mod or nil
+	for attempt = 1, 3 do
+		local okG, src = pcall(function() return game:HttpGet(baseUrl .. relPath) end)
+		if okG and type(src) == "string" and #src >= 100 then
+			local fn = loadstring(src)
+			if type(fn) == "function" then
+				local okR, mod = pcall(fn)
+				if okR and type(mod) == "table" then
+					return mod
+				end
+			end
+		end
+		if attempt < 3 then task.wait(1.2) end
+	end
+	return nil
 end
 
 -- ============================================================================
@@ -405,7 +413,100 @@ local function initUI()
 	end))
 
 	-- ------------------------------------------------------------------------
-	-- TAB 3: VISUAL (ESP & Combat Hitbox Visualizer — all OFF by default)
+	-- TAB 3: AUTO MISSION (Cross-Server Autoload-Safe Mission Runner)
+	-- ------------------------------------------------------------------------
+	local AutoMission  = DH.AutoMission
+	local tabMission   = Window:AddTab("Mission", "compass")
+	local leftMission  = tabMission:AddLeftGroupbox("Auto Mission")
+	local rightMission = tabMission:AddRightGroupbox("Status & Controls")
+
+	leftMission:AddToggle("DH_AutoMission", {
+		Text = "Auto Mission",
+		Default = false,
+		Tooltip = "Full auto mission loop (queue at night, solve objectives, autoload-safe across teleports)",
+		Callback = function(v) Cfg.autoMissionEnabled = v end,
+	}):AddKeyPicker("DH_Key_AutoMission", {
+		Default = "None",
+		Mode = "Toggle",
+		SyncToggleState = true,
+		Text = "Auto Mission",
+	})
+	leftMission:AddToggle("DH_MissionAutoQueue", {
+		Text = "Auto Queue (Crow)",
+		Default = true,
+		Tooltip = "Automatically calls Crow & confirms Mission popup at night in overworld",
+		Callback = function(v) Cfg.missionAutoQueue = v end,
+	})
+	leftMission:AddToggle("DH_MissionAutoAttack", {
+		Text = "Auto Attack Targets",
+		Default = true,
+		Tooltip = "Equips Combat & M1s mission NPCs / Totems (yields to Auto-Parry)",
+		Callback = function(v) Cfg.missionAutoAttack = v end,
+	})
+	leftMission:AddToggle("DH_MissionUnderground", {
+		Text = "Underground Transit",
+		Default = true,
+		Tooltip = "Travels underground between markers & attaches below mission enemies",
+		Callback = function(v) Cfg.missionUseUnderground = v end,
+	})
+	leftMission:AddToggle("DH_MissionHideWait", {
+		Text = "Hide Underground While Waiting",
+		Default = true,
+		Tooltip = "Stays underground in hostile overworlds while waiting for night/queue so mobs cannot combat-tag you",
+		Callback = function(v) Cfg.missionHideWhileWait = v end,
+	})
+	leftMission:AddToggle("DH_MissionAutoSkip", {
+		Text = "Auto Skip Loading Screen",
+		Default = true,
+		Tooltip = "Automatically clicks Skip on LoadingScreen during autoload server hops",
+		Callback = function(v) Cfg.missionAutoSkipLoad = v end,
+	})
+	leftMission:AddToggle("DH_MissionAutoUnstuck", {
+		Text = "Auto Unstuck NPC Watchdog",
+		Default = true,
+		Tooltip = "Fires UnstuckNPCEvent & refreshes checkpoints if mission progress stalls",
+		Callback = function(v) Cfg.missionAutoUnstuck = v end,
+	})
+
+	local lblMissionStatus = rightMission:AddLabel("Status: Off", true)
+	local lblMissionMode   = rightMission:AddLabel("Mode: -", true)
+	rightMission:AddDivider()
+	rightMission:AddButton({
+		Text = "Queue Mission Now",
+		Func = function()
+			if AutoMission and AutoMission.triggerQueueNow() then
+				DH.notify("Auto Mission", "Called Crow / Mission Queue.", 3)
+			end
+		end,
+	})
+	rightMission:AddButton({
+		Text = "Unstuck Mission NPC",
+		Func = function()
+			if AutoMission and AutoMission.triggerUnstuckNow() then
+				DH.notify("Auto Mission", "Sent UnstuckNPCEvent to server.", 3)
+			end
+		end,
+	})
+	rightMission:AddLabel(
+		"Autoload Tip:\nEnable Auto Mission + Save Config -> Set as Autoload.\nPut loader.lua in your executor autoexec folder.",
+		true
+	)
+
+	local lastMissionLblTick = 0
+	DH.regConn(RunService.Heartbeat:Connect(function()
+		if not DH.isAlive() or not AutoMission or not lblMissionStatus then return end
+		local now = os.clock()
+		if now - lastMissionLblTick < 0.25 then return end
+		lastMissionLblTick = now
+		pcall(function()
+			lblMissionStatus:SetText("Status: " .. tostring(AutoMission.StatusText or "Off"))
+			local gm = (AutoMission.ActiveGamemode ~= "" and AutoMission.ActiveGamemode) or "-"
+			lblMissionMode:SetText(("Gamemode: %s | Phase: %s"):format(gm, tostring(AutoMission.Phase or "Off")))
+		end)
+	end))
+
+	-- ------------------------------------------------------------------------
+	-- TAB 4: VISUAL (ESP & Combat Hitbox Visualizer — all OFF by default)
 	-- ------------------------------------------------------------------------
 	local tabVisual   = Window:AddTab("Visual", "eye")
 	local leftVisual  = tabVisual:AddLeftGroupbox("ESP")
@@ -569,10 +670,11 @@ _G.DH_AP = {
 	Adapter    = DH.Adapter,
 	Catalogs   = DH.Catalogs,
 	Geometry   = DH.Geometry,
-	Engine     = DH.Engine,
-	ESP        = DH.ESP,
-	Movement   = DH.Movement,
-	Stats      = DH.Engine.Stats,
+	Engine      = DH.Engine,
+	ESP         = DH.ESP,
+	Movement    = DH.Movement,
+	AutoMission = DH.AutoMission,
+	Stats       = DH.Engine.Stats,
 	Unload     = DH.Unload,
 	SetSiLMode = function(enabled, stationaryDodge)
 		DH.SiLMode = enabled == true
@@ -590,5 +692,6 @@ _G.DH_AP = {
 Engine.start()
 if DH.ESP then DH.ESP.start() end
 if DH.Movement then DH.Movement.start() end
+if DH.AutoMission then DH.AutoMission.start() end
 task.spawn(initUI)
 DH.notify("Demon Hunter AP v" .. DH.Version, ("Loaded (%d Attacks, %d VFX)"):format(nAttacks, nPackets), 4)

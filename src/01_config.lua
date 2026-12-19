@@ -74,12 +74,17 @@ do
 end
 
 local DH = {
-	Version        = "1.9",
+	Version        = "2.0",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
 		[14220581641] = { name = "Forest", version = 1055 },
 		[14220581884] = { name = "Plains", version = 996 },
+		[15240226383] = { name = "Slayer Village", version = 0 },
+		[14970367103] = { name = "Mount Fuji", version = 0 },
+		[17231846331] = { name = "Entertainment District", version = 0 },
+		[82773233023080] = { name = "Outskirts", version = 0 },
+		[14220582083] = { name = "Infinity Fortress", version = 0 },
 	},
 	Epoch          = EPOCH,
 	Unloading      = false,
@@ -193,6 +198,14 @@ DH.Cfg = {
 	farmPrio4           = "Roam Farm",
 	farmSelectedBosses  = {},         -- multi-select map: { ["Rui"] = true, ... }
 	farmSelectedMobs    = {},         -- multi-select map: { ["Spider Demon"] = true, ... }
+	-- Auto Mission (cross-server autoload-safe mission automation; toggle OFF on fresh exec)
+	autoMissionEnabled    = false,    -- master toggle (save to Autoload in Config for seamless multi-server loop)
+	missionAutoQueue      = true,     -- auto-queue via FamiliarToggle at night when in overworld
+	missionAutoSkipLoad   = true,     -- auto-skip LoadingScreen after 3.5s on teleport/autoload
+	missionHideWhileWait  = true,     -- float underground in hostile overworld worlds while waiting for night/queue
+	missionAutoUnstuck    = true,     -- auto-fire UnstuckNPCEvent when mission progress stalls
+	missionAutoAttack     = true,     -- auto-equip Combat & M1 mission targets (yields during Auto-Parry)
+	missionUseUnderground = true,     -- underground transit between mission markers & attach below NPCs
 	-- Safety
 	staffGuardEnabled = true,
 	staffGuardAction  = "Notify", -- "Notify" | "DisableAP"
@@ -297,7 +310,7 @@ do
 	local pInfo = DH.VerifiedPlaces[game.PlaceId]
 	if game.GameId ~= DH.VerifiedGameId then
 		warn(("[DH_AP] Unverified GameId=%s (expected %s); proceed with caution."):format(tostring(game.GameId), tostring(DH.VerifiedGameId)))
-	elseif pInfo and game.PlaceVersion ~= pInfo.version then
+	elseif pInfo and pInfo.version and pInfo.version > 0 and game.PlaceVersion ~= pInfo.version then
 		warn(("[DH_AP] %s PlaceVersion=%s differs from verified %s; verify offsets/animations."):format(pInfo.name, tostring(game.PlaceVersion), tostring(pInfo.version)))
 	end
 end

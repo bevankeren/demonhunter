@@ -695,8 +695,8 @@ do
 	-- ========================================================================
 	-- AUTO-M1 (AP-YIELDING) & PROXIMITY PROMPT / DIALOGUE INTERACTORS
 	-- ========================================================================
-	local function tryAutoM1(char, hum)
-		if not Cfg.farmAutoM1 then return end
+	local function tryAutoM1(char, hum, forceEnable)
+		if (not forceEnable) and (not Cfg.farmAutoM1) then return end
 		local now = os.clock()
 		if (now - Movement._lastM1At) < 0.38 then return end
 
@@ -1081,7 +1081,7 @@ do
 	-- ========================================================================
 	-- ATTACH & COMBAT ENGAGEMENT HELPER (underground transit -> attach lock)
 	-- ========================================================================
-	local function engageTargetModel(char, hrp, hum, target, cdt)
+	local function engageTargetModel(char, hrp, hum, target, cdt, forceAutoM1)
 		Movement.CurrentTarget = target
 		local tHrp = target:FindFirstChild("HumanoidRootPart")
 		if not tHrp then return end
@@ -1109,7 +1109,7 @@ do
 		hrp.AssemblyAngularVelocity = Vector3.zero
 		if dist <= maxStep or dist <= 3.0 then
 			hrp.CFrame = desiredCF
-			tryAutoM1(char, hum)
+			tryAutoM1(char, hum, forceAutoM1)
 		else
 			local nextPos = hrp.Position + toDest.Unit * maxStep
 			hrp.CFrame = CFrame.lookAt(nextPos, tHrp.Position)
@@ -1268,6 +1268,13 @@ do
 	-- ========================================================================
 	local function stepHeartbeat(dt)
 		if not DH.isAlive() then return end
+		if DH.AutoMission and type(DH.AutoMission.isControllingMovement) == "function" and DH.AutoMission.isControllingMovement() then
+			Movement.CurrentTarget = nil
+			Movement.ActivePrioSlot = 0
+			Movement.ActivePrioMode = "Mission"
+			Movement.StatusText = "Yielded to Auto Mission"
+			return
+		end
 		local char, hrp, hum = Adapter.getLocalCharacter()
 		if not char then return end
 		local cdt = math.clamp(dt or 0.016, 0.002, 0.08)
@@ -1464,12 +1471,26 @@ do
 		if not DH.isAlive() then return end
 		local char = LocalPlayer.Character
 		if not char then return end
-		local needNoclip = (Cfg.flyEnabled == true) or isAnyFarmEnabled()
+		local missionNoclip = DH.AutoMission and type(DH.AutoMission.needsNoclip) == "function" and DH.AutoMission.needsNoclip() or false
+		local needNoclip = (Cfg.flyEnabled == true) or isAnyFarmEnabled() or missionNoclip
 		if (not needNoclip) and Movement._noclipActive then
 			popToSurfaceIfUnderground(char)
 		end
 		setNoclip(char, needNoclip)
 	end
+
+	-- Shared safe physics & helper exports for 05d_auto_mission.lua
+	Movement.resolveGroundSurfaceY     = resolveGroundSurfaceY
+	Movement.getVoidFloorY             = getVoidFloorY
+	Movement.stepUndergroundGlide      = stepUndergroundGlide
+	Movement.holdUndergroundFloat      = holdUndergroundFloat
+	Movement.popToSurfaceIfUnderground = popToSurfaceIfUnderground
+	Movement.setNoclip                 = setNoclip
+	Movement.tryAutoM1                 = tryAutoM1
+	Movement.triggerPrompt             = triggerPrompt
+	Movement.isInCombat                = isInCombat
+	Movement.getCurrentWorld           = getCurrentWorld
+	Movement.engageTargetModel         = engageTargetModel
 
 	function Movement.start()
 		if Movement.Running then return end
