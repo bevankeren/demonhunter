@@ -74,7 +74,7 @@ do
 end
 
 local DH = {
-	Version        = "1.8",
+	Version        = "1.9",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
@@ -4371,6 +4371,7 @@ do
 		_roamDwellUntil  = 0,
 		_mobZoneIdx      = 1,
 		_mobDwellUntil   = 0,
+		_lastSeenMobPos  = {}, -- [mobKey] = Vector3 (camps real spawn point when mob respawns)
 		_roamCacheWorld  = nil,
 		_roamWaypoints   = {},
 	}
@@ -5117,17 +5118,58 @@ do
 		list[#list + 1] = Vector3.new(pos.X, pos.Y, pos.Z)
 	end
 
-	local function getMobZoneWaypoints(selectedMobs)
+	local function recordSeenMobPos(model, pos)
+		if not model or not pos or pos.Y < -400 or pos.Y > 2200 then return end
+		local npcName = tostring(model:GetAttribute("NPCName") or ""):lower()
+		local modelName = tostring(model:GetAttribute("ModelName") or ""):lower()
+		local race = tostring(model:GetAttribute("Race") or ""):lower()
+		if npcName:find("spider demon", 1, true) or modelName:find("spider", 1, true) then
+			Movement._lastSeenMobPos["Spider Demon"] = pos
+		elseif npcName:find("mantis", 1, true) or modelName:find("mantis", 1, true) then
+			Movement._lastSeenMobPos["Mantis Demon"] = pos
+		elseif npcName:find("fat savage", 1, true) then
+			Movement._lastSeenMobPos["Fat Savage Demon"] = pos
+			Movement._lastSeenMobPos["Savage Demon"] = pos
+		elseif npcName:find("skinny savage", 1, true) then
+			Movement._lastSeenMobPos["Skinny Savage Demon"] = pos
+			Movement._lastSeenMobPos["Savage Demon"] = pos
+		elseif npcName:find("savage demon", 1, true) then
+			Movement._lastSeenMobPos["Savage Demon"] = pos
+		end
+		if race == "demon" then
+			Movement._lastSeenMobPos["Demon NPC (Any)"] = pos
+		elseif race == "human" then
+			Movement._lastSeenMobPos["Slayer NPC (Any)"] = pos
+		end
+	end
+
+	local function getMobZoneWaypoints(selectedMobs, worldOverride)
 		local pts = {}
-		local curWorld = getCurrentWorld()
-		if curWorld == "Forest" then
+		local curWorld = worldOverride or getCurrentWorld()
+		local isForest = (curWorld == "Forest") or (game.PlaceId == 14220581641)
+
+		-- 1. First anchor at the last observed real spawn position of any selected mob so we camp its exact respawn!
+		if type(selectedMobs) == "table" then
+			for _, mKey in ipairs(MOB_ORDER) do
+				if selectedMobs[mKey] == true then
+					local seen = Movement._lastSeenMobPos[mKey]
+					if seen then
+						addUniqueWaypoint(pts, seen)
+					end
+				end
+			end
+		end
+
+		-- 2. Tight verified spawn zones ONLY (never drags the player across the whole map!)
+		if isForest and type(selectedMobs) == "table" then
 			if selectedMobs["Spider Demon"] then
-				addUniqueWaypoint(pts, Vector3.new(246, 18, -1157))
-				addUniqueWaypoint(pts, Vector3.new(618, 130, -646))
-				addUniqueWaypoint(pts, Vector3.new(118, 130, -565))
-				addUniqueWaypoint(pts, Vector3.new(-41, 261, 310))
+				-- Strictly inside Spider Forest valley (verified live spawn 246,3,-1157 + Spider Forest core; ~350 st span)
+				addUniqueWaypoint(pts, Vector3.new(246, 10, -1157))
+				addUniqueWaypoint(pts, Vector3.new(430, 20, -960))
+				addUniqueWaypoint(pts, Vector3.new(180, 20, -860))
 			end
 			if selectedMobs["Mantis Demon"] then
+				-- Strictly inside Snow Village / SnowForest
 				local mm = Workspace:FindFirstChild("MapMarkers")
 				local sv = mm and mm:FindFirstChild("Snow Village Exit_MapMarker")
 				if sv then
@@ -5137,11 +5179,15 @@ do
 				addUniqueWaypoint(pts, Vector3.new(-1485, 292, 299))
 			end
 		end
+
+		-- Return tight zone/camp points if we have any; NEVER fall back to whole-map Roam for zone-locked mobs!
 		if #pts > 0 then return pts end
 
-		-- Fallback: world roam patrol waypoints
-		return Movement.getRoamWaypoints()
+		-- For generic overworld mobs (e.g. Savage Demon / Demon NPC Any) with no seen spawn yet, stay underground where we are
+		-- unless user explicitly enabled Roam Farm.
+		return {}
 	end
+	Movement.getMobZoneWaypoints = getMobZoneWaypoints
 
 	function Movement.getRoamWaypoints()
 		local curWorld = getCurrentWorld()
@@ -5414,6 +5460,8 @@ do
 			elseif mode == "Selected Mob" then
 				if matchedMob then
 					Movement._mobDwellUntil = 0
+					local mHrp = matchedMob:FindFirstChild("HumanoidRootPart")
+					if mHrp then recordSeenMobPos(matchedMob, mHrp.Position) end
 					local mHum = matchedMob:FindFirstChildOfClass("Humanoid")
 					local mName = tostring(matchedMob:GetAttribute("NPCName") or matchedMob.Name)
 					local cdNote = (Cfg.farmPriorityEnabled and bossSkip) and (" | " .. bossSkip) or ""
@@ -5428,18 +5476,18 @@ do
 						if arrived then
 							local now = os.clock()
 							if Movement._mobDwellUntil <= 0 then
-								Movement._mobDwellUntil = now + 1.8
+								Movement._mobDwellUntil = now + 6.0
 							elseif now >= Movement._mobDwellUntil then
 								Movement._mobDwellUntil = 0
 								Movement._mobZoneIdx = (idx % #wps) + 1
 							end
-							Movement.StatusText = ("%s Mob: Underground wait %d/%d..."):format(tag, idx, #wps)
+							Movement.StatusText = ("%s Mob: Underground camp %d/%d (wait respawn)"):format(tag, idx, #wps)
 						else
-							Movement.StatusText = ("%s Mob: Underground tween %d/%d (%dst)"):format(tag, idx, #wps, math.floor(dist))
+							Movement.StatusText = ("%s Mob: Underground to zone %d/%d (%dst)"):format(tag, idx, #wps, math.floor(dist))
 						end
 					else
 						holdUndergroundFloat(hrp, cdt)
-						Movement.StatusText = ("%s Mob: Underground float (waiting spawn)"):format(tag)
+						Movement.StatusText = ("%s Mob: Underground float (waiting respawn)"):format(tag)
 					end
 				end
 				return
