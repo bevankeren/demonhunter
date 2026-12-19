@@ -226,6 +226,76 @@ local function initUI()
 		end,
 	})
 
+	local tabMove   = Window:AddTab("Movement & Farm", "zap")
+	local leftMove  = tabMove:AddLeftGroupbox("Fly & Speed")
+	local rightFarm = tabMove:AddRightGroupbox("Auto-Farm Attach")
+
+	leftMove:AddToggle("DH_Fly", {
+		Text = "Fly (WASD + Space/Ctrl)",
+		Default = Cfg.flyEnabled,
+		Callback = function(v) Cfg.flyEnabled = v end,
+	})
+	leftMove:AddSlider("DH_FlySpeed", {
+		Text = "Fly Speed",
+		Default = Cfg.flySpeed,
+		Min = 30,
+		Max = 350,
+		Rounding = 0,
+		Callback = function(v) Cfg.flySpeed = v end,
+	})
+	leftMove:AddToggle("DH_Speed", {
+		Text = "High Speed",
+		Default = Cfg.speedEnabled,
+		Callback = function(v) Cfg.speedEnabled = v end,
+	})
+	leftMove:AddSlider("DH_WalkSpeed", {
+		Text = "Walk Speed",
+		Default = Cfg.walkSpeed,
+		Min = 24,
+		Max = 220,
+		Rounding = 0,
+		Callback = function(v) Cfg.walkSpeed = v end,
+	})
+
+	rightFarm:AddToggle("DH_Farm", {
+		Text = "Auto-Farm NPC",
+		Default = Cfg.farmEnabled,
+		Callback = function(v) Cfg.farmEnabled = v end,
+	})
+	rightFarm:AddDropdown("DH_FarmMode", {
+		Text = "Attach Mode",
+		Values = { "Behind", "Below", "Above", "Orbit" },
+		Default = Cfg.farmMode,
+		Callback = function(v) Cfg.farmMode = v end,
+	})
+	rightFarm:AddSlider("DH_FarmDist", {
+		Text = "Attach Distance",
+		Default = Cfg.farmDist,
+		Min = 3,
+		Max = 18,
+		Rounding = 1,
+		Callback = function(v) Cfg.farmDist = v end,
+	})
+	rightFarm:AddSlider("DH_OrbitSpd", {
+		Text = "Orbit Speed",
+		Default = Cfg.farmOrbitSpeed,
+		Min = 1,
+		Max = 8,
+		Rounding = 1,
+		Callback = function(v) Cfg.farmOrbitSpeed = v end,
+	})
+	rightFarm:AddToggle("DH_FarmM1", {
+		Text = "Auto M1 Attack",
+		Default = Cfg.farmAutoM1,
+		Callback = function(v) Cfg.farmAutoM1 = v end,
+	})
+	rightFarm:AddDropdown("DH_FarmTarget", {
+		Text = "Target Filter",
+		Values = { "HostileNPC", "AllCombatNPC" },
+		Default = Cfg.farmTargetMode,
+		Callback = function(v) Cfg.farmTargetMode = v end,
+	})
+
 	DH.regCleanup(function()
 		pcall(function() Library:Unload() end)
 	end)
@@ -256,6 +326,7 @@ _G.DH_AP = {
 	Geometry   = DH.Geometry,
 	Engine     = DH.Engine,
 	ESP        = DH.ESP,
+	Movement   = DH.Movement,
 	Stats      = DH.Engine.Stats,
 	Unload     = DH.Unload,
 	SetSiLMode = function(enabled, stationaryDodge)
@@ -270,8 +341,9 @@ _G.DH_AP = {
 	},
 }
 
--- Start engine & ESP immediately, then load UI asynchronously so Auto-Parry is active on frame 1!
+-- Start engine, ESP & movement immediately, then load UI asynchronously so Auto-Parry is active on frame 1!
 Engine.start()
 if DH.ESP then DH.ESP.start() end
+if DH.Movement then DH.Movement.start() end
 task.spawn(initUI)
 DH.notify("Demon Hunter AP v" .. DH.Version, ("Loaded (%d Attacks, %d VFX)"):format(nAttacks, nPackets), 4)

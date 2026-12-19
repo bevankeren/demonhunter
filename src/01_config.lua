@@ -74,7 +74,7 @@ do
 end
 
 local DH = {
-	Version        = "1.2",
+	Version        = "1.3",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
@@ -169,6 +169,19 @@ DH.Cfg = {
 	espNpcs           = true,
 	espPlayerMaxDist  = 3500,
 	espNpcMaxDist     = 900,
+	-- Movement (strictly below LaunchGuard 600 velocity ceiling)
+	flyEnabled        = false,
+	flySpeed          = 120,   -- studs/s (clamped 30..350)
+	speedEnabled      = false,
+	walkSpeed         = 70,    -- studs/s via smooth CFrame nudge (works alongside UpdateSpeeds.luau)
+	-- Auto-Farm Attach (Behind / Below / Above / Orbit)
+	farmEnabled       = false,
+	farmMode          = "Behind", -- "Behind" | "Below" | "Above" | "Orbit"
+	farmDist          = 5.5,      -- studs offset from target
+	farmOrbitSpeed    = 3.2,      -- rad/s in Orbit mode
+	farmTravelSpeed   = 220,      -- studs/s approach speed (< 600 LaunchGuard cap)
+	farmAutoM1        = true,     -- auto-equip Combat & M1 when attached (yields during AP parry/dodge)
+	farmTargetMode    = "HostileNPC", -- "HostileNPC" | "AllCombatNPC"
 	-- Safety
 	staffGuardEnabled = true,
 	staffGuardAction  = "Notify", -- "Notify" | "DisableAP"

@@ -33,6 +33,10 @@ local Adapter = {
 	lastFeintSendAt        = 0,
 	lastM1FireAt           = 0,
 	lastLocalAttackAt      = 0,
+	activeAnimFXCount      = 0,
+	lastParryOnAt          = 0,
+	lastParryDurMs         = 0,
+	lastMeasuredRttMs      = 0,
 	serverParryActive      = false,
 	serverBlockActive      = false,
 	serverDodgeActive      = false,
@@ -202,10 +206,12 @@ function Adapter.getDefenseState()
 	end
 	local hasFeintTrig = (char:FindFirstChild("feintTrigger") ~= nil) or (char:FindFirstChild("feintMove") ~= nil)
 	local hasFeintCD   = char:FindFirstChild("FeintCD") ~= nil
+	local animFXCount  = Adapter.activeAnimFXCount or 0
+	-- Tight swing detection: actual live AnimationFX_* / feintTrigger / very recent M1 (<0.22s), never stale 0.45s ghost locks!
 	local isSwinging   = (swingBool == true)
+		or (animFXCount > 0)
 		or hasFeintTrig
-		or ((now - Adapter.lastM1FireAt) < 0.35)
-		or ((now - Adapter.lastLocalAttackAt) < 0.45)
+		or ((now - Adapter.lastM1FireAt) < 0.22)
 	local canFeintNow  = hasFeintTrig and (not hasFeintCD)
 
 	-- Posture DoubleConstrainedValue (0..150; full=150, drains toward 0 on hits)
@@ -221,13 +227,17 @@ function Adapter.getDefenseState()
 	if Adapter._pressInFlight and not pressInFlight then Adapter._pressInFlight = false end
 	if Adapter._releaseInFlight and not releaseInFlight then Adapter._releaseInFlight = false end
 
+	local parryCdRem = math.max(0, phys.parryCooldown - (now - Adapter.lastParryStartAt))
+	local nlcdRem    = math.max(0, phys.nlcdPostRelease - (now - Adapter.lastBlockReleaseAt))
+	local dodgeCdRem = math.max(0, phys.dodgeCooldown - (now - Adapter.lastDodgeSendAt))
+
 	local parryReady = (not isStunned)
 		and (not isBlocking)
 		and (not hasNLCD)
 		and (not pressInFlight)
 		and (not releaseInFlight)
-		and ((now - Adapter.lastParryStartAt) >= phys.parryCooldown)
-		and ((now - Adapter.lastBlockReleaseAt) >= phys.nlcdPostRelease)
+		and (parryCdRem <= 0)
+		and (nlcdRem <= 0)
 
 	local blockReady = (not isStunned)
 		and (not isBlocking)
@@ -244,27 +254,32 @@ function Adapter.getDefenseState()
 	local dodgeReady = (not isStunned)
 		and (not isDodging)
 		and (not noDash)
-		and ((now - Adapter.lastDodgeSendAt) >= phys.dodgeCooldown)
+		and (dodgeCdRem <= 0)
 
 	return {
-		alive        = true,
-		char         = char,
-		hrp          = hrp,
-		hum          = hum,
-		isParrying   = isParrying or isPingParry,
-		isCoreParry  = isParrying,
-		isBlocking   = isBlocking,
-		isDodging    = isDodging,
-		isStunned    = isStunned,
-		isUsingSkill = char:FindFirstChild("UsingSkill") ~= nil,
-		isSwinging   = isSwinging,
-		canFeintNow  = canFeintNow,
-		posture      = posture,
-		postureMax   = postureMax,
-		posturePct   = posturePct,
-		canParry     = parryReady,
-		canBlock     = blockReady,
-		canDodge     = dodgeReady,
+		alive             = true,
+		char              = char,
+		hrp               = hrp,
+		hum               = hum,
+		isParrying        = isParrying or isPingParry,
+		isCoreParry       = isParrying,
+		isBlocking        = isBlocking,
+		isDodging         = isDodging,
+		isStunned         = isStunned,
+		isUsingSkill      = char:FindFirstChild("UsingSkill") ~= nil,
+		isSwinging        = isSwinging,
+		canFeintNow       = canFeintNow,
+		hasFeintCD        = hasFeintCD,
+		activeAnimFX      = animFXCount,
+		parryCdRemMs      = math.floor(parryCdRem * 1000),
+		dodgeCdRemMs      = math.floor(dodgeCdRem * 1000),
+		lastMeasuredRttMs = Adapter.lastMeasuredRttMs,
+		posture           = posture,
+		postureMax        = postureMax,
+		posturePct        = posturePct,
+		canParry          = parryReady,
+		canBlock          = blockReady,
+		canDodge          = dodgeReady,
 	}
 end
 
@@ -491,6 +506,15 @@ function Adapter.tapFeintAsync(onReadyAfterFeint)
 	end)
 end
 
+-- Called when server confirms a successful Parry clash (resets client ParryCD immediately for back-to-back chains!)
+function Adapter.onServerParrySuccess()
+	Adapter.lastParryStartAt = 0
+	Adapter.lastBlockReleaseAt = 0
+	Adapter.blockDesired = false
+	Adapter._pressInFlight = false
+	Adapter._releaseInFlight = false
+end
+
 -- Real Server-Oracle binding on LocalPlayer.Character (ChildAdded / ChildRemoved)
 local function bindCharacterOracle(char)
 	for _, c in ipairs(Adapter._charConns) do pcall(function() c:Disconnect() end) end
@@ -499,10 +523,18 @@ local function bindCharacterOracle(char)
 	Adapter.blockDesired = false
 	Adapter._pressInFlight = false
 	Adapter._releaseInFlight = false
+	Adapter.activeAnimFXCount = 0
 	Adapter.serverParryActive = false
 	Adapter.serverBlockActive = false
 	Adapter.serverDodgeActive = false
 	if not char then return end
+
+	-- Count any pre-existing AnimationFX_* children
+	for _, ch in ipairs(char:GetChildren()) do
+		if ch.Name:sub(1, 12) == "AnimationFX_" then
+			Adapter.activeAnimFXCount += 1
+		end
+	end
 
 	local function emit(kind, name, extra)
 		if Adapter._oracleCb then
@@ -512,9 +544,16 @@ local function bindCharacterOracle(char)
 
 	table.insert(Adapter._charConns, char.ChildAdded:Connect(function(ch)
 		local n = ch.Name
+		local now = os.clock()
 		if n == "Parry" or n == "PingParry" then
 			Adapter.serverParryActive = true
-			emit("PARRY_ON", n)
+			if n == "Parry" then
+				Adapter.lastParryOnAt = now
+				if Adapter.lastBlockPressSendAt > 0 and (now - Adapter.lastBlockPressSendAt) < 1.2 then
+					Adapter.lastMeasuredRttMs = math.floor((now - Adapter.lastBlockPressSendAt) * 1000)
+				end
+			end
+			emit("PARRY_ON", n, Adapter.lastMeasuredRttMs)
 		elseif n == "Blocking" then
 			Adapter.serverBlockActive = true
 			Adapter._pressInFlight = false
@@ -526,27 +565,47 @@ local function bindCharacterOracle(char)
 			Adapter.serverDodgeActive = true
 			emit("DODGE_ON", n, ch:IsA("StringValue") and ch.Value or nil)
 		elseif n == "Hit" or n == "Stun" or n == "Guardbreak" then
+			Adapter.lastM1FireAt = 0
+			Adapter.lastLocalAttackAt = 0
 			emit("DAMAGE_FLAG", n)
+		elseif n == "Feinting" then
+			Adapter.lastM1FireAt = 0
+			Adapter.lastLocalAttackAt = 0
 		elseif n:sub(1, 12) == "AnimationFX_" then
-			Adapter.lastLocalAttackAt = os.clock()
+			Adapter.activeAnimFXCount += 1
+			Adapter.lastLocalAttackAt = now
 		end
 	end))
 
 	table.insert(Adapter._charConns, char.ChildRemoved:Connect(function(ch)
 		local n = ch.Name
+		local now = os.clock()
 		if n == "Parry" then
-			Adapter.lastParryEndAt = os.clock()
+			Adapter.lastParryEndAt = now
+			local durMs = Adapter.lastParryOnAt > 0 and math.floor((now - Adapter.lastParryOnAt) * 1000) or 0
+			Adapter.lastParryDurMs = durMs
 			if not char:FindFirstChild("PingParry") then Adapter.serverParryActive = false end
-			emit("PARRY_OFF", n)
+			-- Early server Parry termination (<215ms) alongside Blocking drop indicates a real server Parry clash -> reset client ParryCD!
+			if durMs > 0 and durMs < 215 and (not char:FindFirstChild("Blocking")) and (not char:FindFirstChild("Stun")) then
+				Adapter.onServerParrySuccess()
+				emit("PARRY_OFF", n, ("CLASH_RESET dur=%dms"):format(durMs))
+			else
+				emit("PARRY_OFF", n, ("dur=%dms"):format(durMs))
+			end
 		elseif n == "PingParry" then
 			if not char:FindFirstChild("Parry") then Adapter.serverParryActive = false end
 			emit("PARRY_OFF", n)
 		elseif n == "Blocking" then
 			Adapter.serverBlockActive = false
 			Adapter._releaseInFlight = false
-			Adapter.lastBlockReleaseAt = os.clock()
+			Adapter.lastBlockReleaseAt = now
 			if not Adapter._pressInFlight then
 				Adapter.blockDesired = false
+			end
+			-- If server dropped Blocking while Parry was freshly active (<215ms) without Stun/Hit, that's a Parry clash!
+			local durMs = Adapter.lastParryOnAt > 0 and math.floor((now - Adapter.lastParryOnAt) * 1000) or 999
+			if durMs > 0 and durMs < 215 and (not char:FindFirstChild("Stun")) and (not char:FindFirstChild("Hit")) then
+				Adapter.onServerParrySuccess()
 			end
 			emit("BLOCK_OFF", n)
 		elseif n == "Dodge" or n == "BigDodge" then
@@ -554,6 +613,12 @@ local function bindCharacterOracle(char)
 				Adapter.serverDodgeActive = false
 			end
 			emit("DODGE_OFF", n)
+		elseif n:sub(1, 12) == "AnimationFX_" then
+			Adapter.activeAnimFXCount = math.max(0, (Adapter.activeAnimFXCount or 1) - 1)
+			if Adapter.activeAnimFXCount == 0 then
+				Adapter.lastM1FireAt = 0
+				Adapter.lastLocalAttackAt = 0
+			end
 		end
 	end))
 

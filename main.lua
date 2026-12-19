@@ -74,7 +74,7 @@ do
 end
 
 local DH = {
-	Version        = "1.2",
+	Version        = "1.3",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
@@ -169,6 +169,19 @@ DH.Cfg = {
 	espNpcs           = true,
 	espPlayerMaxDist  = 3500,
 	espNpcMaxDist     = 900,
+	-- Movement (strictly below LaunchGuard 600 velocity ceiling)
+	flyEnabled        = false,
+	flySpeed          = 120,   -- studs/s (clamped 30..350)
+	speedEnabled      = false,
+	walkSpeed         = 70,    -- studs/s via smooth CFrame nudge (works alongside UpdateSpeeds.luau)
+	-- Auto-Farm Attach (Behind / Below / Above / Orbit)
+	farmEnabled       = false,
+	farmMode          = "Behind", -- "Behind" | "Below" | "Above" | "Orbit"
+	farmDist          = 5.5,      -- studs offset from target
+	farmOrbitSpeed    = 3.2,      -- rad/s in Orbit mode
+	farmTravelSpeed   = 220,      -- studs/s approach speed (< 600 LaunchGuard cap)
+	farmAutoM1        = true,     -- auto-equip Combat & M1 when attached (yields during AP parry/dodge)
+	farmTargetMode    = "HostileNPC", -- "HostileNPC" | "AllCombatNPC"
 	-- Safety
 	staffGuardEnabled = true,
 	staffGuardAction  = "Notify", -- "Notify" | "DisableAP"
@@ -321,6 +334,10 @@ local Adapter = {
 	lastFeintSendAt        = 0,
 	lastM1FireAt           = 0,
 	lastLocalAttackAt      = 0,
+	activeAnimFXCount      = 0,
+	lastParryOnAt          = 0,
+	lastParryDurMs         = 0,
+	lastMeasuredRttMs      = 0,
 	serverParryActive      = false,
 	serverBlockActive      = false,
 	serverDodgeActive      = false,
@@ -490,10 +507,12 @@ function Adapter.getDefenseState()
 	end
 	local hasFeintTrig = (char:FindFirstChild("feintTrigger") ~= nil) or (char:FindFirstChild("feintMove") ~= nil)
 	local hasFeintCD   = char:FindFirstChild("FeintCD") ~= nil
+	local animFXCount  = Adapter.activeAnimFXCount or 0
+	-- Tight swing detection: actual live AnimationFX_* / feintTrigger / very recent M1 (<0.22s), never stale 0.45s ghost locks!
 	local isSwinging   = (swingBool == true)
+		or (animFXCount > 0)
 		or hasFeintTrig
-		or ((now - Adapter.lastM1FireAt) < 0.35)
-		or ((now - Adapter.lastLocalAttackAt) < 0.45)
+		or ((now - Adapter.lastM1FireAt) < 0.22)
 	local canFeintNow  = hasFeintTrig and (not hasFeintCD)
 
 	-- Posture DoubleConstrainedValue (0..150; full=150, drains toward 0 on hits)
@@ -509,13 +528,17 @@ function Adapter.getDefenseState()
 	if Adapter._pressInFlight and not pressInFlight then Adapter._pressInFlight = false end
 	if Adapter._releaseInFlight and not releaseInFlight then Adapter._releaseInFlight = false end
 
+	local parryCdRem = math.max(0, phys.parryCooldown - (now - Adapter.lastParryStartAt))
+	local nlcdRem    = math.max(0, phys.nlcdPostRelease - (now - Adapter.lastBlockReleaseAt))
+	local dodgeCdRem = math.max(0, phys.dodgeCooldown - (now - Adapter.lastDodgeSendAt))
+
 	local parryReady = (not isStunned)
 		and (not isBlocking)
 		and (not hasNLCD)
 		and (not pressInFlight)
 		and (not releaseInFlight)
-		and ((now - Adapter.lastParryStartAt) >= phys.parryCooldown)
-		and ((now - Adapter.lastBlockReleaseAt) >= phys.nlcdPostRelease)
+		and (parryCdRem <= 0)
+		and (nlcdRem <= 0)
 
 	local blockReady = (not isStunned)
 		and (not isBlocking)
@@ -532,27 +555,32 @@ function Adapter.getDefenseState()
 	local dodgeReady = (not isStunned)
 		and (not isDodging)
 		and (not noDash)
-		and ((now - Adapter.lastDodgeSendAt) >= phys.dodgeCooldown)
+		and (dodgeCdRem <= 0)
 
 	return {
-		alive        = true,
-		char         = char,
-		hrp          = hrp,
-		hum          = hum,
-		isParrying   = isParrying or isPingParry,
-		isCoreParry  = isParrying,
-		isBlocking   = isBlocking,
-		isDodging    = isDodging,
-		isStunned    = isStunned,
-		isUsingSkill = char:FindFirstChild("UsingSkill") ~= nil,
-		isSwinging   = isSwinging,
-		canFeintNow  = canFeintNow,
-		posture      = posture,
-		postureMax   = postureMax,
-		posturePct   = posturePct,
-		canParry     = parryReady,
-		canBlock     = blockReady,
-		canDodge     = dodgeReady,
+		alive             = true,
+		char              = char,
+		hrp               = hrp,
+		hum               = hum,
+		isParrying        = isParrying or isPingParry,
+		isCoreParry       = isParrying,
+		isBlocking        = isBlocking,
+		isDodging         = isDodging,
+		isStunned         = isStunned,
+		isUsingSkill      = char:FindFirstChild("UsingSkill") ~= nil,
+		isSwinging        = isSwinging,
+		canFeintNow       = canFeintNow,
+		hasFeintCD        = hasFeintCD,
+		activeAnimFX      = animFXCount,
+		parryCdRemMs      = math.floor(parryCdRem * 1000),
+		dodgeCdRemMs      = math.floor(dodgeCdRem * 1000),
+		lastMeasuredRttMs = Adapter.lastMeasuredRttMs,
+		posture           = posture,
+		postureMax        = postureMax,
+		posturePct        = posturePct,
+		canParry          = parryReady,
+		canBlock          = blockReady,
+		canDodge          = dodgeReady,
 	}
 end
 
@@ -779,6 +807,15 @@ function Adapter.tapFeintAsync(onReadyAfterFeint)
 	end)
 end
 
+-- Called when server confirms a successful Parry clash (resets client ParryCD immediately for back-to-back chains!)
+function Adapter.onServerParrySuccess()
+	Adapter.lastParryStartAt = 0
+	Adapter.lastBlockReleaseAt = 0
+	Adapter.blockDesired = false
+	Adapter._pressInFlight = false
+	Adapter._releaseInFlight = false
+end
+
 -- Real Server-Oracle binding on LocalPlayer.Character (ChildAdded / ChildRemoved)
 local function bindCharacterOracle(char)
 	for _, c in ipairs(Adapter._charConns) do pcall(function() c:Disconnect() end) end
@@ -787,10 +824,18 @@ local function bindCharacterOracle(char)
 	Adapter.blockDesired = false
 	Adapter._pressInFlight = false
 	Adapter._releaseInFlight = false
+	Adapter.activeAnimFXCount = 0
 	Adapter.serverParryActive = false
 	Adapter.serverBlockActive = false
 	Adapter.serverDodgeActive = false
 	if not char then return end
+
+	-- Count any pre-existing AnimationFX_* children
+	for _, ch in ipairs(char:GetChildren()) do
+		if ch.Name:sub(1, 12) == "AnimationFX_" then
+			Adapter.activeAnimFXCount += 1
+		end
+	end
 
 	local function emit(kind, name, extra)
 		if Adapter._oracleCb then
@@ -800,9 +845,16 @@ local function bindCharacterOracle(char)
 
 	table.insert(Adapter._charConns, char.ChildAdded:Connect(function(ch)
 		local n = ch.Name
+		local now = os.clock()
 		if n == "Parry" or n == "PingParry" then
 			Adapter.serverParryActive = true
-			emit("PARRY_ON", n)
+			if n == "Parry" then
+				Adapter.lastParryOnAt = now
+				if Adapter.lastBlockPressSendAt > 0 and (now - Adapter.lastBlockPressSendAt) < 1.2 then
+					Adapter.lastMeasuredRttMs = math.floor((now - Adapter.lastBlockPressSendAt) * 1000)
+				end
+			end
+			emit("PARRY_ON", n, Adapter.lastMeasuredRttMs)
 		elseif n == "Blocking" then
 			Adapter.serverBlockActive = true
 			Adapter._pressInFlight = false
@@ -814,27 +866,47 @@ local function bindCharacterOracle(char)
 			Adapter.serverDodgeActive = true
 			emit("DODGE_ON", n, ch:IsA("StringValue") and ch.Value or nil)
 		elseif n == "Hit" or n == "Stun" or n == "Guardbreak" then
+			Adapter.lastM1FireAt = 0
+			Adapter.lastLocalAttackAt = 0
 			emit("DAMAGE_FLAG", n)
+		elseif n == "Feinting" then
+			Adapter.lastM1FireAt = 0
+			Adapter.lastLocalAttackAt = 0
 		elseif n:sub(1, 12) == "AnimationFX_" then
-			Adapter.lastLocalAttackAt = os.clock()
+			Adapter.activeAnimFXCount += 1
+			Adapter.lastLocalAttackAt = now
 		end
 	end))
 
 	table.insert(Adapter._charConns, char.ChildRemoved:Connect(function(ch)
 		local n = ch.Name
+		local now = os.clock()
 		if n == "Parry" then
-			Adapter.lastParryEndAt = os.clock()
+			Adapter.lastParryEndAt = now
+			local durMs = Adapter.lastParryOnAt > 0 and math.floor((now - Adapter.lastParryOnAt) * 1000) or 0
+			Adapter.lastParryDurMs = durMs
 			if not char:FindFirstChild("PingParry") then Adapter.serverParryActive = false end
-			emit("PARRY_OFF", n)
+			-- Early server Parry termination (<215ms) alongside Blocking drop indicates a real server Parry clash -> reset client ParryCD!
+			if durMs > 0 and durMs < 215 and (not char:FindFirstChild("Blocking")) and (not char:FindFirstChild("Stun")) then
+				Adapter.onServerParrySuccess()
+				emit("PARRY_OFF", n, ("CLASH_RESET dur=%dms"):format(durMs))
+			else
+				emit("PARRY_OFF", n, ("dur=%dms"):format(durMs))
+			end
 		elseif n == "PingParry" then
 			if not char:FindFirstChild("Parry") then Adapter.serverParryActive = false end
 			emit("PARRY_OFF", n)
 		elseif n == "Blocking" then
 			Adapter.serverBlockActive = false
 			Adapter._releaseInFlight = false
-			Adapter.lastBlockReleaseAt = os.clock()
+			Adapter.lastBlockReleaseAt = now
 			if not Adapter._pressInFlight then
 				Adapter.blockDesired = false
+			end
+			-- If server dropped Blocking while Parry was freshly active (<215ms) without Stun/Hit, that's a Parry clash!
+			local durMs = Adapter.lastParryOnAt > 0 and math.floor((now - Adapter.lastParryOnAt) * 1000) or 999
+			if durMs > 0 and durMs < 215 and (not char:FindFirstChild("Stun")) and (not char:FindFirstChild("Hit")) then
+				Adapter.onServerParrySuccess()
 			end
 			emit("BLOCK_OFF", n)
 		elseif n == "Dodge" or n == "BigDodge" then
@@ -842,6 +914,12 @@ local function bindCharacterOracle(char)
 				Adapter.serverDodgeActive = false
 			end
 			emit("DODGE_OFF", n)
+		elseif n:sub(1, 12) == "AnimationFX_" then
+			Adapter.activeAnimFXCount = math.max(0, (Adapter.activeAnimFXCount or 1) - 1)
+			if Adapter.activeAnimFXCount == 0 then
+				Adapter.lastM1FireAt = 0
+				Adapter.lastLocalAttackAt = 0
+			end
 		end
 	end))
 
@@ -1843,48 +1921,48 @@ Catalogs.ATTACKS = {
 	["78755473676699"] = { name = "NPC CrawlerDemon ChargeRoar", cat = "npc", hitAt = 1.075, len = 2.0, reach = 18.0, width = 18.0, shape = "circle" },
 	["75988784806489"] = { name = "NPC CrawlerDemon Swing 1", cat = "npc", hitAt = 0.458, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
 	["123793554722807"] = { name = "NPC CrawlerDemon Swing 2", cat = "npc", hitAt = 0.375, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
-	["131324907921733"] = { name = "NPC CrawlerDemon SwingHeavy", cat = "npc", hitAt = 0.125, len = 1.0, reach = 15.0, width = 11.0, shape = "lane" },
+	["131324907921733"] = { name = "NPC CrawlerDemon SwingHeavy", cat = "npc", hitAt = 0.35, len = 1.0, reach = 16.0, width = 12.0, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
 	["106489322754283"] = { name = "NPC FishDemon ChargeRoar", cat = "npc", hitAt = 0.791, len = 1.416, reach = 20.5, width = 19.5, shape = "circle" },
 	["100406776445551"] = { name = "NPC FishDemon SLAM ANIM", cat = "npc", hitAt = 2.391, len = 3.5, reach = 17.5, width = 12.5, shape = "circle", groundOnly = true },
 	["89840346428051"] = { name = "NPC FishDemon Swing 1", cat = "npc", hitAt = 0.55, len = 1.0, reach = 15.0, width = 9.5, shape = "lane" },
 	["112155766524595"] = { name = "NPC FishDemon Swing 2", cat = "npc", hitAt = 0.381, len = 1.0, reach = 15.0, width = 9.5, shape = "lane" },
-	["95893358311161"] = { name = "NPC FishDemon SwingHeavy", cat = "npc", hitAt = 0.791, len = 1.416, reach = 17.5, width = 12.5, shape = "lane" },
+	["95893358311161"] = { name = "NPC FishDemon SwingHeavy", cat = "npc", hitAt = 0.791, len = 1.416, reach = 17.5, width = 12.5, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
 	["12479234506"] = { name = "NPC Hand_Demon ChargeRoar", cat = "npc", hitAt = 1.041, len = 2.0, reach = 20.5, width = 19.5, shape = "circle" },
 	["82165133143657"] = { name = "NPC HeadlessDemon ChargeRoar", cat = "npc", hitAt = 0.958, len = 2.0, reach = 18.0, width = 18.0, shape = "circle" },
 	["130642179790781"] = { name = "NPC HeadlessDemon Swing 1", cat = "npc", hitAt = 0.275, len = 0.5, reach = 12.5, width = 8.0, shape = "lane" },
 	["104624076057366"] = { name = "NPC HeadlessDemon Swing 2", cat = "npc", hitAt = 0.291, len = 0.5, reach = 12.5, width = 8.0, shape = "lane" },
-	["139456444965718"] = { name = "NPC HeadlessDemon SwingHeavy", cat = "npc", hitAt = 0.325, len = 1.0, reach = 15.0, width = 11.0, shape = "lane" },
+	["139456444965718"] = { name = "NPC HeadlessDemon SwingHeavy", cat = "npc", hitAt = 0.325, len = 1.0, reach = 16.0, width = 12.0, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
 	["95237831104838"] = { name = "NPC LargeDemon ChargeRoar", cat = "npc", hitAt = 3.041, len = 5.9, reach = 20.5, width = 19.5, shape = "circle" },
 	["108020193616924"] = { name = "NPC LargeDemon Swing 1", cat = "npc", hitAt = 0.458, len = 0.666, reach = 15.0, width = 9.5, shape = "lane" },
 	["131927728467967"] = { name = "NPC LargeDemon Swing 2", cat = "npc", hitAt = 0.408, len = 0.8, reach = 15.0, width = 9.5, shape = "lane" },
-	["135368705043784"] = { name = "NPC LargeDemon SwingHeavy", cat = "npc", hitAt = 0.975, len = 1.833, reach = 17.5, width = 12.5, shape = "lane" },
+	["135368705043784"] = { name = "NPC LargeDemon SwingHeavy", cat = "npc", hitAt = 0.975, len = 1.833, reach = 18.0, width = 12.5, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
 	["128553590268465"] = { name = "NPC MantisDemon ChargeRoar", cat = "npc", hitAt = 0.958, len = 2.0, reach = 18.0, width = 18.0, shape = "circle" },
 	["98302460831762"] = { name = "NPC MantisDemon Swing 1", cat = "npc", hitAt = 0.375, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
 	["96868996638479"] = { name = "NPC MantisDemon Swing 2", cat = "npc", hitAt = 0.291, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
-	["78566332076418"] = { name = "NPC MantisDemon SwingHeavy", cat = "npc", hitAt = 0.375, len = 1.0, reach = 15.0, width = 11.0, shape = "lane" },
+	["78566332076418"] = { name = "NPC MantisDemon SwingHeavy", cat = "npc", hitAt = 0.375, len = 1.0, reach = 16.0, width = 12.0, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
 	["17248083631"] = { name = "NPC MuscleDemon ChargeRoar", cat = "npc", hitAt = 1.191, len = 2.849, reach = 20.5, width = 19.5, shape = "circle" },
 	["17172838294"] = { name = "NPC MuscleDemon Swing 1", cat = "npc", hitAt = 0.481, len = 1.183, reach = 15.0, width = 9.5, shape = "lane" },
 	["17172841381"] = { name = "NPC MuscleDemon Swing 2", cat = "npc", hitAt = 0.498, len = 1.299, reach = 15.0, width = 9.5, shape = "lane" },
-	["17167876049"] = { name = "NPC MuscleDemon SwingHeavy", cat = "npc", hitAt = 0.683, len = 1.316, reach = 17.5, width = 12.5, shape = "lane" },
+	["17167876049"] = { name = "NPC MuscleDemon SwingHeavy", cat = "npc", hitAt = 0.683, len = 1.316, reach = 18.0, width = 12.5, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
 	["92750400594973"] = { name = "NPC SpiderDemon ChargeRoar", cat = "npc", hitAt = 0.958, len = 2.0, reach = 18.0, width = 18.0, shape = "circle" },
 	["91704076119884"] = { name = "NPC SpiderDemon SpitAttack", cat = "npc", hitAt = 0.55, len = 1.0, reach = 28.0, width = 8.0, shape = "ray" },
 	["97765623615161"] = { name = "NPC SpiderDemon Swing 1", cat = "npc", hitAt = 0.358, len = 0.883, reach = 12.5, width = 8.0, shape = "lane" },
 	["118839283516161"] = { name = "NPC SpiderDemon Swing 2", cat = "npc", hitAt = 0.375, len = 0.866, reach = 12.5, width = 8.0, shape = "lane" },
-	["128588988263790"] = { name = "NPC SpiderDemon SwingHeavy", cat = "npc", hitAt = 0.325, len = 1.183, reach = 15.0, width = 11.0, shape = "lane" },
+	["128588988263790"] = { name = "NPC SpiderDemon SwingHeavy", cat = "npc", hitAt = 0.325, len = 1.183, reach = 16.0, width = 12.0, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
 	["125676322028908"] = { name = "NPC TallDemon ChargeRoar", cat = "npc", hitAt = 1.075, len = 2.0, reach = 20.5, width = 19.5, shape = "circle" },
 	["137486230728939"] = { name = "NPC TallDemon Swing 1", cat = "npc", hitAt = 0.317, len = 0.833, reach = 15.0, width = 9.5, shape = "lane" },
 	["95851786218933"] = { name = "NPC TallDemon Swing 2", cat = "npc", hitAt = 0.317, len = 0.833, reach = 15.0, width = 9.5, shape = "lane" },
-	["113917586308171"] = { name = "NPC TallDemon SwingHeavy", cat = "npc", hitAt = 0.399, len = 1.0, reach = 17.5, width = 12.5, shape = "lane" },
+	["113917586308171"] = { name = "NPC TallDemon SwingHeavy", cat = "npc", hitAt = 0.399, len = 1.0, reach = 18.0, width = 12.5, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
 	["100921399227121"] = { name = "NPC TongueDemon ChargeRoar", cat = "npc", hitAt = 1.083, len = 2.0, reach = 18.0, width = 18.0, shape = "circle" },
 	["127692314562393"] = { name = "NPC TongueDemon Swing 1", cat = "npc", hitAt = 0.391, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
 	["72892713377575"] = { name = "NPC TongueDemon Swing 2", cat = "npc", hitAt = 0.133, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
-	["77211261155160"] = { name = "NPC TongueDemon SwingHeavy", cat = "npc", hitAt = 0.375, len = 1.0, reach = 15.0, width = 11.0, shape = "lane" },
+	["77211261155160"] = { name = "NPC TongueDemon SwingHeavy", cat = "npc", hitAt = 0.375, len = 1.0, reach = 16.0, width = 12.0, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
 	["12378289241"] = { name = "NPC 1 Swing 1", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane" },
 	["12378293285"] = { name = "NPC 1 Swing 2", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane" },
-	["12471770267"] = { name = "NPC 1 SwingHeavy", cat = "npc", hitAt = 0.380, len = 1.0, reach = 16.0, width = 12.0, shape = "lane" },
+	["12471770267"] = { name = "NPC 1 SwingHeavy", cat = "npc", hitAt = 0.380, len = 1.0, reach = 16.0, width = 12.0, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
 	["12934301557"] = { name = "NPC 2 Swing 1", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane" },
 	["12934303610"] = { name = "NPC 2 Swing 2", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane" },
-	["12934568935"] = { name = "NPC 2 SwingHeavy", cat = "npc", hitAt = 0.474, len = 1.0, reach = 16.0, width = 12.0, shape = "lane" },
+	["12934568935"] = { name = "NPC 2 SwingHeavy", cat = "npc", hitAt = 0.474, len = 1.0, reach = 16.0, width = 12.0, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
 	["114963944500430"] = { name = "Akaza Swing 1", cat = "weapon", hitAt = 0.275, len = 0.5, reach = 11.5, width = 7.0, shape = "lane", weaponScale = true },
 	["140516316607535"] = { name = "Akaza Swing 2", cat = "weapon", hitAt = 0.275, len = 0.5, reach = 11.5, width = 7.0, shape = "lane", weaponScale = true },
 	["110422029540939"] = { name = "Akaza Swing 3", cat = "weapon", hitAt = 0.316, len = 0.833, reach = 11.5, width = 7.0, shape = "lane", weaponScale = true },
@@ -2462,10 +2540,10 @@ end
 
 function Engine.exportForensicReport()
 	local lines = {
-		("=== Demon Hunter AP v%s Forensic Telemetry (PV%d | Ping %dms) ==="):format(
-			DH.Version, game.PlaceVersion, math.floor(DH.getPingSec() * 1000)
+		("=== Demon Hunter AP v%s Forensic Telemetry (PV%d | DataPing %dms | RealRTT %dms) ==="):format(
+			DH.Version, game.PlaceVersion, math.floor(DH.getPingSec() * 1000), Adapter.lastMeasuredRttMs or 0
 		),
-		("Stats: Parries=%d | Dodges=%d | Blocks=%d | Feints=%d | Sparks(P/B/D)=%d/%d/%d | Misses=%d"):format(
+		("Stats: Parries=%d | Dodges=%d | Blocks=%d | Feints=%d | Sparks(P/B/D)=%d/%d/%d | UniqueMisses=%d"):format(
 			Engine.Stats.parriesTriggered,
 			Engine.Stats.dodgesTriggered,
 			Engine.Stats.blocksTriggered,
@@ -2479,16 +2557,21 @@ function Engine.exportForensicReport()
 	if #Engine.MissLog == 0 then
 		lines[#lines + 1] = "Misses: None recorded."
 	else
-		lines[#lines + 1] = "--- MISS FORENSICS (newest first) ---"
-		for i = #Engine.MissLog, math.max(1, #Engine.MissLog - 19), -1 do
+		lines[#lines + 1] = "--- MISS FORENSICS (newest first, Stun+Hit deduplicated) ---"
+		for i = #Engine.MissLog, math.max(1, #Engine.MissLog - 24), -1 do
 			local m = Engine.MissLog[i]
-			lines[#lines + 1] = ("[MISS #%d t=%.2f] flag=%s | ping=%dms | lastDef=%s(%dms ago) | state=%s"):format(
-				i, m.t or 0, tostring(m.flag), m.pingMs or 0, tostring(m.lastDefKind), m.sinceLastDefMs or -1, tostring(m.stateNote)
+			lines[#lines + 1] = ("[MISS #%d t=%.2f] flag=%s | cause=%s | dataPing=%dms realRTT=%dms | lastDef=%s(%dms ago, lastParryDur=%dms) | %s"):format(
+				i, m.t or 0, tostring(m.flag), tostring(m.cause or "?"),
+				m.pingMs or 0, m.realRttMs or 0,
+				tostring(m.lastDefKind), m.sinceLastDefMs or -1, m.lastParryDurMs or 0,
+				tostring(m.stateNote)
 			)
 			for _, en in ipairs(m.nearbyAnims or {}) do
-				lines[#lines + 1] = ("   enemy=%s wep=%s dist=%.1f(h=%.1f) ang=%.0fdeg | anim=%s tp=%.3f/%.3f spd=%.2f [%s]"):format(
+				lines[#lines + 1] = ("   enemy=%s wep=%s dist=%.1f(h=%.1f) ang=%.0fdeg | anim=%s tp=%.3f/%.3f spd=%.2f | hb=%s rem=%dms | [%s]"):format(
 					tostring(en.enemy), tostring(en.weapon), en.dist or 0, en.hdist or 0, en.angDeg or 0,
-					tostring(en.animId), en.tp or 0, en.len or 0, en.spd or 1, tostring(en.status)
+					tostring(en.animId), en.tp or 0, en.len or 0, en.spd or 1,
+					tostring(en.hbReason or "-"), tonumber(en.remMs) or -9999,
+					tostring(en.status)
 				)
 			end
 			if m.recentVfx and #m.recentVfx > 0 then
@@ -2500,8 +2583,8 @@ function Engine.exportForensicReport()
 			end
 		end
 	end
-	lines[#lines + 1] = "--- RECENT EVENTS (last 20) ---"
-	for _, ev in ipairs(Engine.getRecentEvents(20)) do
+	lines[#lines + 1] = "--- RECENT EVENTS (last 60) ---"
+	for _, ev in ipairs(Engine.getRecentEvents(60)) do
 		lines[#lines + 1] = ("t=%.2f | %s | %s | rem=%dms | %s"):format(
 			ev.t or 0, tostring(ev.kind), tostring(ev.name), tonumber(ev.remMs) or 0, tostring(ev.note or "")
 		)
@@ -2565,27 +2648,81 @@ end
 -- Computes total lead time (seconds before impact when input must be sent)
 -- Real server entities require full 2-way RTT (0.5*RTT anim download + 0.5*RTT input upload).
 -- Local client-side SiL dummies have 0ms anim download delay, so they use silDummyPingScale.
-function Engine.computeLeadSec(actionKind, isSwinging, isLocalDummy)
+function Engine.computeLeadSec(actionKind, isSwinging, isLocalDummy, hasFeintCD)
 	local cfg = DH.Cfg
 	local base = (actionKind == "dodge") and cfg.dodgeLeadBase or cfg.parryLeadBase
 	local rtt = DH.getPingSec()
-	local scale = isLocalDummy and (cfg.silDummyPingScale or 0.62) or (cfg.pingCompScale or 1.00)
-	local pingComp = math.min(rtt * scale, cfg.maxPingComp or 0.45)
+	local scale = isLocalDummy and (cfg.silDummyPingScale or 0.62) or (cfg.pingCompScale or 0.85)
+	local pingComp = math.min(rtt * scale, cfg.maxPingComp or 0.42)
 	local lagComp = math.clamp(Engine._emaLagDt * 1.25, 0.01, 0.08)
 	local bias = (tonumber(cfg.leadBiasMs) or 0) / 1000
-	local feintExtra = (isSwinging and cfg.feintOwnSwing) and (DH.Physics.feintBlockGap or 0.14) or 0
+	local feintExtra = (isSwinging and cfg.feintOwnSwing and (not hasFeintCD)) and (DH.Physics.feintBlockGap or 0.14) or 0
 	return math.clamp(base + pingComp + lagComp + bias + feintExtra, 0.05, 0.72)
 end
 
--- Executes a defensive action (handles 2-layer mid-swing Feint and dynamic block hold)
+-- Executes a defensive action (handles 2-layer mid-swing Feint, FeintCD fallback, and dynamic block hold)
 local function executeDefense(actionKind, threatName, remSec, threatOrigin, animId)
 	local now = os.clock()
 	local cfg = DH.Cfg
 	local def = Adapter.getDefenseState()
 	if not def.alive or def.isStunned then return false end
 
-	-- 2-layer mid-swing Feint before Block/Dodge
-	if cfg.feintOwnSwing and def.isSwinging and (not Engine._feintBusy) then
+	-- Smart Mid-Swing handling: if swinging AND FeintCD is active, never waste a blocked Parry mid-swing!
+	if cfg.feintOwnSwing and def.isSwinging and def.hasFeintCD then
+		if def.canDodge then
+			local okD, dir = Adapter.fireDodge(threatOrigin)
+			if okD then
+				Engine.Stats.dodgesTriggered += 1
+				Engine.Stats.lastActionText = ("DODGE[FCD] (%s) <- %s"):format(tostring(dir or "?"), tostring(threatName))
+				Engine.Stats.lastActionAt = now
+				Engine.Stats.lastThreatName = tostring(threatName)
+				Engine._lastDefenseAt = now
+				Engine._lastDefenseKind = "dodge"
+				Engine.recordEvent({
+					kind = "FEINT_CD_DODGE",
+					name = threatName,
+					animId = animId,
+					remMs = math.floor((remSec or 0) * 1000),
+					note = ("dir=%s animFX=%d"):format(tostring(dir), def.activeAnimFX or 0),
+				})
+				return true
+			end
+		end
+		-- If actively locked in server AnimationFX_* and cannot dodge, briefly wait for swing to finish before pressing Block
+		if (def.activeAnimFX or 0) > 0 and (not Engine._feintBusy) then
+			Engine._feintBusy = true
+			Engine.recordEvent({
+				kind = "FEINT_CD_WAIT",
+				name = threatName,
+				animId = animId,
+				remMs = math.floor((remSec or 0) * 1000),
+				note = "animFX=" .. tostring(def.activeAnimFX),
+			})
+			task.spawn(function()
+				local t0 = os.clock()
+				while DH.isAlive() and (Adapter.activeAnimFXCount or 0) > 0 and (os.clock() - t0) < 0.16 do
+					task.wait(0.012)
+				end
+				Engine._feintBusy = false
+				if not DH.isAlive() or not DH.Cfg.enabled then return end
+				local d2 = Adapter.getDefenseState()
+				if not d2.alive or d2.isStunned then return end
+				if Adapter.pressBlock() then
+					local rtt = DH.getPingSec()
+					local hold = math.clamp(cfg.minHoldSec + rtt * 0.35, cfg.minHoldSec, cfg.maxHoldSec)
+					Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, os.clock() + hold)
+					Engine.Stats.parriesTriggered += 1
+					Engine._lastDefenseAt = os.clock()
+					Engine._lastDefenseKind = "parry"
+				end
+			end)
+			return true
+		end
+		-- Otherwise animFX is already 0 (swing ended) -> fall through to immediate Parry with zero 140ms delay!
+	end
+
+	-- 2-layer mid-swing Feint before Block/Dodge (only when FeintCD is NOT active!)
+	if cfg.feintOwnSwing and def.isSwinging and (not def.hasFeintCD) and (not Engine._feintBusy) then
 		Engine._feintBusy = true
 		Engine.Stats.feintsTriggered += 1
 		Engine.recordEvent({
@@ -2593,6 +2730,7 @@ local function executeDefense(actionKind, threatName, remSec, threatOrigin, anim
 			name = threatName,
 			animId = animId,
 			remMs = math.floor((remSec or 0) * 1000),
+			note = ("animFX=%d ping=%dms"):format(def.activeAnimFX or 0, math.floor(DH.getPingSec() * 1000)),
 		})
 		Adapter.tapFeintAsync(function(okFeint)
 			Engine._feintBusy = false
@@ -2864,25 +3002,30 @@ local function handleVisualPacket(source, name, data)
 		end
 	end
 
-	local pspec = Catalogs.PACKETS[tostring(name)]
+	local rawName = tostring(name)
+	-- Normalize spaces -> hyphens so Roblox module names ("Parry Effect", "Flame Call", "Full AOE Spin") match hyphenated catalog keys!
+	local pspec = Catalogs.PACKETS[rawName] or Catalogs.PACKETS[rawName:gsub(" ", "-")]
 	if not pspec then return end
 	if type(data) ~= "table" then data = {} end
 
 	-- 1. Real Server Outcome Oracles
 	if pspec.kind == "oracle_parry" then
-		if data.character == myChar then
-			local st = tostring(data.state or "")
-			if st == "Parry" then
+		local targetChar = data.character or data.Character or data.target
+		local st = tostring(data.state or data.State or "")
+		if targetChar == myChar then
+			if st == "Parry" or st == "" then
 				Engine.Stats.oracleParrySparks += 1
-				Engine.recordEvent({ kind = "ORACLE_PARRY_SPARK", name = Engine.Stats.lastThreatName, remMs = 0 })
+				Adapter.onServerParrySuccess()
+				Engine.recordEvent({ kind = "ORACLE_PARRY_SPARK", name = Engine.Stats.lastThreatName, remMs = 0, note = "state=" .. st })
 			elseif st == "Block" or st == "BlockWeapon" then
 				Engine.Stats.oracleBlockSparks += 1
-				Engine.recordEvent({ kind = "ORACLE_BLOCK_SPARK", name = Engine.Stats.lastThreatName, remMs = 0, note = st })
+				Engine.recordEvent({ kind = "ORACLE_BLOCK_SPARK", name = Engine.Stats.lastThreatName, remMs = 0, note = "state=" .. st })
 			end
 		end
 		return
 	elseif pspec.kind == "oracle_dodge" then
-		if data.character == myChar then
+		local targetChar = data.character or data.Character or data.target
+		if targetChar == myChar then
 			Engine.Stats.oracleDodgeSmears += 1
 			Engine.recordEvent({ kind = "ORACLE_DODGE_SMEAR", name = Engine.Stats.lastThreatName, remMs = 0 })
 		end
@@ -3173,7 +3316,7 @@ local function stepEngine(dt)
 
 									local actionKind = Engine.chooseAction(spec, defState, cfg)
 									local isDummy = DH.SiLMode and (model:GetAttribute("__DH_SIL_DUMMY") == true)
-									local lead = Engine.computeLeadSec(actionKind or "parry", defState.isSwinging, isDummy)
+									local lead = Engine.computeLeadSec(actionKind or "parry", defState.isSwinging, isDummy, defState.hasFeintCD)
 
 									if rem <= lead and rem >= -0.06 then
 										-- Predict positions at impact if enabled
@@ -3363,10 +3506,21 @@ function Engine.start()
 	-- Captures full forensic snapshot whenever LocalPlayer takes a Hit / Stun / Guardbreak
 	local function captureMissForensics(flagName)
 		local now = os.clock()
+		local tRounded = math.floor(now * 100) / 100
+		-- Deduplicate Stun + Hit firing within 35ms of each other into one combined miss entry!
+		local prevRec = Engine.MissLog[#Engine.MissLog]
+		if prevRec and prevRec._rawT and (now - prevRec._rawT) <= 0.035 then
+			if not tostring(prevRec.flag):find(tostring(flagName), 1, true) then
+				prevRec.flag = tostring(prevRec.flag) .. "+" .. tostring(flagName)
+			end
+			return
+		end
+
 		local sinceDefMs = Engine._lastDefenseAt > 0 and math.floor((now - Engine._lastDefenseAt) * 1000) or -1
 		local def = Adapter.getDefenseState()
 		local myChar, myHrp = Adapter.getLocalCharacter()
 		local nearby = {}
+		local sawAttack, sawUnknown, sawRejectedReason = false, false, nil
 
 		if myHrp then
 			local myPos = myHrp.Position
@@ -3388,6 +3542,7 @@ function Engine.start()
 									angDeg = math.deg(math.acos(math.clamp(horiz.Unit:Dot(fwd.Unit), -1, 1)))
 								end
 								local wep = Adapter.resolveWeaponStyle(m)
+								local rMult = Adapter.resolveWeaponReachMult(m)
 								for _, desc in ipairs(m:GetDescendants()) do
 									if desc:IsA("Animator") then
 										local okT, trs = pcall(function() return desc:GetPlayingAnimationTracks() end)
@@ -3396,26 +3551,41 @@ function Engine.start()
 												local aid = extractAnimId(tr)
 												if aid and aid ~= "0" then
 													local status = "UNKNOWN"
+													local hbReason = "-"
+													local remMs = -9999
 													local sp = Catalogs.ATTACKS[aid]
 													if sp then
-														status = ("ATTACK:%s(hit=%.3f,r=%.1f,%s)"):format(sp.name, sp.hitAt, sp.reach, sp.shape)
+														sawAttack = true
+														status = ("ATTACK:%s(hit=%.3f,r=%.1f,%s%s)"):format(
+															sp.name, sp.hitAt, sp.reach, sp.shape,
+															sp.guardbreak and ",GB" or (sp.isGrab and ",GRAB" or "")
+														)
+														local inHb, _, reason = Geometry.evalHitbox(sp, hrp.CFrame, myPos, DH.Cfg.rangePad, sp.weaponScale and rMult or 1.0)
+														hbReason = (inHb and "IN:" or "OUT:") .. tostring(reason)
+														if not inHb and dist <= 22 then sawRejectedReason = reason end
+														local rSec = Geometry.computeTrackRemainingSec(tr.TimePosition or 0, sp.hitAt, tr.Speed or 1, sp.len)
+														if rSec then remMs = math.floor(rSec * 1000) end
 													elseif Catalogs.COUNTER_STANCES[aid] then
 														status = "COUNTER:" .. Catalogs.COUNTER_STANCES[aid].name
 													elseif Catalogs.NON_THREATS[aid] then
 														status = "NON_THREAT"
+													else
+														if dist <= 18 then sawUnknown = true end
 													end
-													if status ~= "NON_THREAT" or dist <= 18 then
+													if status ~= "NON_THREAT" or dist <= 16 then
 														nearby[#nearby + 1] = {
-															enemy  = m.Name,
-															weapon = wep,
-															dist   = math.floor(dist * 10) / 10,
-															hdist  = math.floor(hdist * 10) / 10,
-															angDeg = math.floor(angDeg),
-															animId = aid,
-															tp     = math.floor((tr.TimePosition or 0) * 1000) / 1000,
-															len    = math.floor((tr.Length or 0) * 1000) / 1000,
-															spd    = math.floor((tr.Speed or 1) * 100) / 100,
-															status = status,
+															enemy    = m.Name,
+															weapon   = wep,
+															dist     = math.floor(dist * 10) / 10,
+															hdist    = math.floor(hdist * 10) / 10,
+															angDeg   = math.floor(angDeg),
+															animId   = aid,
+															tp       = math.floor((tr.TimePosition or 0) * 1000) / 1000,
+															len      = math.floor((tr.Length or 0) * 1000) / 1000,
+															spd      = math.floor((tr.Speed or 1) * 100) / 100,
+															hbReason = hbReason,
+															remMs    = remMs,
+															status   = status,
 														}
 													end
 												end
@@ -3439,15 +3609,40 @@ function Engine.start()
 			end
 		end
 
-		local stateNote = ("P=%s B=%s D=%s Sw=%s Post=%.0f%%"):format(
+		local pingMs = math.floor(DH.getPingSec() * 1000)
+		local realRttMs = Adapter.lastMeasuredRttMs or 0
+		local effRtt = (realRttMs > 0) and realRttMs or pingMs
+		local cause = "OTHER"
+		if sinceDefMs >= 0 and sinceDefMs < effRtt then
+			cause = "IN_FLIGHT_LATE"
+		elseif def.isSwinging and def.hasFeintCD then
+			cause = "SWING_LOCKED_FEINTCD"
+		elseif sinceDefMs >= effRtt and sinceDefMs <= 650 and (not def.isParrying) and (not def.isDodging) then
+			cause = "DEFENSE_EXPIRED_EARLY"
+		elseif (not sawAttack) and sawUnknown then
+			cause = "UNKNOWN_ANIM"
+		elseif sawRejectedReason then
+			cause = "HITBOX_OUT:" .. tostring(sawRejectedReason)
+		elseif (not def.canParry) and (not def.canDodge) then
+			cause = ("CD_LOCKED(pCD=%d,dCD=%d)"):format(def.parryCdRemMs or 0, def.dodgeCdRemMs or 0)
+		end
+
+		local stateNote = ("P=%s B=%s D=%s Sw=%s FCD=%s FX=%d canP=%s(%dms) canD=%s(%dms) Post=%.0f%%"):format(
 			tostring(def.isParrying), tostring(def.isBlocking), tostring(def.isDodging),
-			tostring(def.isSwinging), (def.posturePct or 0) * 100
+			tostring(def.isSwinging), tostring(def.hasFeintCD), def.activeAnimFX or 0,
+			tostring(def.canParry), def.parryCdRemMs or 0,
+			tostring(def.canDodge), def.dodgeCdRemMs or 0,
+			(def.posturePct or 0) * 100
 		)
 		local rec = {
-			t              = math.floor(now * 100) / 100,
+			_rawT          = now,
+			t              = tRounded,
 			flag           = tostring(flagName),
-			pingMs         = math.floor(DH.getPingSec() * 1000),
+			cause          = cause,
+			pingMs         = pingMs,
+			realRttMs      = realRttMs,
 			sinceLastDefMs = sinceDefMs,
+			lastParryDurMs = Adapter.lastParryDurMs or 0,
 			lastDefKind    = tostring(Engine._lastDefenseKind or "none"),
 			lastThreatName = tostring(Engine.Stats.lastThreatName or "None"),
 			stateNote      = stateNote,
@@ -3458,11 +3653,11 @@ function Engine.start()
 		if #Engine.MissLog > 64 then table.remove(Engine.MissLog, 1) end
 
 		if DH.Cfg.debugTelemetry then
-			local topAnim = nearby[1] and ("%s(%s tp=%.2f/%.2f dist=%.1f)"):format(
-				nearby[1].animId, nearby[1].status, nearby[1].tp, nearby[1].len, nearby[1].dist
+			local topAnim = nearby[1] and ("%s(%s tp=%.2f/%.2f dist=%.1f %s)"):format(
+				nearby[1].animId, nearby[1].status, nearby[1].tp, nearby[1].len, nearby[1].dist, nearby[1].hbReason
 			) or "none"
-			warn(("[DH_AP MISS] %s | ping=%dms | lastDef=%s(%dms ago) | %s | top=%s"):format(
-				rec.flag, rec.pingMs, rec.lastDefKind, rec.sinceLastDefMs, stateNote, topAnim
+			warn(("[DH_AP MISS] %s | %s | ping=%d/%dms | lastDef=%s(%dms) | %s | top=%s"):format(
+				rec.flag, rec.cause, rec.pingMs, rec.realRttMs, rec.lastDefKind, rec.sinceLastDefMs, stateNote, topAnim
 			))
 		end
 	end
@@ -3940,6 +4135,323 @@ end
 DH.ESP = ESP
 
 -- ============================================================================
+-- FLUFFY (DEMON HUNTER) — 05C MOVEMENT (FLY / HIGH SPEED) & AUTO-FARM ATTACH
+-- LaunchGuard-safe (strictly below 600 velocity cap; zero angular velocity).
+-- Supports Fly, CFrame High Speed (coexists with UpdateSpeeds.luau), and
+-- Auto-Farm Attach modes: Behind, Below, Above, Orbit + AP-friendly Auto-M1.
+-- ============================================================================
+local DH = rawget(_G, "__DH_AP_NS")
+assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 05c_movement_farm.lua")
+
+local Players           = DH.Services.Players
+local RunService        = DH.Services.RunService
+local Workspace         = DH.Services.Workspace
+local ReplicatedStorage = DH.Services.ReplicatedStorage
+local UserInputService  = DH.Services.UserInputService
+local LocalPlayer       = DH.Services.LocalPlayer
+local Cfg               = DH.Cfg
+local Adapter           = DH.Adapter
+
+local EVENTS        = ReplicatedStorage:FindFirstChild("EVENTS")
+local ServerInput   = EVENTS and EVENTS:FindFirstChild("ServerInput")
+
+local Movement = {
+	Running         = false,
+	CurrentTarget   = nil,
+	_orbitAngle     = 0,
+	_lastM1At       = 0,
+	_noclipActive   = false,
+	_origCollide    = setmetatable({}, { __mode = "k" }),
+}
+
+-- Pure attach position/CFrame solver (exposed for isolated unit verification)
+-- mode: "Behind" | "Below" | "Above" | "Orbit"
+function Movement.computeAttachCFrame(targetCF, mode, dist, orbitAngle)
+	local d = math.clamp(tonumber(dist) or 5.5, 2.0, 24.0)
+	local tPos = targetCF.Position
+	local look = targetCF.LookVector
+	local flatLook = Vector3.new(look.X, 0, look.Z)
+	if flatLook.Magnitude < 0.01 then
+		flatLook = Vector3.new(0, 0, -1)
+	else
+		flatLook = flatLook.Unit
+	end
+
+	local desiredPos
+	if mode == "Below" then
+		desiredPos = tPos - Vector3.new(0, d, 0)
+		return CFrame.lookAt(desiredPos, tPos, flatLook)
+	elseif mode == "Above" then
+		desiredPos = tPos + Vector3.new(0, d, 0)
+		return CFrame.lookAt(desiredPos, tPos, flatLook)
+	elseif mode == "Orbit" then
+		local ang = tonumber(orbitAngle) or 0
+		desiredPos = tPos + Vector3.new(math.cos(ang) * d, 0.5, math.sin(ang) * d)
+		return CFrame.lookAt(desiredPos, tPos)
+	else
+		-- Default "Behind"
+		desiredPos = tPos - flatLook * d
+		return CFrame.lookAt(desiredPos, tPos)
+	end
+end
+
+local function setNoclip(char, enabled)
+	if not char then return end
+	if enabled then
+		Movement._noclipActive = true
+		for _, p in ipairs(char:GetDescendants()) do
+			if p:IsA("BasePart") then
+				if Movement._origCollide[p] == nil then
+					Movement._origCollide[p] = p.CanCollide
+				end
+				p.CanCollide = false
+			end
+		end
+	elseif Movement._noclipActive then
+		Movement._noclipActive = false
+		for p, orig in pairs(Movement._origCollide) do
+			if p and p.Parent then
+				pcall(function() p.CanCollide = orig end)
+			end
+		end
+		table.clear(Movement._origCollide)
+	end
+end
+
+local function isValidFarmTarget(model, myChar, myRace, targetMode)
+	if not model or not model:IsA("Model") or not model.Parent or model == myChar then return false end
+	if Players:GetPlayerFromCharacter(model) then return false end
+	if model:GetAttribute("__DH_SIL_DUMMY") == true then return false end
+	if model:GetAttribute("NoTarget") == true
+		or model:GetAttribute("StaticDisplayNPC") == true
+		or model:GetAttribute("STATIC_NPC") == true then
+		return false
+	end
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	local hrp = model:FindFirstChild("HumanoidRootPart")
+	if not hum or not hrp or hum.Health <= 0 then return false end
+
+	if targetMode ~= "AllCombatNPC" then
+		local friendlyRace = model:GetAttribute("FriendlyToRace")
+		if friendlyRace and myRace and friendlyRace == myRace then return false end
+		local tRace = model:GetAttribute("Race")
+		local isBoss = (model:GetAttribute("Boss") == true)
+			or (model:GetAttribute("IsBoss") == true)
+			or (model:GetAttribute("RaidBoss") == true)
+			or (hum.MaxHealth >= 400)
+		if (not isBoss) and myRace and tRace and tRace == myRace then
+			return false
+		end
+	end
+	return true
+end
+
+local function acquireFarmTarget(myChar, myPos)
+	local myRace = myChar:GetAttribute("Race")
+	local targetMode = Cfg.farmTargetMode or "HostileNPC"
+
+	if Movement.CurrentTarget and isValidFarmTarget(Movement.CurrentTarget, myChar, myRace, targetMode) then
+		return Movement.CurrentTarget
+	end
+	Movement.CurrentTarget = nil
+
+	local live = Workspace:FindFirstChild("Live")
+	if not live then return nil end
+
+	local best, bestDist = nil, 1e9
+	for _, m in ipairs(live:GetChildren()) do
+		if isValidFarmTarget(m, myChar, myRace, targetMode) then
+			local hrp = m:FindFirstChild("HumanoidRootPart")
+			local d = (hrp.Position - myPos).Magnitude
+			if d < bestDist then
+				bestDist = d
+				best = m
+			end
+		end
+	end
+	Movement.CurrentTarget = best
+	return best
+end
+
+local function tryAutoM1(char, hum)
+	local now = os.clock()
+	if (now - Movement._lastM1At) < 0.38 then return end
+
+	-- Yield cleanly when Auto-Parry is actively parrying, blocking, dodging, feinting, or stunned!
+	local def = Adapter.getDefenseState()
+	if (not def.alive) or def.isStunned or def.isParrying or def.isBlocking or def.isDodging then return end
+	if DH.Engine and DH.Engine._feintBusy then return end
+
+	local combat = char:FindFirstChild("Combat")
+	if not combat then
+		local bp = LocalPlayer:FindFirstChild("Backpack")
+		local tool = bp and bp:FindFirstChild("Combat")
+		if tool then
+			pcall(function() hum:EquipTool(tool) end)
+			Movement._lastM1At = now
+			return
+		end
+	end
+
+	Movement._lastM1At = now
+	Adapter.lastM1FireAt = now
+	local toggleAct = combat and combat:FindFirstChild("ToggleActivated")
+	if toggleAct and toggleAct:IsA("RemoteEvent") then
+		pcall(function() toggleAct:FireServer(true) end)
+	end
+	if ServerInput and ServerInput:IsA("RemoteEvent") then
+		pcall(function() ServerInput:FireServer("M1", true) end)
+	end
+	task.delay(0.06, function()
+		if toggleAct and toggleAct.Parent then
+			pcall(function() toggleAct:FireServer(false) end)
+		end
+		if ServerInput and ServerInput.Parent then
+			pcall(function() ServerInput:FireServer("M1", false) end)
+		end
+	end)
+end
+
+local function makeWallRayParams()
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.RespectCanCollide = true
+	local excl = {}
+	for _, n in ipairs({ "Live", "Thrown", "Heads" }) do
+		local f = Workspace:FindFirstChild(n)
+		if f then excl[#excl + 1] = f end
+	end
+	if LocalPlayer.Character then excl[#excl + 1] = LocalPlayer.Character end
+	rp.FilterDescendantsInstances = excl
+	return rp
+end
+
+local function stepHeartbeat(dt)
+	if not DH.isAlive() then return end
+	local char, hrp, hum = Adapter.getLocalCharacter()
+	if not char then return end
+	local cdt = math.clamp(dt or 0.016, 0.002, 0.08)
+
+	-- Priority 1: Auto-Farm Attach (Behind / Below / Above / Orbit)
+	if Cfg.farmEnabled then
+		local target = acquireFarmTarget(char, hrp.Position)
+		if target then
+			local tHrp = target:FindFirstChild("HumanoidRootPart")
+			if tHrp then
+				local mode = Cfg.farmMode or "Behind"
+				if mode == "Orbit" then
+					Movement._orbitAngle = (Movement._orbitAngle + cdt * (Cfg.farmOrbitSpeed or 3.2)) % (math.pi * 2)
+				end
+				local desiredCF = Movement.computeAttachCFrame(tHrp.CFrame, mode, Cfg.farmDist or 5.5, Movement._orbitAngle)
+				local toDest = desiredCF.Position - hrp.Position
+				local dist = toDest.Magnitude
+				local travelSpeed = math.clamp(Cfg.farmTravelSpeed or 220, 40, 420)
+				local maxStep = travelSpeed * cdt
+
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.AssemblyAngularVelocity = Vector3.zero
+				if dist <= maxStep or dist <= 2.5 then
+					hrp.CFrame = desiredCF
+					if Cfg.farmAutoM1 then
+						tryAutoM1(char, hum)
+					end
+				else
+					local nextPos = hrp.Position + toDest.Unit * maxStep
+					hrp.CFrame = CFrame.lookAt(nextPos, tHrp.Position)
+				end
+			end
+		end
+		return
+	else
+		Movement.CurrentTarget = nil
+	end
+
+	-- Priority 2: Safe Camera-Relative 3D Fly (LaunchGuard-safe velocity=0 CFrame step)
+	if Cfg.flyEnabled then
+		local cam = Workspace.CurrentCamera
+		local moveVec = Vector3.zero
+		if cam and not UserInputService:GetFocusedTextBox() then
+			local cf = cam.CFrame
+			if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveVec += cf.LookVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveVec -= cf.LookVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveVec += cf.RightVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveVec -= cf.RightVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.Space) then moveVec += Vector3.new(0, 1, 0) end
+			if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.C) then
+				moveVec -= Vector3.new(0, 1, 0)
+			end
+		end
+
+		local speed = math.clamp(Cfg.flySpeed or 120, 20, 380)
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		if moveVec.Magnitude > 0.01 then
+			local step = moveVec.Unit * speed * cdt
+			local nextPos = hrp.Position + step
+			if cam then
+				local flatLook = Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z)
+				if flatLook.Magnitude > 0.01 then
+					hrp.CFrame = CFrame.lookAt(nextPos, nextPos + flatLook.Unit)
+				else
+					hrp.CFrame = hrp.CFrame + step
+				end
+			else
+				hrp.CFrame = hrp.CFrame + step
+			end
+		end
+		return
+	end
+
+	-- Priority 3: Smooth CFrame High Speed (coexists cleanly with UpdateSpeeds.luau & LaunchGuard)
+	if Cfg.speedEnabled then
+		local def = Adapter.getDefenseState()
+		if not def.isStunned then
+			local moveDir = hum.MoveDirection
+			local flat = Vector3.new(moveDir.X, 0, moveDir.Z)
+			if flat.Magnitude > 0.05 then
+				flat = flat.Unit
+				local targetSpeed = math.clamp(Cfg.walkSpeed or 70, 16, 240)
+				local curSpeed = math.max(0, hum.WalkSpeed or 16)
+				local extra = targetSpeed - curSpeed
+				if extra > 0.5 then
+					local stepDist = extra * cdt
+					local hit = Workspace:Raycast(hrp.Position, flat * (stepDist + 1.8), makeWallRayParams())
+					if hit then
+						stepDist = math.max(0, hit.Distance - 1.8)
+					end
+					if stepDist > 0.001 then
+						hrp.CFrame = hrp.CFrame + flat * stepDist
+					end
+				end
+			end
+		end
+	end
+end
+
+local function stepStepped()
+	if not DH.isAlive() then return end
+	local char = LocalPlayer.Character
+	if not char then return end
+	local needNoclip = (Cfg.flyEnabled == true)
+		or (Cfg.farmEnabled == true and (Cfg.farmMode == "Below" or Cfg.farmMode == "Behind" or Cfg.farmMode == "Orbit"))
+	setNoclip(char, needNoclip)
+end
+
+function Movement.start()
+	if Movement.Running then return end
+	Movement.Running = true
+	DH.regConn(RunService.Heartbeat:Connect(stepHeartbeat))
+	DH.regConn(RunService.Stepped:Connect(stepStepped))
+	DH.regCleanup(function()
+		Movement.Running = false
+		Movement.CurrentTarget = nil
+		setNoclip(LocalPlayer.Character, false)
+	end)
+end
+
+DH.Movement = Movement
+
+-- ============================================================================
 -- FLUFFY (DEMON HUNTER) — 06 MINIMAL UI, TELEMETRY LOGGER & LIFECYCLE
 -- Everything (491 attacks, 29 VFX/projectiles, Auto-Feint, GB/Grab Dodge,
 -- Weapon Reach Scaling, Velocity Prediction, Staff Guard, Anti-AFK) runs
@@ -4167,6 +4679,76 @@ local function initUI()
 		end,
 	})
 
+	local tabMove   = Window:AddTab("Movement & Farm", "zap")
+	local leftMove  = tabMove:AddLeftGroupbox("Fly & Speed")
+	local rightFarm = tabMove:AddRightGroupbox("Auto-Farm Attach")
+
+	leftMove:AddToggle("DH_Fly", {
+		Text = "Fly (WASD + Space/Ctrl)",
+		Default = Cfg.flyEnabled,
+		Callback = function(v) Cfg.flyEnabled = v end,
+	})
+	leftMove:AddSlider("DH_FlySpeed", {
+		Text = "Fly Speed",
+		Default = Cfg.flySpeed,
+		Min = 30,
+		Max = 350,
+		Rounding = 0,
+		Callback = function(v) Cfg.flySpeed = v end,
+	})
+	leftMove:AddToggle("DH_Speed", {
+		Text = "High Speed",
+		Default = Cfg.speedEnabled,
+		Callback = function(v) Cfg.speedEnabled = v end,
+	})
+	leftMove:AddSlider("DH_WalkSpeed", {
+		Text = "Walk Speed",
+		Default = Cfg.walkSpeed,
+		Min = 24,
+		Max = 220,
+		Rounding = 0,
+		Callback = function(v) Cfg.walkSpeed = v end,
+	})
+
+	rightFarm:AddToggle("DH_Farm", {
+		Text = "Auto-Farm NPC",
+		Default = Cfg.farmEnabled,
+		Callback = function(v) Cfg.farmEnabled = v end,
+	})
+	rightFarm:AddDropdown("DH_FarmMode", {
+		Text = "Attach Mode",
+		Values = { "Behind", "Below", "Above", "Orbit" },
+		Default = Cfg.farmMode,
+		Callback = function(v) Cfg.farmMode = v end,
+	})
+	rightFarm:AddSlider("DH_FarmDist", {
+		Text = "Attach Distance",
+		Default = Cfg.farmDist,
+		Min = 3,
+		Max = 18,
+		Rounding = 1,
+		Callback = function(v) Cfg.farmDist = v end,
+	})
+	rightFarm:AddSlider("DH_OrbitSpd", {
+		Text = "Orbit Speed",
+		Default = Cfg.farmOrbitSpeed,
+		Min = 1,
+		Max = 8,
+		Rounding = 1,
+		Callback = function(v) Cfg.farmOrbitSpeed = v end,
+	})
+	rightFarm:AddToggle("DH_FarmM1", {
+		Text = "Auto M1 Attack",
+		Default = Cfg.farmAutoM1,
+		Callback = function(v) Cfg.farmAutoM1 = v end,
+	})
+	rightFarm:AddDropdown("DH_FarmTarget", {
+		Text = "Target Filter",
+		Values = { "HostileNPC", "AllCombatNPC" },
+		Default = Cfg.farmTargetMode,
+		Callback = function(v) Cfg.farmTargetMode = v end,
+	})
+
 	DH.regCleanup(function()
 		pcall(function() Library:Unload() end)
 	end)
@@ -4197,6 +4779,7 @@ _G.DH_AP = {
 	Geometry   = DH.Geometry,
 	Engine     = DH.Engine,
 	ESP        = DH.ESP,
+	Movement   = DH.Movement,
 	Stats      = DH.Engine.Stats,
 	Unload     = DH.Unload,
 	SetSiLMode = function(enabled, stationaryDodge)
@@ -4211,8 +4794,9 @@ _G.DH_AP = {
 	},
 }
 
--- Start engine & ESP immediately, then load UI asynchronously so Auto-Parry is active on frame 1!
+-- Start engine, ESP & movement immediately, then load UI asynchronously so Auto-Parry is active on frame 1!
 Engine.start()
 if DH.ESP then DH.ESP.start() end
+if DH.Movement then DH.Movement.start() end
 task.spawn(initUI)
 DH.notify("Demon Hunter AP v" .. DH.Version, ("Loaded (%d Attacks, %d VFX)"):format(nAttacks, nPackets), 4)

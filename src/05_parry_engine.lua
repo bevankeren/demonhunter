@@ -111,10 +111,10 @@ end
 
 function Engine.exportForensicReport()
 	local lines = {
-		("=== Demon Hunter AP v%s Forensic Telemetry (PV%d | Ping %dms) ==="):format(
-			DH.Version, game.PlaceVersion, math.floor(DH.getPingSec() * 1000)
+		("=== Demon Hunter AP v%s Forensic Telemetry (PV%d | DataPing %dms | RealRTT %dms) ==="):format(
+			DH.Version, game.PlaceVersion, math.floor(DH.getPingSec() * 1000), Adapter.lastMeasuredRttMs or 0
 		),
-		("Stats: Parries=%d | Dodges=%d | Blocks=%d | Feints=%d | Sparks(P/B/D)=%d/%d/%d | Misses=%d"):format(
+		("Stats: Parries=%d | Dodges=%d | Blocks=%d | Feints=%d | Sparks(P/B/D)=%d/%d/%d | UniqueMisses=%d"):format(
 			Engine.Stats.parriesTriggered,
 			Engine.Stats.dodgesTriggered,
 			Engine.Stats.blocksTriggered,
@@ -128,16 +128,21 @@ function Engine.exportForensicReport()
 	if #Engine.MissLog == 0 then
 		lines[#lines + 1] = "Misses: None recorded."
 	else
-		lines[#lines + 1] = "--- MISS FORENSICS (newest first) ---"
-		for i = #Engine.MissLog, math.max(1, #Engine.MissLog - 19), -1 do
+		lines[#lines + 1] = "--- MISS FORENSICS (newest first, Stun+Hit deduplicated) ---"
+		for i = #Engine.MissLog, math.max(1, #Engine.MissLog - 24), -1 do
 			local m = Engine.MissLog[i]
-			lines[#lines + 1] = ("[MISS #%d t=%.2f] flag=%s | ping=%dms | lastDef=%s(%dms ago) | state=%s"):format(
-				i, m.t or 0, tostring(m.flag), m.pingMs or 0, tostring(m.lastDefKind), m.sinceLastDefMs or -1, tostring(m.stateNote)
+			lines[#lines + 1] = ("[MISS #%d t=%.2f] flag=%s | cause=%s | dataPing=%dms realRTT=%dms | lastDef=%s(%dms ago, lastParryDur=%dms) | %s"):format(
+				i, m.t or 0, tostring(m.flag), tostring(m.cause or "?"),
+				m.pingMs or 0, m.realRttMs or 0,
+				tostring(m.lastDefKind), m.sinceLastDefMs or -1, m.lastParryDurMs or 0,
+				tostring(m.stateNote)
 			)
 			for _, en in ipairs(m.nearbyAnims or {}) do
-				lines[#lines + 1] = ("   enemy=%s wep=%s dist=%.1f(h=%.1f) ang=%.0fdeg | anim=%s tp=%.3f/%.3f spd=%.2f [%s]"):format(
+				lines[#lines + 1] = ("   enemy=%s wep=%s dist=%.1f(h=%.1f) ang=%.0fdeg | anim=%s tp=%.3f/%.3f spd=%.2f | hb=%s rem=%dms | [%s]"):format(
 					tostring(en.enemy), tostring(en.weapon), en.dist or 0, en.hdist or 0, en.angDeg or 0,
-					tostring(en.animId), en.tp or 0, en.len or 0, en.spd or 1, tostring(en.status)
+					tostring(en.animId), en.tp or 0, en.len or 0, en.spd or 1,
+					tostring(en.hbReason or "-"), tonumber(en.remMs) or -9999,
+					tostring(en.status)
 				)
 			end
 			if m.recentVfx and #m.recentVfx > 0 then
@@ -149,8 +154,8 @@ function Engine.exportForensicReport()
 			end
 		end
 	end
-	lines[#lines + 1] = "--- RECENT EVENTS (last 20) ---"
-	for _, ev in ipairs(Engine.getRecentEvents(20)) do
+	lines[#lines + 1] = "--- RECENT EVENTS (last 60) ---"
+	for _, ev in ipairs(Engine.getRecentEvents(60)) do
 		lines[#lines + 1] = ("t=%.2f | %s | %s | rem=%dms | %s"):format(
 			ev.t or 0, tostring(ev.kind), tostring(ev.name), tonumber(ev.remMs) or 0, tostring(ev.note or "")
 		)
@@ -214,27 +219,81 @@ end
 -- Computes total lead time (seconds before impact when input must be sent)
 -- Real server entities require full 2-way RTT (0.5*RTT anim download + 0.5*RTT input upload).
 -- Local client-side SiL dummies have 0ms anim download delay, so they use silDummyPingScale.
-function Engine.computeLeadSec(actionKind, isSwinging, isLocalDummy)
+function Engine.computeLeadSec(actionKind, isSwinging, isLocalDummy, hasFeintCD)
 	local cfg = DH.Cfg
 	local base = (actionKind == "dodge") and cfg.dodgeLeadBase or cfg.parryLeadBase
 	local rtt = DH.getPingSec()
-	local scale = isLocalDummy and (cfg.silDummyPingScale or 0.62) or (cfg.pingCompScale or 1.00)
-	local pingComp = math.min(rtt * scale, cfg.maxPingComp or 0.45)
+	local scale = isLocalDummy and (cfg.silDummyPingScale or 0.62) or (cfg.pingCompScale or 0.85)
+	local pingComp = math.min(rtt * scale, cfg.maxPingComp or 0.42)
 	local lagComp = math.clamp(Engine._emaLagDt * 1.25, 0.01, 0.08)
 	local bias = (tonumber(cfg.leadBiasMs) or 0) / 1000
-	local feintExtra = (isSwinging and cfg.feintOwnSwing) and (DH.Physics.feintBlockGap or 0.14) or 0
+	local feintExtra = (isSwinging and cfg.feintOwnSwing and (not hasFeintCD)) and (DH.Physics.feintBlockGap or 0.14) or 0
 	return math.clamp(base + pingComp + lagComp + bias + feintExtra, 0.05, 0.72)
 end
 
--- Executes a defensive action (handles 2-layer mid-swing Feint and dynamic block hold)
+-- Executes a defensive action (handles 2-layer mid-swing Feint, FeintCD fallback, and dynamic block hold)
 local function executeDefense(actionKind, threatName, remSec, threatOrigin, animId)
 	local now = os.clock()
 	local cfg = DH.Cfg
 	local def = Adapter.getDefenseState()
 	if not def.alive or def.isStunned then return false end
 
-	-- 2-layer mid-swing Feint before Block/Dodge
-	if cfg.feintOwnSwing and def.isSwinging and (not Engine._feintBusy) then
+	-- Smart Mid-Swing handling: if swinging AND FeintCD is active, never waste a blocked Parry mid-swing!
+	if cfg.feintOwnSwing and def.isSwinging and def.hasFeintCD then
+		if def.canDodge then
+			local okD, dir = Adapter.fireDodge(threatOrigin)
+			if okD then
+				Engine.Stats.dodgesTriggered += 1
+				Engine.Stats.lastActionText = ("DODGE[FCD] (%s) <- %s"):format(tostring(dir or "?"), tostring(threatName))
+				Engine.Stats.lastActionAt = now
+				Engine.Stats.lastThreatName = tostring(threatName)
+				Engine._lastDefenseAt = now
+				Engine._lastDefenseKind = "dodge"
+				Engine.recordEvent({
+					kind = "FEINT_CD_DODGE",
+					name = threatName,
+					animId = animId,
+					remMs = math.floor((remSec or 0) * 1000),
+					note = ("dir=%s animFX=%d"):format(tostring(dir), def.activeAnimFX or 0),
+				})
+				return true
+			end
+		end
+		-- If actively locked in server AnimationFX_* and cannot dodge, briefly wait for swing to finish before pressing Block
+		if (def.activeAnimFX or 0) > 0 and (not Engine._feintBusy) then
+			Engine._feintBusy = true
+			Engine.recordEvent({
+				kind = "FEINT_CD_WAIT",
+				name = threatName,
+				animId = animId,
+				remMs = math.floor((remSec or 0) * 1000),
+				note = "animFX=" .. tostring(def.activeAnimFX),
+			})
+			task.spawn(function()
+				local t0 = os.clock()
+				while DH.isAlive() and (Adapter.activeAnimFXCount or 0) > 0 and (os.clock() - t0) < 0.16 do
+					task.wait(0.012)
+				end
+				Engine._feintBusy = false
+				if not DH.isAlive() or not DH.Cfg.enabled then return end
+				local d2 = Adapter.getDefenseState()
+				if not d2.alive or d2.isStunned then return end
+				if Adapter.pressBlock() then
+					local rtt = DH.getPingSec()
+					local hold = math.clamp(cfg.minHoldSec + rtt * 0.35, cfg.minHoldSec, cfg.maxHoldSec)
+					Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, os.clock() + hold)
+					Engine.Stats.parriesTriggered += 1
+					Engine._lastDefenseAt = os.clock()
+					Engine._lastDefenseKind = "parry"
+				end
+			end)
+			return true
+		end
+		-- Otherwise animFX is already 0 (swing ended) -> fall through to immediate Parry with zero 140ms delay!
+	end
+
+	-- 2-layer mid-swing Feint before Block/Dodge (only when FeintCD is NOT active!)
+	if cfg.feintOwnSwing and def.isSwinging and (not def.hasFeintCD) and (not Engine._feintBusy) then
 		Engine._feintBusy = true
 		Engine.Stats.feintsTriggered += 1
 		Engine.recordEvent({
@@ -242,6 +301,7 @@ local function executeDefense(actionKind, threatName, remSec, threatOrigin, anim
 			name = threatName,
 			animId = animId,
 			remMs = math.floor((remSec or 0) * 1000),
+			note = ("animFX=%d ping=%dms"):format(def.activeAnimFX or 0, math.floor(DH.getPingSec() * 1000)),
 		})
 		Adapter.tapFeintAsync(function(okFeint)
 			Engine._feintBusy = false
@@ -513,25 +573,30 @@ local function handleVisualPacket(source, name, data)
 		end
 	end
 
-	local pspec = Catalogs.PACKETS[tostring(name)]
+	local rawName = tostring(name)
+	-- Normalize spaces -> hyphens so Roblox module names ("Parry Effect", "Flame Call", "Full AOE Spin") match hyphenated catalog keys!
+	local pspec = Catalogs.PACKETS[rawName] or Catalogs.PACKETS[rawName:gsub(" ", "-")]
 	if not pspec then return end
 	if type(data) ~= "table" then data = {} end
 
 	-- 1. Real Server Outcome Oracles
 	if pspec.kind == "oracle_parry" then
-		if data.character == myChar then
-			local st = tostring(data.state or "")
-			if st == "Parry" then
+		local targetChar = data.character or data.Character or data.target
+		local st = tostring(data.state or data.State or "")
+		if targetChar == myChar then
+			if st == "Parry" or st == "" then
 				Engine.Stats.oracleParrySparks += 1
-				Engine.recordEvent({ kind = "ORACLE_PARRY_SPARK", name = Engine.Stats.lastThreatName, remMs = 0 })
+				Adapter.onServerParrySuccess()
+				Engine.recordEvent({ kind = "ORACLE_PARRY_SPARK", name = Engine.Stats.lastThreatName, remMs = 0, note = "state=" .. st })
 			elseif st == "Block" or st == "BlockWeapon" then
 				Engine.Stats.oracleBlockSparks += 1
-				Engine.recordEvent({ kind = "ORACLE_BLOCK_SPARK", name = Engine.Stats.lastThreatName, remMs = 0, note = st })
+				Engine.recordEvent({ kind = "ORACLE_BLOCK_SPARK", name = Engine.Stats.lastThreatName, remMs = 0, note = "state=" .. st })
 			end
 		end
 		return
 	elseif pspec.kind == "oracle_dodge" then
-		if data.character == myChar then
+		local targetChar = data.character or data.Character or data.target
+		if targetChar == myChar then
 			Engine.Stats.oracleDodgeSmears += 1
 			Engine.recordEvent({ kind = "ORACLE_DODGE_SMEAR", name = Engine.Stats.lastThreatName, remMs = 0 })
 		end
@@ -822,7 +887,7 @@ local function stepEngine(dt)
 
 									local actionKind = Engine.chooseAction(spec, defState, cfg)
 									local isDummy = DH.SiLMode and (model:GetAttribute("__DH_SIL_DUMMY") == true)
-									local lead = Engine.computeLeadSec(actionKind or "parry", defState.isSwinging, isDummy)
+									local lead = Engine.computeLeadSec(actionKind or "parry", defState.isSwinging, isDummy, defState.hasFeintCD)
 
 									if rem <= lead and rem >= -0.06 then
 										-- Predict positions at impact if enabled
@@ -1012,10 +1077,21 @@ function Engine.start()
 	-- Captures full forensic snapshot whenever LocalPlayer takes a Hit / Stun / Guardbreak
 	local function captureMissForensics(flagName)
 		local now = os.clock()
+		local tRounded = math.floor(now * 100) / 100
+		-- Deduplicate Stun + Hit firing within 35ms of each other into one combined miss entry!
+		local prevRec = Engine.MissLog[#Engine.MissLog]
+		if prevRec and prevRec._rawT and (now - prevRec._rawT) <= 0.035 then
+			if not tostring(prevRec.flag):find(tostring(flagName), 1, true) then
+				prevRec.flag = tostring(prevRec.flag) .. "+" .. tostring(flagName)
+			end
+			return
+		end
+
 		local sinceDefMs = Engine._lastDefenseAt > 0 and math.floor((now - Engine._lastDefenseAt) * 1000) or -1
 		local def = Adapter.getDefenseState()
 		local myChar, myHrp = Adapter.getLocalCharacter()
 		local nearby = {}
+		local sawAttack, sawUnknown, sawRejectedReason = false, false, nil
 
 		if myHrp then
 			local myPos = myHrp.Position
@@ -1037,6 +1113,7 @@ function Engine.start()
 									angDeg = math.deg(math.acos(math.clamp(horiz.Unit:Dot(fwd.Unit), -1, 1)))
 								end
 								local wep = Adapter.resolveWeaponStyle(m)
+								local rMult = Adapter.resolveWeaponReachMult(m)
 								for _, desc in ipairs(m:GetDescendants()) do
 									if desc:IsA("Animator") then
 										local okT, trs = pcall(function() return desc:GetPlayingAnimationTracks() end)
@@ -1045,26 +1122,41 @@ function Engine.start()
 												local aid = extractAnimId(tr)
 												if aid and aid ~= "0" then
 													local status = "UNKNOWN"
+													local hbReason = "-"
+													local remMs = -9999
 													local sp = Catalogs.ATTACKS[aid]
 													if sp then
-														status = ("ATTACK:%s(hit=%.3f,r=%.1f,%s)"):format(sp.name, sp.hitAt, sp.reach, sp.shape)
+														sawAttack = true
+														status = ("ATTACK:%s(hit=%.3f,r=%.1f,%s%s)"):format(
+															sp.name, sp.hitAt, sp.reach, sp.shape,
+															sp.guardbreak and ",GB" or (sp.isGrab and ",GRAB" or "")
+														)
+														local inHb, _, reason = Geometry.evalHitbox(sp, hrp.CFrame, myPos, DH.Cfg.rangePad, sp.weaponScale and rMult or 1.0)
+														hbReason = (inHb and "IN:" or "OUT:") .. tostring(reason)
+														if not inHb and dist <= 22 then sawRejectedReason = reason end
+														local rSec = Geometry.computeTrackRemainingSec(tr.TimePosition or 0, sp.hitAt, tr.Speed or 1, sp.len)
+														if rSec then remMs = math.floor(rSec * 1000) end
 													elseif Catalogs.COUNTER_STANCES[aid] then
 														status = "COUNTER:" .. Catalogs.COUNTER_STANCES[aid].name
 													elseif Catalogs.NON_THREATS[aid] then
 														status = "NON_THREAT"
+													else
+														if dist <= 18 then sawUnknown = true end
 													end
-													if status ~= "NON_THREAT" or dist <= 18 then
+													if status ~= "NON_THREAT" or dist <= 16 then
 														nearby[#nearby + 1] = {
-															enemy  = m.Name,
-															weapon = wep,
-															dist   = math.floor(dist * 10) / 10,
-															hdist  = math.floor(hdist * 10) / 10,
-															angDeg = math.floor(angDeg),
-															animId = aid,
-															tp     = math.floor((tr.TimePosition or 0) * 1000) / 1000,
-															len    = math.floor((tr.Length or 0) * 1000) / 1000,
-															spd    = math.floor((tr.Speed or 1) * 100) / 100,
-															status = status,
+															enemy    = m.Name,
+															weapon   = wep,
+															dist     = math.floor(dist * 10) / 10,
+															hdist    = math.floor(hdist * 10) / 10,
+															angDeg   = math.floor(angDeg),
+															animId   = aid,
+															tp       = math.floor((tr.TimePosition or 0) * 1000) / 1000,
+															len      = math.floor((tr.Length or 0) * 1000) / 1000,
+															spd      = math.floor((tr.Speed or 1) * 100) / 100,
+															hbReason = hbReason,
+															remMs    = remMs,
+															status   = status,
 														}
 													end
 												end
@@ -1088,15 +1180,40 @@ function Engine.start()
 			end
 		end
 
-		local stateNote = ("P=%s B=%s D=%s Sw=%s Post=%.0f%%"):format(
+		local pingMs = math.floor(DH.getPingSec() * 1000)
+		local realRttMs = Adapter.lastMeasuredRttMs or 0
+		local effRtt = (realRttMs > 0) and realRttMs or pingMs
+		local cause = "OTHER"
+		if sinceDefMs >= 0 and sinceDefMs < effRtt then
+			cause = "IN_FLIGHT_LATE"
+		elseif def.isSwinging and def.hasFeintCD then
+			cause = "SWING_LOCKED_FEINTCD"
+		elseif sinceDefMs >= effRtt and sinceDefMs <= 650 and (not def.isParrying) and (not def.isDodging) then
+			cause = "DEFENSE_EXPIRED_EARLY"
+		elseif (not sawAttack) and sawUnknown then
+			cause = "UNKNOWN_ANIM"
+		elseif sawRejectedReason then
+			cause = "HITBOX_OUT:" .. tostring(sawRejectedReason)
+		elseif (not def.canParry) and (not def.canDodge) then
+			cause = ("CD_LOCKED(pCD=%d,dCD=%d)"):format(def.parryCdRemMs or 0, def.dodgeCdRemMs or 0)
+		end
+
+		local stateNote = ("P=%s B=%s D=%s Sw=%s FCD=%s FX=%d canP=%s(%dms) canD=%s(%dms) Post=%.0f%%"):format(
 			tostring(def.isParrying), tostring(def.isBlocking), tostring(def.isDodging),
-			tostring(def.isSwinging), (def.posturePct or 0) * 100
+			tostring(def.isSwinging), tostring(def.hasFeintCD), def.activeAnimFX or 0,
+			tostring(def.canParry), def.parryCdRemMs or 0,
+			tostring(def.canDodge), def.dodgeCdRemMs or 0,
+			(def.posturePct or 0) * 100
 		)
 		local rec = {
-			t              = math.floor(now * 100) / 100,
+			_rawT          = now,
+			t              = tRounded,
 			flag           = tostring(flagName),
-			pingMs         = math.floor(DH.getPingSec() * 1000),
+			cause          = cause,
+			pingMs         = pingMs,
+			realRttMs      = realRttMs,
 			sinceLastDefMs = sinceDefMs,
+			lastParryDurMs = Adapter.lastParryDurMs or 0,
 			lastDefKind    = tostring(Engine._lastDefenseKind or "none"),
 			lastThreatName = tostring(Engine.Stats.lastThreatName or "None"),
 			stateNote      = stateNote,
@@ -1107,11 +1224,11 @@ function Engine.start()
 		if #Engine.MissLog > 64 then table.remove(Engine.MissLog, 1) end
 
 		if DH.Cfg.debugTelemetry then
-			local topAnim = nearby[1] and ("%s(%s tp=%.2f/%.2f dist=%.1f)"):format(
-				nearby[1].animId, nearby[1].status, nearby[1].tp, nearby[1].len, nearby[1].dist
+			local topAnim = nearby[1] and ("%s(%s tp=%.2f/%.2f dist=%.1f %s)"):format(
+				nearby[1].animId, nearby[1].status, nearby[1].tp, nearby[1].len, nearby[1].dist, nearby[1].hbReason
 			) or "none"
-			warn(("[DH_AP MISS] %s | ping=%dms | lastDef=%s(%dms ago) | %s | top=%s"):format(
-				rec.flag, rec.pingMs, rec.lastDefKind, rec.sinceLastDefMs, stateNote, topAnim
+			warn(("[DH_AP MISS] %s | %s | ping=%d/%dms | lastDef=%s(%dms) | %s | top=%s"):format(
+				rec.flag, rec.cause, rec.pingMs, rec.realRttMs, rec.lastDefKind, rec.sinceLastDefMs, stateNote, topAnim
 			))
 		end
 	end
