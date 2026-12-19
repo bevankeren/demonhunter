@@ -74,7 +74,7 @@ do
 end
 
 local DH = {
-	Version        = "1.5",
+	Version        = "1.6",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },

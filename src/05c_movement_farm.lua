@@ -448,8 +448,15 @@ do
 	end
 
 	-- ========================================================================
-	-- SAFE MOVEMENT, NOCLIP & UNDERGROUND SURFACE POP-UP
+	-- SAFE MOVEMENT, GROUND-CONTOUR UNDERGROUND TRAVEL, NOCLIP & SURFACE POP-UP
 	-- ========================================================================
+	local GROUND_EXCLUDE_NAMES = {
+		"Live", "Thrown", "Heads",
+		"NewTrees", "Yasu's_Stylized_Tree_Pack", "Props", "Brushables", "MapProps",
+		"Clothes", "InvisibleWalls", "DarknessBarriers", "Riverfronts",
+		"Debris", "LightningDebri", "SnowForest",
+	}
+
 	local function makeWallRayParams()
 		local rp = RaycastParams.new()
 		rp.FilterType = Enum.RaycastFilterType.Exclude
@@ -462,6 +469,83 @@ do
 		if LocalPlayer.Character then excl[#excl + 1] = LocalPlayer.Character end
 		rp.FilterDescendantsInstances = excl
 		return rp
+	end
+
+	local function makeGroundRayParams()
+		local rp = RaycastParams.new()
+		rp.FilterType = Enum.RaycastFilterType.Exclude
+		rp.RespectCanCollide = true
+		local excl = {}
+		for _, n in ipairs(GROUND_EXCLUDE_NAMES) do
+			local f = Workspace:FindFirstChild(n)
+			if f then excl[#excl + 1] = f end
+		end
+		if LocalPlayer.Character then excl[#excl + 1] = LocalPlayer.Character end
+		rp.FilterDescendantsInstances = excl
+		return rp
+	end
+
+	-- Resolves real terrain/floor surface Y at (x, z), ignoring trees/foliage/props
+	local function resolveGroundSurfaceY(x, z, refY)
+		local rp = makeGroundRayParams()
+		local topY = math.max((refY or 120) + 260, 700)
+		local hit = Workspace:Raycast(Vector3.new(x, topY, z), Vector3.new(0, -(topY + 600), 0), rp)
+		if hit then
+			return hit.Position.Y
+		end
+		return nil
+	end
+
+	-- Pure helper (exposed for isolated unit verification): computes safe underground Y
+	-- strictly below the minimum terrain contour across current & look-ahead samples.
+	function Movement.computeUndergroundY(curY, hereSurfY, aheadMinSurfY, destY, depth, maxRiseStep, voidFloorY)
+		local d = math.clamp(tonumber(depth) or 14.0, 8.0, 26.0)
+		local floorLimit = (tonumber(voidFloorY) or -2800)
+		local minSurf = hereSurfY
+		if aheadMinSurfY ~= nil then
+			minSurf = (minSurf ~= nil) and math.min(minSurf, aheadMinSurfY) or aheadMinSurfY
+		end
+
+		local desiredY
+		if minSurf ~= nil then
+			-- Never rise above (minSurf - d), so we never poke out of cliffs or valleys
+			desiredY = minSurf - d
+		elseif destY ~= nil then
+			-- Terrain chunk not streamed yet: stay at or below current depth and below destY - d
+			desiredY = math.min(curY, destY - d)
+		else
+			desiredY = curY
+		end
+		desiredY = math.max(desiredY, floorLimit)
+
+		-- If we are above the safe ceiling (about to break surface), drop immediately!
+		if minSurf ~= nil and curY > (minSurf - math.min(d, 9.0)) then
+			return desiredY
+		end
+		-- Going deeper: drop briskly (up to 3x step) so cliffs never expose us
+		if desiredY < curY then
+			local maxDrop = math.max((maxRiseStep or 4.0) * 3.0, 12.0)
+			return math.max(desiredY, curY - maxDrop)
+		end
+		-- Climbing uphill: rise smoothly while staying strictly underground
+		local maxRise = maxRiseStep or 4.0
+		local nextY = math.min(desiredY, curY + maxRise)
+		if hereSurfY ~= nil then
+			nextY = math.min(nextY, hereSurfY - d)
+		end
+		return math.max(nextY, floorLimit)
+	end
+
+	local function getUndergroundDepth()
+		return math.clamp((tonumber(Cfg.farmDist) or 10.0) + 4.0, 12.0, 18.0)
+	end
+
+	local function getVoidFloorY()
+		local fpdh = Workspace.FallenPartsDestroyHeight
+		if type(fpdh) == "number" and fpdh == fpdh and fpdh < 0 then
+			return fpdh + 150
+		end
+		return -2800
 	end
 
 	local function setNoclip(char, enabled)
@@ -490,40 +574,91 @@ do
 	local function popToSurfaceIfUnderground(char)
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
 		if not hrp then return end
-		local rp = makeWallRayParams()
-		local upHit = Workspace:Raycast(hrp.Position, Vector3.new(0, 45, 0), rp)
+		local rp = makeGroundRayParams()
+		local upHit = Workspace:Raycast(hrp.Position, Vector3.new(0, 320, 0), rp)
 		if not upHit then return end
-		local topStart = Vector3.new(hrp.Position.X, upHit.Position.Y + 35, hrp.Position.Z)
-		local downHit = Workspace:Raycast(topStart, Vector3.new(0, -80, 0), rp)
-		local targetY = downHit and (downHit.Position.Y + 3.5) or (upHit.Position.Y + 4.0)
+		local surfY = resolveGroundSurfaceY(hrp.Position.X, hrp.Position.Z, upHit.Position.Y)
+		local targetY = (surfY and (surfY + 3.5)) or (upHit.Position.Y + 4.0)
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
 		hrp.CFrame = CFrame.new(hrp.Position.X, targetY, hrp.Position.Z)
 	end
 
-	local function stepGlideToPos(hrp, destPos, cdt, lookAtPos)
-		local toDest = destPos - hrp.Position
-		local dist = toDest.Magnitude
+	-- Float safely underground when waiting/idle/dwelling (never surfaces, never falls to void)
+	local function holdUndergroundFloat(hrp, cdt, customDepth)
+		local pos = hrp.Position
+		local depth = customDepth or getUndergroundDepth()
+		local surfY = resolveGroundSurfaceY(pos.X, pos.Z, pos.Y)
 		local travelSpeed = math.clamp(tonumber(Cfg.farmTravelSpeed) or 220, 40, 320)
-		local maxStep = travelSpeed * cdt
+		local safeY = Movement.computeUndergroundY(pos.Y, surfY, nil, nil, depth, travelSpeed * cdt, getVoidFloorY())
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-		if dist <= maxStep or dist <= 2.5 then
-			if lookAtPos and (lookAtPos - destPos).Magnitude > 0.2 then
-				hrp.CFrame = CFrame.lookAt(destPos, lookAtPos)
-			else
-				hrp.CFrame = CFrame.new(destPos)
-			end
-			return true, dist
-		end
-		local nextPos = hrp.Position + toDest.Unit * maxStep
-		local aim = lookAtPos or destPos
-		if (aim - nextPos).Magnitude > 0.2 then
-			hrp.CFrame = CFrame.lookAt(nextPos, aim)
+		local look = hrp.CFrame.LookVector
+		local flat = Vector3.new(look.X, 0, look.Z)
+		flat = (flat.Magnitude > 0.01) and flat.Unit or Vector3.new(0, 0, -1)
+		local targetPos = Vector3.new(pos.X, safeY, pos.Z)
+		hrp.CFrame = CFrame.lookAt(targetPos, targetPos + flat)
+	end
+
+	-- Terrain-following underground glide: travels horizontally while staying buried beneath
+	-- current + look-ahead ground contour so player NEVER emerges into open air.
+	local function stepUndergroundGlide(hrp, destPos, cdt, arriveDepth)
+		local pos = hrp.Position
+		local dx = destPos.X - pos.X
+		local dz = destPos.Z - pos.Z
+		local horizDist = math.sqrt(dx * dx + dz * dz)
+		local travelSpeed = math.clamp(tonumber(Cfg.farmTravelSpeed) or 220, 40, 320)
+		local maxStep = travelSpeed * cdt
+		local transitDepth = getUndergroundDepth()
+		local finalDepth = arriveDepth or transitDepth
+
+		local nextX, nextZ
+		local dirX, dirZ = 0, 0
+		local arrived = false
+		if horizDist <= maxStep or horizDist <= 2.5 then
+			nextX, nextZ = destPos.X, destPos.Z
+			arrived = true
 		else
-			hrp.CFrame = CFrame.new(nextPos)
+			dirX = dx / horizDist
+			dirZ = dz / horizDist
+			nextX = pos.X + dirX * maxStep
+			nextZ = pos.Z + dirZ * maxStep
 		end
-		return false, dist
+
+		local hereSurfY = resolveGroundSurfaceY(nextX, nextZ, math.max(pos.Y, destPos.Y))
+		local aheadMinY = nil
+		if not arrived then
+			for _, lookAhead in ipairs({ 22, 48 }) do
+				if lookAhead < horizDist then
+					local sy = resolveGroundSurfaceY(nextX + dirX * lookAhead, nextZ + dirZ * lookAhead, math.max(pos.Y, destPos.Y))
+					if sy ~= nil then
+						aheadMinY = (aheadMinY ~= nil) and math.min(aheadMinY, sy) or sy
+					end
+				end
+			end
+		end
+
+		local useDepth = arrived and finalDepth or transitDepth
+		local refDestY = arrived and destPos.Y or destPos.Y
+		local nextY
+		if arrived and arriveDepth then
+			-- Arrive at exact underground offset relative to target/ring/NPC (clamped below real surface too!)
+			local desiredArrY = destPos.Y - arriveDepth
+			if hereSurfY ~= nil then
+				desiredArrY = math.min(desiredArrY, hereSurfY - math.min(arriveDepth, 5.5))
+			end
+			nextY = math.max(desiredArrY, getVoidFloorY())
+		else
+			nextY = Movement.computeUndergroundY(pos.Y, hereSurfY, aheadMinY, refDestY, useDepth, maxStep, getVoidFloorY())
+		end
+
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		local nextPos = Vector3.new(nextX, nextY, nextZ)
+		local flatLook = (not arrived) and Vector3.new(dirX, 0, dirZ) or Vector3.new(0, 0, -1)
+		if flatLook.Magnitude < 0.01 then flatLook = Vector3.new(0, 0, -1) end
+		hrp.CFrame = CFrame.lookAt(nextPos, nextPos + flatLook.Unit)
+		return arrived, horizDist
 	end
 
 	-- ========================================================================
@@ -801,7 +936,8 @@ do
 		for _, p in ipairs(list) do
 			if (p - pos).Magnitude < 160 then return end
 		end
-		list[#list + 1] = Vector3.new(pos.X, pos.Y + 18, pos.Z)
+		-- Store ground reference position; stepUndergroundGlide automatically cruises underground beneath terrain
+		list[#list + 1] = Vector3.new(pos.X, pos.Y, pos.Z)
 	end
 
 	local function getMobZoneWaypoints(selectedMobs)
@@ -867,7 +1003,7 @@ do
 	end
 
 	-- ========================================================================
-	-- ATTACH & COMBAT ENGAGEMENT HELPER
+	-- ATTACH & COMBAT ENGAGEMENT HELPER (underground transit -> attach lock)
 	-- ========================================================================
 	local function engageTargetModel(char, hrp, hum, target, cdt)
 		Movement.CurrentTarget = target
@@ -878,6 +1014,16 @@ do
 			Movement._orbitAngle = (Movement._orbitAngle + cdt * (Cfg.farmOrbitSpeed or 3.2)) % (math.pi * 2)
 		end
 		local desiredCF = Movement.computeAttachCFrame(tHrp.CFrame, mode, Cfg.farmDist or 10.0, Movement._orbitAngle)
+		local dx = desiredCF.Position.X - hrp.Position.X
+		local dz = desiredCF.Position.Z - hrp.Position.Z
+		local horizDist = math.sqrt(dx * dx + dz * dz)
+
+		-- Travel completely underground until directly under target so we never emerge mid-transit!
+		if horizDist > 8.0 then
+			stepUndergroundGlide(hrp, tHrp.Position, cdt, nil)
+			return
+		end
+
 		local toDest = desiredCF.Position - hrp.Position
 		local dist = toDest.Magnitude
 		local travelSpeed = math.clamp(tonumber(Cfg.farmTravelSpeed) or 220, 40, 320)
@@ -885,7 +1031,7 @@ do
 
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-		if dist <= maxStep or dist <= 2.5 then
+		if dist <= maxStep or dist <= 3.0 then
 			hrp.CFrame = desiredCF
 			tryAutoM1(char, hum)
 		else
@@ -927,23 +1073,30 @@ do
 	-- ========================================================================
 	local function stepBossRaid(char, hrp, hum, bossName, cdt)
 		local entry = BOSS_CATALOG[bossName]
-		if not entry then return end
+		if not entry then
+			holdUndergroundFloat(hrp, cdt)
+			return
+		end
 
 		if isInCombat(char) then
-			Movement.StatusText = ("P%d Boss: %s (wait combat tag)"):format(Movement.ActivePrioSlot, bossName)
+			holdUndergroundFloat(hrp, cdt)
+			Movement.StatusText = ("P%d Boss: %s (underground wait combat tag)"):format(Movement.ActivePrioSlot, bossName)
 			return
 		end
 
 		local spotPos, isProbe = findBossSpotPos(bossName)
 		if not spotPos then
-			Movement.StatusText = ("P%d Boss: %s (spot not found)"):format(Movement.ActivePrioSlot, bossName)
+			holdUndergroundFloat(hrp, cdt)
+			Movement.StatusText = ("P%d Boss: %s (spot not found, underground hold)"):format(Movement.ActivePrioSlot, bossName)
 			return
 		end
 
-		local hoverPos = spotPos + Vector3.new(0, 3.5, 0)
-		local arrived, dist = stepGlideToPos(hrp, hoverPos, cdt, spotPos)
+		-- Verified live: Raid Ring prompts have MaxActivationDistance=23, LOS=false -> 11.0 st underground reaches cleanly!
+		-- Boss Raid NPC Talk prompts have MaxActivationDistance=10, LOS=false -> 8.2 st below HRP (~5.2 st below ground) reaches cleanly!
+		local interactDepth = (entry.kind == "ring") and 11.0 or 8.2
+		local arrived, dist = stepUndergroundGlide(hrp, spotPos, cdt, interactDepth)
 		if not arrived then
-			Movement.StatusText = ("P%d Boss: Tween %s (%dst)"):format(Movement.ActivePrioSlot, bossName, math.floor(dist))
+			Movement.StatusText = ("P%d Boss: Underground tween %s (%dst)"):format(Movement.ActivePrioSlot, bossName, math.floor(dist))
 			return
 		end
 
@@ -1094,21 +1247,22 @@ do
 					local wps = getMobZoneWaypoints(selMobs)
 					if #wps > 0 then
 						local idx = ((Movement._mobZoneIdx - 1) % #wps) + 1
-						local arrived, dist = stepGlideToPos(hrp, wps[idx], cdt)
+						local arrived, dist = stepUndergroundGlide(hrp, wps[idx], cdt, nil)
 						if arrived then
 							local now = os.clock()
 							if Movement._mobDwellUntil <= 0 then
-								Movement._mobDwellUntil = now + 1.5
+								Movement._mobDwellUntil = now + 1.8
 							elseif now >= Movement._mobDwellUntil then
 								Movement._mobDwellUntil = 0
 								Movement._mobZoneIdx = (idx % #wps) + 1
 							end
-							Movement.StatusText = ("P%d Mob: Scanning zone %d/%d..."):format(slot, idx, #wps)
+							Movement.StatusText = ("P%d Mob: Underground wait %d/%d..."):format(slot, idx, #wps)
 						else
-							Movement.StatusText = ("P%d Mob: Tween zone %d/%d (%dst)"):format(slot, idx, #wps, math.floor(dist))
+							Movement.StatusText = ("P%d Mob: Underground tween %d/%d (%dst)"):format(slot, idx, #wps, math.floor(dist))
 						end
 					else
-						Movement.StatusText = ("P%d Mob: Waiting stream..."):format(slot)
+						holdUndergroundFloat(hrp, cdt)
+						Movement.StatusText = ("P%d Mob: Underground float (waiting spawn)"):format(slot)
 					end
 				end
 				return
@@ -1130,27 +1284,29 @@ do
 					local wps = Movement.getRoamWaypoints()
 					if #wps > 0 then
 						local idx = ((Movement._roamIdx - 1) % #wps) + 1
-						local arrived, dist = stepGlideToPos(hrp, wps[idx], cdt)
+						local arrived, dist = stepUndergroundGlide(hrp, wps[idx], cdt, nil)
 						if arrived then
 							local now = os.clock()
 							if Movement._roamDwellUntil <= 0 then
-								Movement._roamDwellUntil = now + 1.5
+								Movement._roamDwellUntil = now + 1.8
 							elseif now >= Movement._roamDwellUntil then
 								Movement._roamDwellUntil = 0
 								Movement._roamIdx = (idx % #wps) + 1
 							end
-							Movement.StatusText = ("P%d Roam: Scanning WP %d/%d"):format(slot, idx, #wps)
+							Movement.StatusText = ("P%d Roam: Underground scan %d/%d"):format(slot, idx, #wps)
 						else
-							Movement.StatusText = ("P%d Roam: Patrol WP %d/%d (%dst)"):format(slot, idx, #wps, math.floor(dist))
+							Movement.StatusText = ("P%d Roam: Underground patrol %d/%d (%dst)"):format(slot, idx, #wps, math.floor(dist))
 						end
 					else
-						Movement.StatusText = ("P%d Roam: No waypoints"):format(slot)
+						holdUndergroundFloat(hrp, cdt)
+						Movement.StatusText = ("P%d Roam: Underground float"):format(slot)
 					end
 				end
 				return
 			else
 				Movement.CurrentTarget = nil
-				Movement.StatusText = bossSkip and ("Idle (" .. bossSkip .. ")") or "Idle (select Boss/Mob or set Priority)"
+				holdUndergroundFloat(hrp, cdt)
+				Movement.StatusText = bossSkip and ("Underground float (" .. bossSkip .. ")") or "Underground float (waiting target)"
 				return
 			end
 		else
