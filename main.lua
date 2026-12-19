@@ -74,7 +74,7 @@ do
 end
 
 local DH = {
-	Version        = "1.6",
+	Version        = "1.7",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
@@ -175,20 +175,24 @@ DH.Cfg = {
 	flySpeed          = 120,   -- studs/s (clamped 30..350)
 	speedEnabled      = false,
 	walkSpeed         = 70,    -- studs/s via smooth CFrame nudge (works alongside UpdateSpeeds.luau)
-	-- Auto-Farm (1 Master Toggle + 4-Slot Priority Queue + Multi-Select Boss/Mob + Roam Farm)
-	farmEnabled        = false,
-	farmMode           = "Below",  -- "Below" | "Behind" | "Above" | "Orbit"
-	farmDist           = 10.0,     -- studs offset from target (range 9..12; measured Bokken hit 9..11, long weapons up to 12)
-	farmOrbitSpeed     = 3.2,      -- rad/s in Orbit mode
-	farmTravelSpeed    = 220,      -- studs/s approach/roam speed (< 600 LaunchGuard cap)
-	farmAutoM1         = false,    -- auto-equip Combat & M1 when attached (yields during AP parry/dodge)
-	farmTargetMode     = "HostileNPC", -- "HostileNPC" | "AllCombatNPC"
-	farmPrio1          = "Selected Boss", -- "Selected Boss" | "Selected Mob" | "Nearest" | "Roam Farm" | "None"
-	farmPrio2          = "Selected Mob",
-	farmPrio3          = "Nearest",
-	farmPrio4          = "Roam Farm",
-	farmSelectedBosses = {},       -- multi-select map: { ["Rui"] = true, ... }
-	farmSelectedMobs   = {},       -- multi-select map: { ["Spider Demon"] = true, ... }
+	-- Auto-Farm (Standalone Mob / Boss-Raid / Roam toggles + Dedicated 4-Slot Auto Priority Farm)
+	farmMobEnabled      = false,      -- standalone Auto-Farm Mob (Nearest / Selected Mob)
+	farmMobMode         = "Nearest",  -- "Nearest" | "Selected Mob"
+	farmBossEnabled     = false,      -- standalone Auto Boss / Raid (Ring Join + Force Start / NPC Raid)
+	farmRoamEnabled     = false,      -- standalone Auto Roam Farm (underground world patrol)
+	farmPriorityEnabled = false,      -- dedicated 4-slot Auto Priority Farm runner (Priority 1 -> 4)
+	farmMode            = "Below",    -- "Below" | "Behind" | "Above" | "Orbit"
+	farmDist            = 10.0,       -- studs offset from target (range 9..12; measured Bokken hit 9..11, long weapons up to 12)
+	farmOrbitSpeed      = 3.2,        -- rad/s in Orbit mode
+	farmTravelSpeed     = 220,        -- studs/s approach/roam speed (< 600 LaunchGuard cap)
+	farmAutoM1          = false,      -- auto-equip Combat & M1 when attached (yields during AP parry/dodge)
+	farmTargetMode      = "HostileNPC", -- "HostileNPC" | "AllCombatNPC"
+	farmPrio1           = "Selected Boss", -- "Selected Boss" | "Selected Mob" | "Nearest" | "Roam Farm" | "None"
+	farmPrio2           = "Selected Mob",
+	farmPrio3           = "Nearest",
+	farmPrio4           = "Roam Farm",
+	farmSelectedBosses  = {},         -- multi-select map: { ["Rui"] = true, ... }
+	farmSelectedMobs    = {},         -- multi-select map: { ["Spider Demon"] = true, ... }
 	-- Safety
 	staffGuardEnabled = true,
 	staffGuardAction  = "Notify", -- "Notify" | "DisableAP"
@@ -4439,6 +4443,36 @@ do
 		return 0, "None"
 	end
 
+	-- Pure controller selector: distinguishes Priority Farm vs Standalone Boss / Mob / Roam toggles
+	-- Returns: slot (1..4 for Priority, 0 for Standalone/None), mode, tagPrefix
+	function Movement.resolveActiveFarmMode(cfg, availability)
+		if cfg.farmPriorityEnabled == true then
+			local prios = { cfg.farmPrio1, cfg.farmPrio2, cfg.farmPrio3, cfg.farmPrio4 }
+			local slot, mode = Movement.resolvePrioritySlot(prios, availability)
+			return slot, mode, ("P%d"):format(slot)
+		end
+		if cfg.farmBossEnabled == true and availability["Selected Boss"] == true then
+			return 0, "Selected Boss", "Boss"
+		end
+		if cfg.farmMobEnabled == true then
+			local mMode = (cfg.farmMobMode == "Selected Mob") and "Selected Mob" or "Nearest"
+			if availability[mMode] == true then
+				return 0, mMode, "Mob"
+			end
+		end
+		if cfg.farmRoamEnabled == true then
+			return 0, "Roam Farm", "Roam"
+		end
+		return 0, "None", "Wait"
+	end
+
+	local function isAnyFarmEnabled()
+		return (Cfg.farmPriorityEnabled == true)
+			or (Cfg.farmMobEnabled == true)
+			or (Cfg.farmBossEnabled == true)
+			or (Cfg.farmRoamEnabled == true)
+	end
+
 	-- ========================================================================
 	-- WORLD / COOLDOWN / TARGET CLASSIFICATION HELPERS
 	-- ========================================================================
@@ -5214,7 +5248,8 @@ do
 	-- ========================================================================
 	-- BOSS RAID EXECUTION STEP (Ring Join + Force Start | NPC Talk + Force Start)
 	-- ========================================================================
-	local function stepBossRaid(char, hrp, hum, bossName, cdt)
+	local function stepBossRaid(char, hrp, hum, bossName, cdt, tag)
+		local prefix = tag or "Boss"
 		local entry = BOSS_CATALOG[bossName]
 		if not entry then
 			holdUndergroundFloat(hrp, cdt)
@@ -5223,14 +5258,14 @@ do
 
 		if isInCombat(char) then
 			holdUndergroundFloat(hrp, cdt)
-			Movement.StatusText = ("P%d Boss: %s (underground wait combat tag)"):format(Movement.ActivePrioSlot, bossName)
+			Movement.StatusText = ("%s: %s (underground wait combat tag)"):format(prefix, bossName)
 			return
 		end
 
 		local spotPos, isProbe = findBossSpotPos(bossName)
 		if not spotPos then
 			holdUndergroundFloat(hrp, cdt)
-			Movement.StatusText = ("P%d Boss: %s (spot not found, underground hold)"):format(Movement.ActivePrioSlot, bossName)
+			Movement.StatusText = ("%s: %s (spot not found, underground hold)"):format(prefix, bossName)
 			return
 		end
 
@@ -5239,7 +5274,7 @@ do
 		local interactDepth = (entry.kind == "ring") and 11.0 or 8.2
 		local arrived, dist = stepUndergroundGlide(hrp, spotPos, cdt, interactDepth)
 		if not arrived then
-			Movement.StatusText = ("P%d Boss: Underground tween %s (%dst)"):format(Movement.ActivePrioSlot, bossName, math.floor(dist))
+			Movement.StatusText = ("%s: Underground tween %s (%dst)"):format(prefix, bossName, math.floor(dist))
 			return
 		end
 
@@ -5255,7 +5290,7 @@ do
 				Movement._ringDwellUntil = 0
 				Movement._ringProbeIdx += 1
 			end
-			Movement.StatusText = ("P%d Boss: Discovering %s ring..."):format(Movement.ActivePrioSlot, bossName)
+			Movement.StatusText = ("%s: Discovering %s ring..."):format(prefix, bossName)
 			return
 		end
 
@@ -5276,22 +5311,21 @@ do
 				end
 				if forceP and forceP.Enabled then
 					triggerPrompt(forceP)
-					Movement.StatusText = ("P%d Boss: Force Starting %s!"):format(Movement.ActivePrioSlot, bossName)
+					Movement.StatusText = ("%s: Force Starting %s!"):format(prefix, bossName)
 					return
 				elseif joinP and joinP.Enabled then
 					triggerPrompt(joinP)
-					Movement.StatusText = ("P%d Boss: Joining %s ring..."):format(Movement.ActivePrioSlot, bossName)
+					Movement.StatusText = ("%s: Joining %s ring..."):format(prefix, bossName)
 					return
 				end
 			end
-			Movement.StatusText = ("P%d Boss: Waiting %s raid start..."):format(Movement.ActivePrioSlot, bossName)
+			Movement.StatusText = ("%s: Waiting %s raid start..."):format(prefix, bossName)
 		else
 			-- NPC Raid Boss: handle open dialogue OR nearby Force Start prompt OR trigger Talk prompt
 			if stepBossDialogueAutoSelect() then
-				Movement.StatusText = ("P%d Boss: Selecting Start Raid (%s)"):format(Movement.ActivePrioSlot, bossName)
+				Movement.StatusText = ("%s: Selecting Start Raid (%s)"):format(prefix, bossName)
 				return
 			end
-			-- Check any nearby Force Start prompt first
 			for _, sp in ipairs(CollectionService:GetTagged("BossSpawner")) do
 				local spPos = sp:IsA("BasePart") and sp.Position or (sp:IsA("Model") and sp:GetPivot().Position)
 				if spPos and (spPos - hrp.Position).Magnitude < 45 then
@@ -5300,14 +5334,13 @@ do
 							local obj = tostring(ch.ObjectText or ""):lower()
 							if obj:find("force start", 1, true) then
 								triggerPrompt(ch)
-								Movement.StatusText = ("P%d Boss: Force Starting %s!"):format(Movement.ActivePrioSlot, bossName)
+								Movement.StatusText = ("%s: Force Starting %s!"):format(prefix, bossName)
 								return
 							end
 						end
 					end
 				end
 			end
-			-- Find NPC's Talk ProximityPrompt near spotPos
 			local live = Workspace:FindFirstChild("Live")
 			if live then
 				for _, m in ipairs(live:GetChildren()) do
@@ -5319,7 +5352,7 @@ do
 							for _, d in ipairs(m:GetDescendants()) do
 								if d:IsA("ProximityPrompt") and d.Enabled then
 									triggerPrompt(d)
-									Movement.StatusText = ("P%d Boss: Talking to %s NPC..."):format(Movement.ActivePrioSlot, bossName)
+									Movement.StatusText = ("%s: Talking to %s NPC..."):format(prefix, bossName)
 									return
 								end
 							end
@@ -5327,7 +5360,7 @@ do
 					end
 				end
 			end
-			Movement.StatusText = ("P%d Boss: Waiting %s NPC..."):format(Movement.ActivePrioSlot, bossName)
+			Movement.StatusText = ("%s: Waiting %s NPC..."):format(prefix, bossName)
 		end
 	end
 
@@ -5340,21 +5373,23 @@ do
 		if not char then return end
 		local cdt = math.clamp(dt or 0.016, 0.002, 0.08)
 
-		-- Priority 1: Master Auto-Farm (4-Slot Priority Queue)
-		if Cfg.farmEnabled then
+		-- Priority 1: Auto-Farm (Dedicated Auto Priority Farm OR Standalone Mob / Boss-Raid / Roam)
+		if isAnyFarmEnabled() then
 			local selBosses = Movement.normalizeMultiSelection(Cfg.farmSelectedBosses)
 			local selMobs   = Movement.normalizeMultiSelection(Cfg.farmSelectedMobs)
 
 			-- Sticky Lock: if currently inside a live Boss Arena fight, ALWAYS finish the live boss first!
-			local liveBoss = findActiveBossInArena(char, hrp.Position, selBosses)
-			if liveBoss then
-				local bHum = liveBoss:FindFirstChildOfClass("Humanoid")
-				local bLabel = tostring(liveBoss:GetAttribute("NPCName") or liveBoss:GetAttribute("ModelName") or liveBoss.Name)
-				Movement.ActivePrioSlot = 1
-				Movement.ActivePrioMode = "Active Boss"
-				Movement.StatusText = ("Boss Arena: %s (%d/%d)"):format(bLabel, bHum and math.floor(bHum.Health) or 0, bHum and math.floor(bHum.MaxHealth) or 0)
-				engageTargetModel(char, hrp, hum, liveBoss, cdt)
-				return
+			if Cfg.farmPriorityEnabled or Cfg.farmBossEnabled then
+				local liveBoss = findActiveBossInArena(char, hrp.Position, selBosses)
+				if liveBoss then
+					local bHum = liveBoss:FindFirstChildOfClass("Humanoid")
+					local bLabel = tostring(liveBoss:GetAttribute("NPCName") or liveBoss:GetAttribute("ModelName") or liveBoss.Name)
+					Movement.ActivePrioSlot = Cfg.farmPriorityEnabled and 1 or 0
+					Movement.ActivePrioMode = "Active Boss"
+					Movement.StatusText = ("Boss Arena: %s (%d/%d)"):format(bLabel, bHum and math.floor(bHum.Health) or 0, bHum and math.floor(bHum.MaxHealth) or 0)
+					engageTargetModel(char, hrp, hum, liveBoss, cdt)
+					return
+				end
 			end
 
 			local readyBoss, bossSkip = pickNextReadyBoss(char, selBosses)
@@ -5362,28 +5397,27 @@ do
 			local matchedMob = hasSelectedMobs and findNearestMob(char, hrp.Position, selMobs) or nil
 			local nearestMob = findNearestMob(char, hrp.Position, nil)
 
-			local prios = { Cfg.farmPrio1, Cfg.farmPrio2, Cfg.farmPrio3, Cfg.farmPrio4 }
 			local avail = {
 				["Selected Boss"] = (readyBoss ~= nil),
 				["Selected Mob"]  = hasSelectedMobs,
 				["Nearest"]       = (nearestMob ~= nil),
 				["Roam Farm"]     = true,
 			}
-			local slot, mode = Movement.resolvePrioritySlot(prios, avail)
+			local slot, mode, tag = Movement.resolveActiveFarmMode(Cfg, avail)
 			Movement.ActivePrioSlot = slot
 			Movement.ActivePrioMode = mode
 
 			if mode == "Selected Boss" and readyBoss then
 				Movement.CurrentTarget = nil
-				stepBossRaid(char, hrp, hum, readyBoss, cdt)
+				stepBossRaid(char, hrp, hum, readyBoss, cdt, tag .. " Boss")
 				return
 			elseif mode == "Selected Mob" then
 				if matchedMob then
 					Movement._mobDwellUntil = 0
 					local mHum = matchedMob:FindFirstChildOfClass("Humanoid")
 					local mName = tostring(matchedMob:GetAttribute("NPCName") or matchedMob.Name)
-					local cdNote = bossSkip and (" | " .. bossSkip) or ""
-					Movement.StatusText = ("P%d Mob: %s (%d/%d)%s"):format(slot, mName, mHum and math.floor(mHum.Health) or 0, mHum and math.floor(mHum.MaxHealth) or 0, cdNote)
+					local cdNote = (Cfg.farmPriorityEnabled and bossSkip) and (" | " .. bossSkip) or ""
+					Movement.StatusText = ("%s Mob: %s (%d/%d)%s"):format(tag, mName, mHum and math.floor(mHum.Health) or 0, mHum and math.floor(mHum.MaxHealth) or 0, cdNote)
 					engageTargetModel(char, hrp, hum, matchedMob, cdt)
 				else
 					Movement.CurrentTarget = nil
@@ -5399,20 +5433,20 @@ do
 								Movement._mobDwellUntil = 0
 								Movement._mobZoneIdx = (idx % #wps) + 1
 							end
-							Movement.StatusText = ("P%d Mob: Underground wait %d/%d..."):format(slot, idx, #wps)
+							Movement.StatusText = ("%s Mob: Underground wait %d/%d..."):format(tag, idx, #wps)
 						else
-							Movement.StatusText = ("P%d Mob: Underground tween %d/%d (%dst)"):format(slot, idx, #wps, math.floor(dist))
+							Movement.StatusText = ("%s Mob: Underground tween %d/%d (%dst)"):format(tag, idx, #wps, math.floor(dist))
 						end
 					else
 						holdUndergroundFloat(hrp, cdt)
-						Movement.StatusText = ("P%d Mob: Underground float (waiting spawn)"):format(slot)
+						Movement.StatusText = ("%s Mob: Underground float (waiting spawn)"):format(tag)
 					end
 				end
 				return
 			elseif mode == "Nearest" and nearestMob then
 				local mHum = nearestMob:FindFirstChildOfClass("Humanoid")
 				local mName = tostring(nearestMob:GetAttribute("NPCName") or nearestMob.Name)
-				Movement.StatusText = ("P%d Nearest: %s (%d/%d)"):format(slot, mName, mHum and math.floor(mHum.Health) or 0, mHum and math.floor(mHum.MaxHealth) or 0)
+				Movement.StatusText = ("%s Nearest: %s (%d/%d)"):format(tag, mName, mHum and math.floor(mHum.Health) or 0, mHum and math.floor(mHum.MaxHealth) or 0)
 				engageTargetModel(char, hrp, hum, nearestMob, cdt)
 				return
 			elseif mode == "Roam Farm" then
@@ -5420,7 +5454,7 @@ do
 					Movement._roamDwellUntil = 0
 					local mHum = nearestMob:FindFirstChildOfClass("Humanoid")
 					local mName = tostring(nearestMob:GetAttribute("NPCName") or nearestMob.Name)
-					Movement.StatusText = ("P%d Roam: %s (%d/%d)"):format(slot, mName, mHum and math.floor(mHum.Health) or 0, mHum and math.floor(mHum.MaxHealth) or 0)
+					Movement.StatusText = ("%s: %s (%d/%d)"):format(tag, mName, mHum and math.floor(mHum.Health) or 0, mHum and math.floor(mHum.MaxHealth) or 0)
 					engageTargetModel(char, hrp, hum, nearestMob, cdt)
 				else
 					Movement.CurrentTarget = nil
@@ -5436,20 +5470,24 @@ do
 								Movement._roamDwellUntil = 0
 								Movement._roamIdx = (idx % #wps) + 1
 							end
-							Movement.StatusText = ("P%d Roam: Underground scan %d/%d"):format(slot, idx, #wps)
+							Movement.StatusText = ("%s: Underground scan %d/%d"):format(tag, idx, #wps)
 						else
-							Movement.StatusText = ("P%d Roam: Underground patrol %d/%d (%dst)"):format(slot, idx, #wps, math.floor(dist))
+							Movement.StatusText = ("%s: Underground patrol %d/%d (%dst)"):format(tag, idx, #wps, math.floor(dist))
 						end
 					else
 						holdUndergroundFloat(hrp, cdt)
-						Movement.StatusText = ("P%d Roam: Underground float"):format(slot)
+						Movement.StatusText = ("%s: Underground float"):format(tag)
 					end
 				end
 				return
 			else
 				Movement.CurrentTarget = nil
 				holdUndergroundFloat(hrp, cdt)
-				Movement.StatusText = bossSkip and ("Underground float (" .. bossSkip .. ")") or "Underground float (waiting target)"
+				local reason = bossSkip
+					or (Cfg.farmBossEnabled and Movement.countSelected(selBosses) == 0 and "select a boss")
+					or (Cfg.farmMobEnabled and Cfg.farmMobMode == "Selected Mob" and not hasSelectedMobs and "select a mob")
+					or "waiting target"
+				Movement.StatusText = "Underground float (" .. reason .. ")"
 				return
 			end
 		else
@@ -5525,7 +5563,7 @@ do
 		if not DH.isAlive() then return end
 		local char = LocalPlayer.Character
 		if not char then return end
-		local needNoclip = (Cfg.flyEnabled == true) or (Cfg.farmEnabled == true)
+		local needNoclip = (Cfg.flyEnabled == true) or isAnyFarmEnabled()
 		if (not needNoclip) and Movement._noclipActive then
 			popToSurfaceIfUnderground(char)
 		end
@@ -5780,36 +5818,82 @@ local function initUI()
 	})
 
 	-- ------------------------------------------------------------------------
-	-- TAB 2: AUTO-FARM (1 Toggle + 4-Slot Priority + Multi Boss/Mob + Roam)
+	-- TAB 2: AUTO-FARM (Standalone Mob / Boss-Raid / Roam + Dedicated Priority Farm)
 	-- ------------------------------------------------------------------------
 	local Movement   = DH.Movement
 	local prioModes  = (Movement and Movement.PRIO_MODES) or { "Selected Boss", "Selected Mob", "Nearest", "Roam Farm", "None" }
 	local bossValues = (Movement and Movement.BOSS_ORDER) or { "Rui" }
 	local mobValues  = (Movement and Movement.MOB_ORDER) or { "Spider Demon", "Savage Demon", "Demon NPC (Any)" }
 
-	local tabFarm   = Window:AddTab("Auto-Farm", "swords")
-	local leftFarm  = tabFarm:AddLeftGroupbox("Farm & Attach")
-	local rightFarm = tabFarm:AddRightGroupbox("Priority & Targets")
+	local tabFarm     = Window:AddTab("Auto-Farm", "swords")
+	local leftSolo    = tabFarm:AddLeftGroupbox("Standalone Auto-Farm")
+	local rightPrio   = tabFarm:AddRightGroupbox("Auto Priority Farm")
+	local leftAttach  = tabFarm:AddRightGroupbox("Attach & Combat")
 
-	leftFarm:AddToggle("DH_Farm", {
-		Text = "Auto-Farm",
+	leftSolo:AddToggle("DH_FarmMob", {
+		Text = "Auto-Farm Mob",
 		Default = false,
-		Tooltip = "Runs Priority 1 -> 4 automatically (Boss Raid auto-join & Force Start included)",
-		Callback = function(v) Cfg.farmEnabled = v end,
+		Tooltip = "Standalone mob farm without Priority (Nearest or Selected Mobs)",
+		Callback = function(v) Cfg.farmMobEnabled = v end,
 	})
-	leftFarm:AddToggle("DH_FarmM1", {
+	leftSolo:AddDropdown("DH_FarmMobMode", {
+		Text = "Mob Mode",
+		Values = { "Nearest", "Selected Mob" },
+		Default = Cfg.farmMobMode,
+		Callback = function(v) Cfg.farmMobMode = v end,
+	})
+	leftSolo:AddDropdown("DH_SelectedMobs", {
+		Text = "Selected Mobs",
+		Values = mobValues,
+		Default = {},
+		Multi = true,
+		Searchable = true,
+		MaxVisibleDropdownItems = 6,
+		Tooltip = "Pick 1 or more mobs (used by Standalone Selected Mob & Priority Farm)",
+		Callback = function(val)
+			Cfg.farmSelectedMobs = Movement and Movement.normalizeMultiSelection(val) or {}
+		end,
+	})
+	leftSolo:AddDivider()
+	leftSolo:AddToggle("DH_FarmBoss", {
+		Text = "Auto Boss / Raid",
+		Default = false,
+		Tooltip = "Standalone Boss & Raid Ring farm (underground Join Raid + Force Start)",
+		Callback = function(v) Cfg.farmBossEnabled = v end,
+	})
+	leftSolo:AddDropdown("DH_SelectedBosses", {
+		Text = "Selected Bosses",
+		Values = bossValues,
+		Default = {},
+		Multi = true,
+		Searchable = true,
+		MaxVisibleDropdownItems = 6,
+		Tooltip = "Pick 1 or more bosses (used by Standalone Auto Boss & Priority Farm)",
+		Callback = function(val)
+			Cfg.farmSelectedBosses = Movement and Movement.normalizeMultiSelection(val) or {}
+		end,
+	})
+	leftSolo:AddDivider()
+	leftSolo:AddToggle("DH_FarmRoam", {
+		Text = "Auto Roam Farm",
+		Default = false,
+		Tooltip = "Standalone underground patrol across map waypoints -> engage on stream-in",
+		Callback = function(v) Cfg.farmRoamEnabled = v end,
+	})
+
+	leftAttach:AddToggle("DH_FarmM1", {
 		Text = "Auto M1 Attack",
 		Default = false,
 		Tooltip = "Equips Combat & swings M1 while attached (yields during Auto-Parry)",
 		Callback = function(v) Cfg.farmAutoM1 = v end,
 	})
-	leftFarm:AddDropdown("DH_FarmMode", {
+	leftAttach:AddDropdown("DH_FarmMode", {
 		Text = "Attach Mode",
 		Values = { "Below", "Behind", "Above", "Orbit" },
 		Default = Cfg.farmMode,
 		Callback = function(v) Cfg.farmMode = v end,
 	})
-	leftFarm:AddSlider("DH_FarmDist", {
+	leftAttach:AddSlider("DH_FarmDist", {
 		Text = "Attach Distance",
 		Default = Cfg.farmDist,
 		Min = 9,
@@ -5818,7 +5902,7 @@ local function initUI()
 		Suffix = " st",
 		Callback = function(v) Cfg.farmDist = v end,
 	})
-	leftFarm:AddSlider("DH_OrbitSpd", {
+	leftAttach:AddSlider("DH_OrbitSpd", {
 		Text = "Orbit Speed",
 		Default = Cfg.farmOrbitSpeed,
 		Min = 1,
@@ -5826,7 +5910,7 @@ local function initUI()
 		Rounding = 1,
 		Callback = function(v) Cfg.farmOrbitSpeed = v end,
 	})
-	leftFarm:AddSlider("DH_TravelSpd", {
+	leftAttach:AddSlider("DH_TravelSpd", {
 		Text = "Tween Speed",
 		Default = Cfg.farmTravelSpeed,
 		Min = 80,
@@ -5835,63 +5919,45 @@ local function initUI()
 		Suffix = " st/s",
 		Callback = function(v) Cfg.farmTravelSpeed = v end,
 	})
-	leftFarm:AddDropdown("DH_FarmTarget", {
+	leftAttach:AddDropdown("DH_FarmTarget", {
 		Text = "Target Filter",
 		Values = { "HostileNPC", "AllCombatNPC" },
 		Default = Cfg.farmTargetMode,
 		Callback = function(v) Cfg.farmTargetMode = v end,
 	})
-	local lblFarmStatus = leftFarm:AddLabel("Status: Off", true)
 
-	rightFarm:AddDropdown("DH_Prio1", {
+	rightPrio:AddToggle("DH_FarmPriority", {
+		Text = "Auto Priority Farm",
+		Default = false,
+		Tooltip = "1 toggle to run Priority 1 -> 4 automatically (overrides standalone toggles while ON)",
+		Callback = function(v) Cfg.farmPriorityEnabled = v end,
+	})
+	rightPrio:AddDropdown("DH_Prio1", {
 		Text = "Priority 1",
 		Values = prioModes,
 		Default = Cfg.farmPrio1,
 		Callback = function(v) Cfg.farmPrio1 = v end,
 	})
-	rightFarm:AddDropdown("DH_Prio2", {
+	rightPrio:AddDropdown("DH_Prio2", {
 		Text = "Priority 2",
 		Values = prioModes,
 		Default = Cfg.farmPrio2,
 		Callback = function(v) Cfg.farmPrio2 = v end,
 	})
-	rightFarm:AddDropdown("DH_Prio3", {
+	rightPrio:AddDropdown("DH_Prio3", {
 		Text = "Priority 3",
 		Values = prioModes,
 		Default = Cfg.farmPrio3,
 		Callback = function(v) Cfg.farmPrio3 = v end,
 	})
-	rightFarm:AddDropdown("DH_Prio4", {
+	rightPrio:AddDropdown("DH_Prio4", {
 		Text = "Priority 4",
 		Values = prioModes,
 		Default = Cfg.farmPrio4,
 		Callback = function(v) Cfg.farmPrio4 = v end,
 	})
-	rightFarm:AddDivider()
-	rightFarm:AddDropdown("DH_SelectedBosses", {
-		Text = "Selected Bosses",
-		Values = bossValues,
-		Default = {},
-		Multi = true,
-		Searchable = true,
-		MaxVisibleDropdownItems = 6,
-		Tooltip = "Pick 1 or more bosses; skips bosses on 3h CD and cascades to next Priority",
-		Callback = function(val)
-			Cfg.farmSelectedBosses = Movement and Movement.normalizeMultiSelection(val) or {}
-		end,
-	})
-	rightFarm:AddDropdown("DH_SelectedMobs", {
-		Text = "Selected Mobs",
-		Values = mobValues,
-		Default = {},
-		Multi = true,
-		Searchable = true,
-		MaxVisibleDropdownItems = 6,
-		Tooltip = "Pick 1 or more mobs; tweens to zone waypoints when unstreamed",
-		Callback = function(val)
-			Cfg.farmSelectedMobs = Movement and Movement.normalizeMultiSelection(val) or {}
-		end,
-	})
+	rightPrio:AddDivider()
+	local lblFarmStatus = rightPrio:AddLabel("Status: Off", true)
 
 	local lastFarmLblTick = 0
 	DH.regConn(RunService.Heartbeat:Connect(function()

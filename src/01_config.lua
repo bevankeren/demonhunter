@@ -74,7 +74,7 @@ do
 end
 
 local DH = {
-	Version        = "1.6",
+	Version        = "1.7",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
@@ -175,20 +175,24 @@ DH.Cfg = {
 	flySpeed          = 120,   -- studs/s (clamped 30..350)
 	speedEnabled      = false,
 	walkSpeed         = 70,    -- studs/s via smooth CFrame nudge (works alongside UpdateSpeeds.luau)
-	-- Auto-Farm (1 Master Toggle + 4-Slot Priority Queue + Multi-Select Boss/Mob + Roam Farm)
-	farmEnabled        = false,
-	farmMode           = "Below",  -- "Below" | "Behind" | "Above" | "Orbit"
-	farmDist           = 10.0,     -- studs offset from target (range 9..12; measured Bokken hit 9..11, long weapons up to 12)
-	farmOrbitSpeed     = 3.2,      -- rad/s in Orbit mode
-	farmTravelSpeed    = 220,      -- studs/s approach/roam speed (< 600 LaunchGuard cap)
-	farmAutoM1         = false,    -- auto-equip Combat & M1 when attached (yields during AP parry/dodge)
-	farmTargetMode     = "HostileNPC", -- "HostileNPC" | "AllCombatNPC"
-	farmPrio1          = "Selected Boss", -- "Selected Boss" | "Selected Mob" | "Nearest" | "Roam Farm" | "None"
-	farmPrio2          = "Selected Mob",
-	farmPrio3          = "Nearest",
-	farmPrio4          = "Roam Farm",
-	farmSelectedBosses = {},       -- multi-select map: { ["Rui"] = true, ... }
-	farmSelectedMobs   = {},       -- multi-select map: { ["Spider Demon"] = true, ... }
+	-- Auto-Farm (Standalone Mob / Boss-Raid / Roam toggles + Dedicated 4-Slot Auto Priority Farm)
+	farmMobEnabled      = false,      -- standalone Auto-Farm Mob (Nearest / Selected Mob)
+	farmMobMode         = "Nearest",  -- "Nearest" | "Selected Mob"
+	farmBossEnabled     = false,      -- standalone Auto Boss / Raid (Ring Join + Force Start / NPC Raid)
+	farmRoamEnabled     = false,      -- standalone Auto Roam Farm (underground world patrol)
+	farmPriorityEnabled = false,      -- dedicated 4-slot Auto Priority Farm runner (Priority 1 -> 4)
+	farmMode            = "Below",    -- "Below" | "Behind" | "Above" | "Orbit"
+	farmDist            = 10.0,       -- studs offset from target (range 9..12; measured Bokken hit 9..11, long weapons up to 12)
+	farmOrbitSpeed      = 3.2,        -- rad/s in Orbit mode
+	farmTravelSpeed     = 220,        -- studs/s approach/roam speed (< 600 LaunchGuard cap)
+	farmAutoM1          = false,      -- auto-equip Combat & M1 when attached (yields during AP parry/dodge)
+	farmTargetMode      = "HostileNPC", -- "HostileNPC" | "AllCombatNPC"
+	farmPrio1           = "Selected Boss", -- "Selected Boss" | "Selected Mob" | "Nearest" | "Roam Farm" | "None"
+	farmPrio2           = "Selected Mob",
+	farmPrio3           = "Nearest",
+	farmPrio4           = "Roam Farm",
+	farmSelectedBosses  = {},         -- multi-select map: { ["Rui"] = true, ... }
+	farmSelectedMobs    = {},         -- multi-select map: { ["Spider Demon"] = true, ... }
 	-- Safety
 	staffGuardEnabled = true,
 	staffGuardAction  = "Notify", -- "Notify" | "DisableAP"

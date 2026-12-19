@@ -217,36 +217,82 @@ local function initUI()
 	})
 
 	-- ------------------------------------------------------------------------
-	-- TAB 2: AUTO-FARM (1 Toggle + 4-Slot Priority + Multi Boss/Mob + Roam)
+	-- TAB 2: AUTO-FARM (Standalone Mob / Boss-Raid / Roam + Dedicated Priority Farm)
 	-- ------------------------------------------------------------------------
 	local Movement   = DH.Movement
 	local prioModes  = (Movement and Movement.PRIO_MODES) or { "Selected Boss", "Selected Mob", "Nearest", "Roam Farm", "None" }
 	local bossValues = (Movement and Movement.BOSS_ORDER) or { "Rui" }
 	local mobValues  = (Movement and Movement.MOB_ORDER) or { "Spider Demon", "Savage Demon", "Demon NPC (Any)" }
 
-	local tabFarm   = Window:AddTab("Auto-Farm", "swords")
-	local leftFarm  = tabFarm:AddLeftGroupbox("Farm & Attach")
-	local rightFarm = tabFarm:AddRightGroupbox("Priority & Targets")
+	local tabFarm     = Window:AddTab("Auto-Farm", "swords")
+	local leftSolo    = tabFarm:AddLeftGroupbox("Standalone Auto-Farm")
+	local rightPrio   = tabFarm:AddRightGroupbox("Auto Priority Farm")
+	local leftAttach  = tabFarm:AddRightGroupbox("Attach & Combat")
 
-	leftFarm:AddToggle("DH_Farm", {
-		Text = "Auto-Farm",
+	leftSolo:AddToggle("DH_FarmMob", {
+		Text = "Auto-Farm Mob",
 		Default = false,
-		Tooltip = "Runs Priority 1 -> 4 automatically (Boss Raid auto-join & Force Start included)",
-		Callback = function(v) Cfg.farmEnabled = v end,
+		Tooltip = "Standalone mob farm without Priority (Nearest or Selected Mobs)",
+		Callback = function(v) Cfg.farmMobEnabled = v end,
 	})
-	leftFarm:AddToggle("DH_FarmM1", {
+	leftSolo:AddDropdown("DH_FarmMobMode", {
+		Text = "Mob Mode",
+		Values = { "Nearest", "Selected Mob" },
+		Default = Cfg.farmMobMode,
+		Callback = function(v) Cfg.farmMobMode = v end,
+	})
+	leftSolo:AddDropdown("DH_SelectedMobs", {
+		Text = "Selected Mobs",
+		Values = mobValues,
+		Default = {},
+		Multi = true,
+		Searchable = true,
+		MaxVisibleDropdownItems = 6,
+		Tooltip = "Pick 1 or more mobs (used by Standalone Selected Mob & Priority Farm)",
+		Callback = function(val)
+			Cfg.farmSelectedMobs = Movement and Movement.normalizeMultiSelection(val) or {}
+		end,
+	})
+	leftSolo:AddDivider()
+	leftSolo:AddToggle("DH_FarmBoss", {
+		Text = "Auto Boss / Raid",
+		Default = false,
+		Tooltip = "Standalone Boss & Raid Ring farm (underground Join Raid + Force Start)",
+		Callback = function(v) Cfg.farmBossEnabled = v end,
+	})
+	leftSolo:AddDropdown("DH_SelectedBosses", {
+		Text = "Selected Bosses",
+		Values = bossValues,
+		Default = {},
+		Multi = true,
+		Searchable = true,
+		MaxVisibleDropdownItems = 6,
+		Tooltip = "Pick 1 or more bosses (used by Standalone Auto Boss & Priority Farm)",
+		Callback = function(val)
+			Cfg.farmSelectedBosses = Movement and Movement.normalizeMultiSelection(val) or {}
+		end,
+	})
+	leftSolo:AddDivider()
+	leftSolo:AddToggle("DH_FarmRoam", {
+		Text = "Auto Roam Farm",
+		Default = false,
+		Tooltip = "Standalone underground patrol across map waypoints -> engage on stream-in",
+		Callback = function(v) Cfg.farmRoamEnabled = v end,
+	})
+
+	leftAttach:AddToggle("DH_FarmM1", {
 		Text = "Auto M1 Attack",
 		Default = false,
 		Tooltip = "Equips Combat & swings M1 while attached (yields during Auto-Parry)",
 		Callback = function(v) Cfg.farmAutoM1 = v end,
 	})
-	leftFarm:AddDropdown("DH_FarmMode", {
+	leftAttach:AddDropdown("DH_FarmMode", {
 		Text = "Attach Mode",
 		Values = { "Below", "Behind", "Above", "Orbit" },
 		Default = Cfg.farmMode,
 		Callback = function(v) Cfg.farmMode = v end,
 	})
-	leftFarm:AddSlider("DH_FarmDist", {
+	leftAttach:AddSlider("DH_FarmDist", {
 		Text = "Attach Distance",
 		Default = Cfg.farmDist,
 		Min = 9,
@@ -255,7 +301,7 @@ local function initUI()
 		Suffix = " st",
 		Callback = function(v) Cfg.farmDist = v end,
 	})
-	leftFarm:AddSlider("DH_OrbitSpd", {
+	leftAttach:AddSlider("DH_OrbitSpd", {
 		Text = "Orbit Speed",
 		Default = Cfg.farmOrbitSpeed,
 		Min = 1,
@@ -263,7 +309,7 @@ local function initUI()
 		Rounding = 1,
 		Callback = function(v) Cfg.farmOrbitSpeed = v end,
 	})
-	leftFarm:AddSlider("DH_TravelSpd", {
+	leftAttach:AddSlider("DH_TravelSpd", {
 		Text = "Tween Speed",
 		Default = Cfg.farmTravelSpeed,
 		Min = 80,
@@ -272,63 +318,45 @@ local function initUI()
 		Suffix = " st/s",
 		Callback = function(v) Cfg.farmTravelSpeed = v end,
 	})
-	leftFarm:AddDropdown("DH_FarmTarget", {
+	leftAttach:AddDropdown("DH_FarmTarget", {
 		Text = "Target Filter",
 		Values = { "HostileNPC", "AllCombatNPC" },
 		Default = Cfg.farmTargetMode,
 		Callback = function(v) Cfg.farmTargetMode = v end,
 	})
-	local lblFarmStatus = leftFarm:AddLabel("Status: Off", true)
 
-	rightFarm:AddDropdown("DH_Prio1", {
+	rightPrio:AddToggle("DH_FarmPriority", {
+		Text = "Auto Priority Farm",
+		Default = false,
+		Tooltip = "1 toggle to run Priority 1 -> 4 automatically (overrides standalone toggles while ON)",
+		Callback = function(v) Cfg.farmPriorityEnabled = v end,
+	})
+	rightPrio:AddDropdown("DH_Prio1", {
 		Text = "Priority 1",
 		Values = prioModes,
 		Default = Cfg.farmPrio1,
 		Callback = function(v) Cfg.farmPrio1 = v end,
 	})
-	rightFarm:AddDropdown("DH_Prio2", {
+	rightPrio:AddDropdown("DH_Prio2", {
 		Text = "Priority 2",
 		Values = prioModes,
 		Default = Cfg.farmPrio2,
 		Callback = function(v) Cfg.farmPrio2 = v end,
 	})
-	rightFarm:AddDropdown("DH_Prio3", {
+	rightPrio:AddDropdown("DH_Prio3", {
 		Text = "Priority 3",
 		Values = prioModes,
 		Default = Cfg.farmPrio3,
 		Callback = function(v) Cfg.farmPrio3 = v end,
 	})
-	rightFarm:AddDropdown("DH_Prio4", {
+	rightPrio:AddDropdown("DH_Prio4", {
 		Text = "Priority 4",
 		Values = prioModes,
 		Default = Cfg.farmPrio4,
 		Callback = function(v) Cfg.farmPrio4 = v end,
 	})
-	rightFarm:AddDivider()
-	rightFarm:AddDropdown("DH_SelectedBosses", {
-		Text = "Selected Bosses",
-		Values = bossValues,
-		Default = {},
-		Multi = true,
-		Searchable = true,
-		MaxVisibleDropdownItems = 6,
-		Tooltip = "Pick 1 or more bosses; skips bosses on 3h CD and cascades to next Priority",
-		Callback = function(val)
-			Cfg.farmSelectedBosses = Movement and Movement.normalizeMultiSelection(val) or {}
-		end,
-	})
-	rightFarm:AddDropdown("DH_SelectedMobs", {
-		Text = "Selected Mobs",
-		Values = mobValues,
-		Default = {},
-		Multi = true,
-		Searchable = true,
-		MaxVisibleDropdownItems = 6,
-		Tooltip = "Pick 1 or more mobs; tweens to zone waypoints when unstreamed",
-		Callback = function(val)
-			Cfg.farmSelectedMobs = Movement and Movement.normalizeMultiSelection(val) or {}
-		end,
-	})
+	rightPrio:AddDivider()
+	local lblFarmStatus = rightPrio:AddLabel("Status: Off", true)
 
 	local lastFarmLblTick = 0
 	DH.regConn(RunService.Heartbeat:Connect(function()

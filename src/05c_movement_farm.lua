@@ -296,6 +296,36 @@ do
 		return 0, "None"
 	end
 
+	-- Pure controller selector: distinguishes Priority Farm vs Standalone Boss / Mob / Roam toggles
+	-- Returns: slot (1..4 for Priority, 0 for Standalone/None), mode, tagPrefix
+	function Movement.resolveActiveFarmMode(cfg, availability)
+		if cfg.farmPriorityEnabled == true then
+			local prios = { cfg.farmPrio1, cfg.farmPrio2, cfg.farmPrio3, cfg.farmPrio4 }
+			local slot, mode = Movement.resolvePrioritySlot(prios, availability)
+			return slot, mode, ("P%d"):format(slot)
+		end
+		if cfg.farmBossEnabled == true and availability["Selected Boss"] == true then
+			return 0, "Selected Boss", "Boss"
+		end
+		if cfg.farmMobEnabled == true then
+			local mMode = (cfg.farmMobMode == "Selected Mob") and "Selected Mob" or "Nearest"
+			if availability[mMode] == true then
+				return 0, mMode, "Mob"
+			end
+		end
+		if cfg.farmRoamEnabled == true then
+			return 0, "Roam Farm", "Roam"
+		end
+		return 0, "None", "Wait"
+	end
+
+	local function isAnyFarmEnabled()
+		return (Cfg.farmPriorityEnabled == true)
+			or (Cfg.farmMobEnabled == true)
+			or (Cfg.farmBossEnabled == true)
+			or (Cfg.farmRoamEnabled == true)
+	end
+
 	-- ========================================================================
 	-- WORLD / COOLDOWN / TARGET CLASSIFICATION HELPERS
 	-- ========================================================================
@@ -1071,7 +1101,8 @@ do
 	-- ========================================================================
 	-- BOSS RAID EXECUTION STEP (Ring Join + Force Start | NPC Talk + Force Start)
 	-- ========================================================================
-	local function stepBossRaid(char, hrp, hum, bossName, cdt)
+	local function stepBossRaid(char, hrp, hum, bossName, cdt, tag)
+		local prefix = tag or "Boss"
 		local entry = BOSS_CATALOG[bossName]
 		if not entry then
 			holdUndergroundFloat(hrp, cdt)
@@ -1080,14 +1111,14 @@ do
 
 		if isInCombat(char) then
 			holdUndergroundFloat(hrp, cdt)
-			Movement.StatusText = ("P%d Boss: %s (underground wait combat tag)"):format(Movement.ActivePrioSlot, bossName)
+			Movement.StatusText = ("%s: %s (underground wait combat tag)"):format(prefix, bossName)
 			return
 		end
 
 		local spotPos, isProbe = findBossSpotPos(bossName)
 		if not spotPos then
 			holdUndergroundFloat(hrp, cdt)
-			Movement.StatusText = ("P%d Boss: %s (spot not found, underground hold)"):format(Movement.ActivePrioSlot, bossName)
+			Movement.StatusText = ("%s: %s (spot not found, underground hold)"):format(prefix, bossName)
 			return
 		end
 
@@ -1096,7 +1127,7 @@ do
 		local interactDepth = (entry.kind == "ring") and 11.0 or 8.2
 		local arrived, dist = stepUndergroundGlide(hrp, spotPos, cdt, interactDepth)
 		if not arrived then
-			Movement.StatusText = ("P%d Boss: Underground tween %s (%dst)"):format(Movement.ActivePrioSlot, bossName, math.floor(dist))
+			Movement.StatusText = ("%s: Underground tween %s (%dst)"):format(prefix, bossName, math.floor(dist))
 			return
 		end
 
@@ -1112,7 +1143,7 @@ do
 				Movement._ringDwellUntil = 0
 				Movement._ringProbeIdx += 1
 			end
-			Movement.StatusText = ("P%d Boss: Discovering %s ring..."):format(Movement.ActivePrioSlot, bossName)
+			Movement.StatusText = ("%s: Discovering %s ring..."):format(prefix, bossName)
 			return
 		end
 
@@ -1133,22 +1164,21 @@ do
 				end
 				if forceP and forceP.Enabled then
 					triggerPrompt(forceP)
-					Movement.StatusText = ("P%d Boss: Force Starting %s!"):format(Movement.ActivePrioSlot, bossName)
+					Movement.StatusText = ("%s: Force Starting %s!"):format(prefix, bossName)
 					return
 				elseif joinP and joinP.Enabled then
 					triggerPrompt(joinP)
-					Movement.StatusText = ("P%d Boss: Joining %s ring..."):format(Movement.ActivePrioSlot, bossName)
+					Movement.StatusText = ("%s: Joining %s ring..."):format(prefix, bossName)
 					return
 				end
 			end
-			Movement.StatusText = ("P%d Boss: Waiting %s raid start..."):format(Movement.ActivePrioSlot, bossName)
+			Movement.StatusText = ("%s: Waiting %s raid start..."):format(prefix, bossName)
 		else
 			-- NPC Raid Boss: handle open dialogue OR nearby Force Start prompt OR trigger Talk prompt
 			if stepBossDialogueAutoSelect() then
-				Movement.StatusText = ("P%d Boss: Selecting Start Raid (%s)"):format(Movement.ActivePrioSlot, bossName)
+				Movement.StatusText = ("%s: Selecting Start Raid (%s)"):format(prefix, bossName)
 				return
 			end
-			-- Check any nearby Force Start prompt first
 			for _, sp in ipairs(CollectionService:GetTagged("BossSpawner")) do
 				local spPos = sp:IsA("BasePart") and sp.Position or (sp:IsA("Model") and sp:GetPivot().Position)
 				if spPos and (spPos - hrp.Position).Magnitude < 45 then
@@ -1157,14 +1187,13 @@ do
 							local obj = tostring(ch.ObjectText or ""):lower()
 							if obj:find("force start", 1, true) then
 								triggerPrompt(ch)
-								Movement.StatusText = ("P%d Boss: Force Starting %s!"):format(Movement.ActivePrioSlot, bossName)
+								Movement.StatusText = ("%s: Force Starting %s!"):format(prefix, bossName)
 								return
 							end
 						end
 					end
 				end
 			end
-			-- Find NPC's Talk ProximityPrompt near spotPos
 			local live = Workspace:FindFirstChild("Live")
 			if live then
 				for _, m in ipairs(live:GetChildren()) do
@@ -1176,7 +1205,7 @@ do
 							for _, d in ipairs(m:GetDescendants()) do
 								if d:IsA("ProximityPrompt") and d.Enabled then
 									triggerPrompt(d)
-									Movement.StatusText = ("P%d Boss: Talking to %s NPC..."):format(Movement.ActivePrioSlot, bossName)
+									Movement.StatusText = ("%s: Talking to %s NPC..."):format(prefix, bossName)
 									return
 								end
 							end
@@ -1184,7 +1213,7 @@ do
 					end
 				end
 			end
-			Movement.StatusText = ("P%d Boss: Waiting %s NPC..."):format(Movement.ActivePrioSlot, bossName)
+			Movement.StatusText = ("%s: Waiting %s NPC..."):format(prefix, bossName)
 		end
 	end
 
@@ -1197,21 +1226,23 @@ do
 		if not char then return end
 		local cdt = math.clamp(dt or 0.016, 0.002, 0.08)
 
-		-- Priority 1: Master Auto-Farm (4-Slot Priority Queue)
-		if Cfg.farmEnabled then
+		-- Priority 1: Auto-Farm (Dedicated Auto Priority Farm OR Standalone Mob / Boss-Raid / Roam)
+		if isAnyFarmEnabled() then
 			local selBosses = Movement.normalizeMultiSelection(Cfg.farmSelectedBosses)
 			local selMobs   = Movement.normalizeMultiSelection(Cfg.farmSelectedMobs)
 
 			-- Sticky Lock: if currently inside a live Boss Arena fight, ALWAYS finish the live boss first!
-			local liveBoss = findActiveBossInArena(char, hrp.Position, selBosses)
-			if liveBoss then
-				local bHum = liveBoss:FindFirstChildOfClass("Humanoid")
-				local bLabel = tostring(liveBoss:GetAttribute("NPCName") or liveBoss:GetAttribute("ModelName") or liveBoss.Name)
-				Movement.ActivePrioSlot = 1
-				Movement.ActivePrioMode = "Active Boss"
-				Movement.StatusText = ("Boss Arena: %s (%d/%d)"):format(bLabel, bHum and math.floor(bHum.Health) or 0, bHum and math.floor(bHum.MaxHealth) or 0)
-				engageTargetModel(char, hrp, hum, liveBoss, cdt)
-				return
+			if Cfg.farmPriorityEnabled or Cfg.farmBossEnabled then
+				local liveBoss = findActiveBossInArena(char, hrp.Position, selBosses)
+				if liveBoss then
+					local bHum = liveBoss:FindFirstChildOfClass("Humanoid")
+					local bLabel = tostring(liveBoss:GetAttribute("NPCName") or liveBoss:GetAttribute("ModelName") or liveBoss.Name)
+					Movement.ActivePrioSlot = Cfg.farmPriorityEnabled and 1 or 0
+					Movement.ActivePrioMode = "Active Boss"
+					Movement.StatusText = ("Boss Arena: %s (%d/%d)"):format(bLabel, bHum and math.floor(bHum.Health) or 0, bHum and math.floor(bHum.MaxHealth) or 0)
+					engageTargetModel(char, hrp, hum, liveBoss, cdt)
+					return
+				end
 			end
 
 			local readyBoss, bossSkip = pickNextReadyBoss(char, selBosses)
@@ -1219,28 +1250,27 @@ do
 			local matchedMob = hasSelectedMobs and findNearestMob(char, hrp.Position, selMobs) or nil
 			local nearestMob = findNearestMob(char, hrp.Position, nil)
 
-			local prios = { Cfg.farmPrio1, Cfg.farmPrio2, Cfg.farmPrio3, Cfg.farmPrio4 }
 			local avail = {
 				["Selected Boss"] = (readyBoss ~= nil),
 				["Selected Mob"]  = hasSelectedMobs,
 				["Nearest"]       = (nearestMob ~= nil),
 				["Roam Farm"]     = true,
 			}
-			local slot, mode = Movement.resolvePrioritySlot(prios, avail)
+			local slot, mode, tag = Movement.resolveActiveFarmMode(Cfg, avail)
 			Movement.ActivePrioSlot = slot
 			Movement.ActivePrioMode = mode
 
 			if mode == "Selected Boss" and readyBoss then
 				Movement.CurrentTarget = nil
-				stepBossRaid(char, hrp, hum, readyBoss, cdt)
+				stepBossRaid(char, hrp, hum, readyBoss, cdt, tag .. " Boss")
 				return
 			elseif mode == "Selected Mob" then
 				if matchedMob then
 					Movement._mobDwellUntil = 0
 					local mHum = matchedMob:FindFirstChildOfClass("Humanoid")
 					local mName = tostring(matchedMob:GetAttribute("NPCName") or matchedMob.Name)
-					local cdNote = bossSkip and (" | " .. bossSkip) or ""
-					Movement.StatusText = ("P%d Mob: %s (%d/%d)%s"):format(slot, mName, mHum and math.floor(mHum.Health) or 0, mHum and math.floor(mHum.MaxHealth) or 0, cdNote)
+					local cdNote = (Cfg.farmPriorityEnabled and bossSkip) and (" | " .. bossSkip) or ""
+					Movement.StatusText = ("%s Mob: %s (%d/%d)%s"):format(tag, mName, mHum and math.floor(mHum.Health) or 0, mHum and math.floor(mHum.MaxHealth) or 0, cdNote)
 					engageTargetModel(char, hrp, hum, matchedMob, cdt)
 				else
 					Movement.CurrentTarget = nil
@@ -1256,20 +1286,20 @@ do
 								Movement._mobDwellUntil = 0
 								Movement._mobZoneIdx = (idx % #wps) + 1
 							end
-							Movement.StatusText = ("P%d Mob: Underground wait %d/%d..."):format(slot, idx, #wps)
+							Movement.StatusText = ("%s Mob: Underground wait %d/%d..."):format(tag, idx, #wps)
 						else
-							Movement.StatusText = ("P%d Mob: Underground tween %d/%d (%dst)"):format(slot, idx, #wps, math.floor(dist))
+							Movement.StatusText = ("%s Mob: Underground tween %d/%d (%dst)"):format(tag, idx, #wps, math.floor(dist))
 						end
 					else
 						holdUndergroundFloat(hrp, cdt)
-						Movement.StatusText = ("P%d Mob: Underground float (waiting spawn)"):format(slot)
+						Movement.StatusText = ("%s Mob: Underground float (waiting spawn)"):format(tag)
 					end
 				end
 				return
 			elseif mode == "Nearest" and nearestMob then
 				local mHum = nearestMob:FindFirstChildOfClass("Humanoid")
 				local mName = tostring(nearestMob:GetAttribute("NPCName") or nearestMob.Name)
-				Movement.StatusText = ("P%d Nearest: %s (%d/%d)"):format(slot, mName, mHum and math.floor(mHum.Health) or 0, mHum and math.floor(mHum.MaxHealth) or 0)
+				Movement.StatusText = ("%s Nearest: %s (%d/%d)"):format(tag, mName, mHum and math.floor(mHum.Health) or 0, mHum and math.floor(mHum.MaxHealth) or 0)
 				engageTargetModel(char, hrp, hum, nearestMob, cdt)
 				return
 			elseif mode == "Roam Farm" then
@@ -1277,7 +1307,7 @@ do
 					Movement._roamDwellUntil = 0
 					local mHum = nearestMob:FindFirstChildOfClass("Humanoid")
 					local mName = tostring(nearestMob:GetAttribute("NPCName") or nearestMob.Name)
-					Movement.StatusText = ("P%d Roam: %s (%d/%d)"):format(slot, mName, mHum and math.floor(mHum.Health) or 0, mHum and math.floor(mHum.MaxHealth) or 0)
+					Movement.StatusText = ("%s: %s (%d/%d)"):format(tag, mName, mHum and math.floor(mHum.Health) or 0, mHum and math.floor(mHum.MaxHealth) or 0)
 					engageTargetModel(char, hrp, hum, nearestMob, cdt)
 				else
 					Movement.CurrentTarget = nil
@@ -1293,20 +1323,24 @@ do
 								Movement._roamDwellUntil = 0
 								Movement._roamIdx = (idx % #wps) + 1
 							end
-							Movement.StatusText = ("P%d Roam: Underground scan %d/%d"):format(slot, idx, #wps)
+							Movement.StatusText = ("%s: Underground scan %d/%d"):format(tag, idx, #wps)
 						else
-							Movement.StatusText = ("P%d Roam: Underground patrol %d/%d (%dst)"):format(slot, idx, #wps, math.floor(dist))
+							Movement.StatusText = ("%s: Underground patrol %d/%d (%dst)"):format(tag, idx, #wps, math.floor(dist))
 						end
 					else
 						holdUndergroundFloat(hrp, cdt)
-						Movement.StatusText = ("P%d Roam: Underground float"):format(slot)
+						Movement.StatusText = ("%s: Underground float"):format(tag)
 					end
 				end
 				return
 			else
 				Movement.CurrentTarget = nil
 				holdUndergroundFloat(hrp, cdt)
-				Movement.StatusText = bossSkip and ("Underground float (" .. bossSkip .. ")") or "Underground float (waiting target)"
+				local reason = bossSkip
+					or (Cfg.farmBossEnabled and Movement.countSelected(selBosses) == 0 and "select a boss")
+					or (Cfg.farmMobEnabled and Cfg.farmMobMode == "Selected Mob" and not hasSelectedMobs and "select a mob")
+					or "waiting target"
+				Movement.StatusText = "Underground float (" .. reason .. ")"
 				return
 			end
 		else
@@ -1382,7 +1416,7 @@ do
 		if not DH.isAlive() then return end
 		local char = LocalPlayer.Character
 		if not char then return end
-		local needNoclip = (Cfg.flyEnabled == true) or (Cfg.farmEnabled == true)
+		local needNoclip = (Cfg.flyEnabled == true) or isAnyFarmEnabled()
 		if (not needNoclip) and Movement._noclipActive then
 			popToSurfaceIfUnderground(char)
 		end
