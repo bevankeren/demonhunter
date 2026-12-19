@@ -74,7 +74,7 @@ do
 end
 
 local DH = {
-	Version        = "1.1",
+	Version        = "1.2",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
@@ -139,13 +139,13 @@ DH.Cfg = {
 	catNpc            = true,
 	catVfx            = true,
 	catProjectiles    = true,
-	-- Timing & Latency (verified live against real server Demon NPC + 491-anim SiL)
+	-- Timing & Latency (calibrated from PV1055 live miss forensics @ 100-200ms RTT + PV1876 491-anim SiL)
 	leadBiasMs        = 0,     -- fine-tune lead (+ms triggers earlier, -ms later)
-	parryLeadBase     = 0.100, -- centers real server activation inside 240-300ms Parry/PingParry window
-	dodgeLeadBase     = 0.115, -- centers real server activation inside 294-468ms Dodge/BigDodge window
-	pingCompScale     = 1.00,  -- real server entities: 0.5*RTT anim replication down + 0.5*RTT Block:FireServer up = 1.0*RTT
+	parryLeadBase     = 0.105, -- centers real server activation inside 230-300ms Parry/PingParry window
+	dodgeLeadBase     = 0.120, -- centers real server activation inside 294-468ms Dodge/BigDodge window
+	pingCompScale     = 0.85,  -- balanced 2-way RTT comp (avoids firing too early at 100-150ms ping)
 	silDummyPingScale = 0.62,  -- local client-side SiL dummy has 0ms anim download delay
-	maxPingComp       = 0.45,  -- supports up to 450ms RTT cleanly
+	maxPingComp       = 0.42,  -- supports up to ~450ms RTT cleanly
 	minHoldSec        = 0.25,  -- minimum block hold duration before auto-release toggle
 	maxHoldSec        = 0.45,  -- max dynamic hold duration
 	-- Spatial & Hitbox
@@ -1879,12 +1879,12 @@ Catalogs.ATTACKS = {
 	["127692314562393"] = { name = "NPC TongueDemon Swing 1", cat = "npc", hitAt = 0.391, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
 	["72892713377575"] = { name = "NPC TongueDemon Swing 2", cat = "npc", hitAt = 0.133, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
 	["77211261155160"] = { name = "NPC TongueDemon SwingHeavy", cat = "npc", hitAt = 0.375, len = 1.0, reach = 15.0, width = 11.0, shape = "lane" },
-	["12378289241"] = { name = "NPC 1 Swing 1", cat = "npc", hitAt = 0.315, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
-	["12378293285"] = { name = "NPC 1 Swing 2", cat = "npc", hitAt = 0.315, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
-	["12471770267"] = { name = "NPC 1 SwingHeavy", cat = "npc", hitAt = 0.24, len = 1.0, reach = 15.0, width = 11.0, shape = "lane" },
-	["12934301557"] = { name = "NPC 2 Swing 1", cat = "npc", hitAt = 0.315, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
-	["12934303610"] = { name = "NPC 2 Swing 2", cat = "npc", hitAt = 0.315, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
-	["12934568935"] = { name = "NPC 2 SwingHeavy", cat = "npc", hitAt = 0.215, len = 1.0, reach = 15.0, width = 11.0, shape = "lane" },
+	["12378289241"] = { name = "NPC 1 Swing 1", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane" },
+	["12378293285"] = { name = "NPC 1 Swing 2", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane" },
+	["12471770267"] = { name = "NPC 1 SwingHeavy", cat = "npc", hitAt = 0.380, len = 1.0, reach = 16.0, width = 12.0, shape = "lane" },
+	["12934301557"] = { name = "NPC 2 Swing 1", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane" },
+	["12934303610"] = { name = "NPC 2 Swing 2", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane" },
+	["12934568935"] = { name = "NPC 2 SwingHeavy", cat = "npc", hitAt = 0.474, len = 1.0, reach = 16.0, width = 12.0, shape = "lane" },
 	["114963944500430"] = { name = "Akaza Swing 1", cat = "weapon", hitAt = 0.275, len = 0.5, reach = 11.5, width = 7.0, shape = "lane", weaponScale = true },
 	["140516316607535"] = { name = "Akaza Swing 2", cat = "weapon", hitAt = 0.275, len = 0.5, reach = 11.5, width = 7.0, shape = "lane", weaponScale = true },
 	["110422029540939"] = { name = "Akaza Swing 3", cat = "weapon", hitAt = 0.316, len = 0.833, reach = 11.5, width = 7.0, shape = "lane", weaponScale = true },
@@ -2057,6 +2057,7 @@ Catalogs.PACKETS = {
 	["Dead-Calm-V2"]              = { kind = "counter_fx", duration = 4.0 },
 	-- Real Server Outcome Oracles
 	["Parry-Effect"]              = { kind = "oracle_parry" },
+	["Parry Effect"]              = { kind = "oracle_parry" },
 	["dodgeSmear"]                = { kind = "oracle_dodge" },
 	["SuperFeint"]                = { kind = "feint_cancel" },
 }
@@ -2857,7 +2858,7 @@ local function handleVisualPacket(source, name, data)
 	-- Track recent visual packets for miss forensics (last 16 packets)
 	if source == "Effects" or source == "EffectLocal" then
 		local vname = tostring(name)
-		if vname ~= "Parry-Effect" and vname ~= "dodgeSmear" then
+		if vname ~= "Parry-Effect" and vname ~= "Parry Effect" and vname ~= "dodgeSmear" then
 			Engine._recentVfx[#Engine._recentVfx + 1] = { t = os.clock(), name = vname }
 			if #Engine._recentVfx > 16 then table.remove(Engine._recentVfx, 1) end
 		end

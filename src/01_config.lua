@@ -74,7 +74,7 @@ do
 end
 
 local DH = {
-	Version        = "1.1",
+	Version        = "1.2",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
@@ -139,13 +139,13 @@ DH.Cfg = {
 	catNpc            = true,
 	catVfx            = true,
 	catProjectiles    = true,
-	-- Timing & Latency (verified live against real server Demon NPC + 491-anim SiL)
+	-- Timing & Latency (calibrated from PV1055 live miss forensics @ 100-200ms RTT + PV1876 491-anim SiL)
 	leadBiasMs        = 0,     -- fine-tune lead (+ms triggers earlier, -ms later)
-	parryLeadBase     = 0.100, -- centers real server activation inside 240-300ms Parry/PingParry window
-	dodgeLeadBase     = 0.115, -- centers real server activation inside 294-468ms Dodge/BigDodge window
-	pingCompScale     = 1.00,  -- real server entities: 0.5*RTT anim replication down + 0.5*RTT Block:FireServer up = 1.0*RTT
+	parryLeadBase     = 0.105, -- centers real server activation inside 230-300ms Parry/PingParry window
+	dodgeLeadBase     = 0.120, -- centers real server activation inside 294-468ms Dodge/BigDodge window
+	pingCompScale     = 0.85,  -- balanced 2-way RTT comp (avoids firing too early at 100-150ms ping)
 	silDummyPingScale = 0.62,  -- local client-side SiL dummy has 0ms anim download delay
-	maxPingComp       = 0.45,  -- supports up to 450ms RTT cleanly
+	maxPingComp       = 0.42,  -- supports up to ~450ms RTT cleanly
 	minHoldSec        = 0.25,  -- minimum block hold duration before auto-release toggle
 	maxHoldSec        = 0.45,  -- max dynamic hold duration
 	-- Spatial & Hitbox

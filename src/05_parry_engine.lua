@@ -507,7 +507,7 @@ local function handleVisualPacket(source, name, data)
 	-- Track recent visual packets for miss forensics (last 16 packets)
 	if source == "Effects" or source == "EffectLocal" then
 		local vname = tostring(name)
-		if vname ~= "Parry-Effect" and vname ~= "dodgeSmear" then
+		if vname ~= "Parry-Effect" and vname ~= "Parry Effect" and vname ~= "dodgeSmear" then
 			Engine._recentVfx[#Engine._recentVfx + 1] = { t = os.clock(), name = vname }
 			if #Engine._recentVfx > 16 then table.remove(Engine._recentVfx, 1) end
 		end
