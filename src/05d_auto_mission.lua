@@ -186,11 +186,17 @@ do
 		_cachedPromptPos = nil,
 		_cachedCart      = nil,
 		_cachedCartPart  = nil,
-		-- Escort PathfindingService navmesh state (prevents leading VIP into walls/roofs!)
-		_escortWaypoints = nil,
-		_escortWpIdx     = 1,
-		_escortPathAt    = 0,
-		_escortComputing = false,
+		-- Escort PathfindingService navmesh + 360-deg dead-end escape state
+		_escortWaypoints   = nil,
+		_escortWpIdx       = 1,
+		_escortPathAt      = 0,
+		_escortComputing   = false,
+		_escortLastVipPos  = nil,
+		_escortLastVipMove = 0,
+		_escortDetourDir   = nil,
+		_escortDetourUntil = 0,
+		_escortDetourOrigin= nil,
+		_escortAvoidZones  = {}, -- array of { pos = Vector3, expireAt = number }
 		-- Area surface touch & dialogue state
 		_markerIdx       = 1,
 		_surfaceUntil    = 0,
@@ -832,8 +838,81 @@ do
 		return nil
 	end
 
+	local function isPosInAvoidZones(pos, now)
+		for _, z in ipairs(AutoMission._escortAvoidZones) do
+			if now < z.expireAt and (Vector3.new(pos.X - z.pos.X, 0, pos.Z - z.pos.Z)).Magnitude < 32 then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function hasClearStreetLOS(fromPos, toPos, myChar, vipModel)
+		local rp = RaycastParams.new()
+		rp.FilterType = Enum.RaycastFilterType.Exclude
+		rp.RespectCanCollide = true
+		local excl = {}
+		if myChar then excl[#excl + 1] = myChar end
+		if vipModel then excl[#excl + 1] = vipModel end
+		local live = Workspace:FindFirstChild("Live")
+		if live then excl[#excl + 1] = live end
+		local thrown = Workspace:FindFirstChild("Thrown")
+		if thrown then excl[#excl + 1] = thrown end
+		rp.FilterDescendantsInstances = excl
+		local origin = fromPos + Vector3.new(0, 1.2, 0)
+		local delta = (toPos + Vector3.new(0, 1.2, 0)) - origin
+		if delta.Magnitude < 0.5 then return true end
+		local hit = Workspace:Raycast(origin, delta, rp)
+		return hit == nil
+	end
+
+	-- 360-degree 12-ray clearance scanner: finds the widest unobstructed exit out of dead-end alleys/pockets!
+	local function pickBestEscapeDirection(vPos, areaPos, myChar, vipModel, now)
+		local rp = RaycastParams.new()
+		rp.FilterType = Enum.RaycastFilterType.Exclude
+		rp.RespectCanCollide = true
+		local excl = {}
+		if myChar then excl[#excl + 1] = myChar end
+		if vipModel then excl[#excl + 1] = vipModel end
+		local live = Workspace:FindFirstChild("Live")
+		if live then excl[#excl + 1] = live end
+		local thrown = Workspace:FindFirstChild("Thrown")
+		if thrown then excl[#excl + 1] = thrown end
+		rp.FilterDescendantsInstances = excl
+
+		local goalDir = areaPos and Vector3.new(areaPos.X - vPos.X, 0, areaPos.Z - vPos.Z) or Vector3.new(0, 0, -1)
+		goalDir = (goalDir.Magnitude > 0.1) and goalDir.Unit or Vector3.new(0, 0, -1)
+
+		local bestDir, bestScore = nil, -1e9
+		for deg = 0, 330, 30 do
+			local rad = math.rad(deg)
+			local dir = Vector3.new(math.cos(rad), 0, math.sin(rad))
+			local hit = Workspace:Raycast(vPos + Vector3.new(0, 1.2, 0), dir * 48, rp)
+			local clearDist = hit and hit.Distance or 48
+			-- Check walkable floor 14 studs ahead
+			local probe = vPos + dir * math.min(14, clearDist * 0.8)
+			local fl = Workspace:Raycast(probe + Vector3.new(0, 6, 0), Vector3.new(0, -28, 0), rp)
+			if fl and math.abs(fl.Position.Y - vPos.Y) <= 14 then
+				local score = clearDist * 2.0
+				-- Mild bonus for general direction of goal ONLY when reasonably clear (>18 st)
+				if clearDist >= 18 then
+					score += dir:Dot(goalDir) * 8.0
+				end
+				-- Strong penalty if probe leads right back into a blacklisted dead-end pocket
+				if isPosInAvoidZones(vPos + dir * 24, now) then
+					score -= 60.0
+				end
+				if score > bestScore then
+					bestScore = score
+					bestDir = dir
+				end
+			end
+		end
+		return bestDir
+	end
+
 	-- Async PathfindingService street-only segment planner for Villager Escort
-	-- Uses AgentCanJump=false + Building/Loose-Parts exclusion + angle fan so VIP stays strictly on wide roads!
+	-- Uses AgentCanJump=false + Building/Loose-Parts exclusion + Avoid-Zone rejection + angle fan!
 	local function requestEscortPathAsync(fromPos, areaPos, now)
 		if AutoMission._escortComputing then return end
 		if (now - AutoMission._escortPathAt) < 2.2 then return end
@@ -847,13 +926,12 @@ do
 				if dist < 8 then return { areaPos } end
 				local baseDir = flat.Unit
 
-				-- Try direct path if close (< 340 st), else try street-level fan segments at 220 st & 120 st
 				local candidates = {}
 				if dist <= 340 then
 					candidates[#candidates + 1] = areaPos
 				end
 				for _, segLen in ipairs({ math.min(dist, 220), math.min(dist, 120) }) do
-					for _, deg in ipairs({ 0, 22, -22, 48, -48, 78, -78 }) do
+					for _, deg in ipairs({ 0, 25, -25, 55, -55, 85, -85, 115, -115 }) do
 						local rad = math.rad(deg)
 						local c, s = math.cos(rad), math.sin(rad)
 						local dir = Vector3.new(baseDir.X * c - baseDir.Z * s, 0, baseDir.X * s + baseDir.Z * c)
@@ -861,11 +939,15 @@ do
 						local tz = fromPos.Z + dir.Z * segLen
 						local sy = resolveStreetGroundY(tx, tz, fromPos.Y)
 						if sy and math.abs(sy - fromPos.Y) <= 45 then
-							candidates[#candidates + 1] = Vector3.new(tx, sy + 1.0, tz)
+							local cand = Vector3.new(tx, sy + 1.0, tz)
+							if not isPosInAvoidZones(cand, os.clock()) then
+								candidates[#candidates + 1] = cand
+							end
 						end
 					end
 				end
 
+				local nowCheck = os.clock()
 				for _, segGoal in ipairs(candidates) do
 					local path = PathfindingSvc:CreatePath({
 						AgentRadius = 3.5,
@@ -878,14 +960,18 @@ do
 						local raw = path:GetWaypoints()
 						if raw and #raw >= 2 then
 							local pts = {}
+							local entersAvoid = false
 							for i = 2, #raw do
 								local wpPos = raw[i].Position
-								-- Guard: reject roof spikes (> 14 st sudden jump above street)
 								if wpPos.Y <= fromPos.Y + 14 then
+									if i <= 6 and isPosInAvoidZones(wpPos, nowCheck) then
+										entersAvoid = true
+										break
+									end
 									pts[#pts + 1] = wpPos
 								end
 							end
-							if #pts >= 2 then
+							if (not entersAvoid) and #pts >= 2 then
 								return pts
 							end
 						end
@@ -1423,6 +1509,11 @@ do
 				AutoMission._hadActiveMission = true
 				AutoMission._lastProgressAt = now
 				AutoMission._markerIdx = 1
+				AutoMission._escortWaypoints = nil
+				AutoMission._escortDetourDir = nil
+				AutoMission._escortDetourUntil = 0
+				AutoMission._escortLastVipPos = nil
+				table.clear(AutoMission._escortAvoidZones)
 				table.clear(AutoMission._itemCooldown)
 				table.clear(AutoMission._clickFirstAt)
 				AutoMission.Stats.missionsSeen += 1
@@ -1743,8 +1834,7 @@ do
 			end
 			return
 		elseif action == "escort_follow" and escortVip and escortHrp then
-			-- Navmesh-guided Escort leader: computes real street route around Tokyo buildings via PathfindingService,
-			-- walks/glides along walkable waypoints staying 10-22 studs ahead of VIP so VIP follows cleanly without hitting walls!
+			-- Street-level navmesh Escort leader + 360-deg LOS dead-end escape + avoid-zone blacklist!
 			local vPos = escortHrp.Position
 			local areaPos = nil
 			for _, mk in ipairs(markers) do
@@ -1752,36 +1842,109 @@ do
 			end
 			local distToGoal = areaPos and Vector3.new(areaPos.X - vPos.X, 0, areaPos.Z - vPos.Z).Magnitude or 0
 
-			if areaPos and distToGoal > 12 then
-				requestEscortPathAsync(vPos, areaPos, now)
-				local flatDir = Vector3.new(areaPos.X - vPos.X, 0, areaPos.Z - vPos.Z).Unit
-				requestStreamIfFar(vPos + flatDir * math.min(distToGoal, 180), myPos, now)
+			-- Prune expired avoid zones
+			for i = #AutoMission._escortAvoidZones, 1, -1 do
+				if now >= AutoMission._escortAvoidZones[i].expireAt then
+					table.remove(AutoMission._escortAvoidZones, i)
+				end
 			end
 
-			-- Pick lead point along street navmesh ~9-15 studs ahead of VIP (tight tether so VIP never stops following!)
+			-- Track real VIP movement; if VIP stalls >= 3.5s while we are nearby, blacklist dead-end pocket & trigger 360-deg escape!
+			if not AutoMission._escortLastVipPos then
+				AutoMission._escortLastVipPos = vPos
+				AutoMission._escortLastVipMove = now
+			elseif (vPos - AutoMission._escortLastVipPos).Magnitude >= 3.5 then
+				AutoMission._escortLastVipPos = vPos
+				AutoMission._escortLastVipMove = now
+			elseif (now - AutoMission._escortLastVipMove) >= 3.5 and (myPos - vPos).Magnitude <= 30 then
+				-- VIP is stuck against a wall/alley/box! Blacklist this pocket and scan 360° for open street exit
+				AutoMission._escortAvoidZones[#AutoMission._escortAvoidZones + 1] = {
+					pos = vPos,
+					expireAt = now + 75.0,
+				}
+				if #AutoMission._escortAvoidZones > 12 then
+					table.remove(AutoMission._escortAvoidZones, 1)
+				end
+				local escDir = pickBestEscapeDirection(vPos, areaPos, char, escortVip, now)
+				if escDir then
+					AutoMission._escortDetourDir    = escDir
+					AutoMission._escortDetourOrigin = vPos
+					AutoMission._escortDetourUntil  = now + 5.5
+					AutoMission._escortWaypoints    = nil
+					AutoMission._escortPathAt       = 0
+				end
+				AutoMission._escortLastVipPos  = vPos
+				AutoMission._escortLastVipMove = now
+			end
+
+			-- Exit detour early once VIP has cleared 36 studs away from dead-end pocket
+			if AutoMission._escortDetourDir and AutoMission._escortDetourOrigin then
+				if now >= AutoMission._escortDetourUntil or (vPos - AutoMission._escortDetourOrigin).Magnitude >= 36 then
+					AutoMission._escortDetourDir    = nil
+					AutoMission._escortDetourOrigin = nil
+					AutoMission._escortDetourUntil  = 0
+					AutoMission._escortWaypoints    = nil
+					AutoMission._escortPathAt       = 0
+				end
+			end
+
 			local leadPos = vPos
-			local wps = AutoMission._escortWaypoints
-			if type(wps) == "table" and #wps > 0 then
-				-- Advance waypoint index past points VIP has already reached
-				while AutoMission._escortWpIdx < #wps and (wps[AutoMission._escortWpIdx] - vPos).Magnitude < 9 do
-					AutoMission._escortWpIdx += 1
+			local inDetour = AutoMission._escortDetourDir ~= nil
+			if inDetour then
+				local dDir = AutoMission._escortDetourDir
+				-- Verify current detour direction is still unobstructed; otherwise re-scan immediately
+				local cand = vPos + dDir * 13
+				if not hasClearStreetLOS(vPos, cand, char, escortVip) then
+					local fresh = pickBestEscapeDirection(vPos, areaPos, char, escortVip, now)
+					if fresh then
+						AutoMission._escortDetourDir = fresh
+						cand = vPos + fresh * 13
+					end
 				end
-				-- Find first waypoint 9..15 studs ahead of VIP along the navmesh
-				local chosen = wps[AutoMission._escortWpIdx]
-				for i = AutoMission._escortWpIdx, #wps do
-					local dVip = (wps[i] - vPos).Magnitude
-					chosen = wps[i]
-					if dVip >= 10 then break end
+				leadPos = Vector3.new(cand.X, vPos.Y, cand.Z)
+			else
+				if areaPos and distToGoal > 12 then
+					requestEscortPathAsync(vPos, areaPos, now)
+					local flatDir = Vector3.new(areaPos.X - vPos.X, 0, areaPos.Z - vPos.Z).Unit
+					requestStreamIfFar(vPos + flatDir * math.min(distToGoal, 180), myPos, now)
 				end
-				-- Clamp lead distance strictly <= 15 studs from VIP so VIP follow radius never breaks!
-				local toChosen = chosen - vPos
-				if toChosen.Magnitude > 15 then
-					chosen = vPos + toChosen.Unit * 15
+
+				local wps = AutoMission._escortWaypoints
+				if type(wps) == "table" and #wps > 0 then
+					while AutoMission._escortWpIdx < #wps and (wps[AutoMission._escortWpIdx] - vPos).Magnitude < 9 do
+						AutoMission._escortWpIdx += 1
+					end
+					local chosen = wps[AutoMission._escortWpIdx]
+					for i = AutoMission._escortWpIdx, #wps do
+						local dVip = (wps[i] - vPos).Magnitude
+						chosen = wps[i]
+						if dVip >= 10 then break end
+					end
+					local toChosen = chosen - vPos
+					if toChosen.Magnitude > 14 then
+						chosen = vPos + toChosen.Unit * 14
+					end
+					-- LOS guard: if chosen waypoint is behind a solid box/wall (like Cube.006!), immediately steer via clear street ray!
+					if hasClearStreetLOS(vPos, chosen, char, escortVip) then
+						leadPos = chosen
+					else
+						local escDir = pickBestEscapeDirection(vPos, areaPos, char, escortVip, now)
+						if escDir then
+							leadPos = Vector3.new(vPos.X + escDir.X * 12, vPos.Y, vPos.Z + escDir.Z * 12)
+						else
+							leadPos = chosen
+						end
+					end
+				elseif areaPos and distToGoal > 12 then
+					local flatDir = Vector3.new(areaPos.X - vPos.X, 0, areaPos.Z - vPos.Z).Unit
+					local cand = Vector3.new(vPos.X + flatDir.X * 10, vPos.Y, vPos.Z + flatDir.Z * 10)
+					if hasClearStreetLOS(vPos, cand, char, escortVip) then
+						leadPos = cand
+					else
+						local escDir = pickBestEscapeDirection(vPos, areaPos, char, escortVip, now)
+						leadPos = escDir and Vector3.new(vPos.X + escDir.X * 12, vPos.Y, vPos.Z + escDir.Z * 12) or cand
+					end
 				end
-				leadPos = chosen
-			elseif areaPos and distToGoal > 12 then
-				local flatDir = Vector3.new(areaPos.X - vPos.X, 0, areaPos.Z - vPos.Z).Unit
-				leadPos = Vector3.new(vPos.X + flatDir.X * 10, vPos.Y, vPos.Z + flatDir.Z * 10)
 			end
 
 			-- Tether check: never outrun the VIP!
@@ -1811,9 +1974,10 @@ do
 			end
 
 			local vHum = escortVip:FindFirstChildOfClass("Humanoid")
-			AutoMission.Phase = "Escort"
-			AutoMission.StatusText = ("%s: Escorting VIP (HP %d, %dst to goal)%s"):format(
+			AutoMission.Phase = inDetour and "EscortDetour" or "Escort"
+			AutoMission.StatusText = ("%s: %s VIP (HP %d, %dst to goal)%s"):format(
 				AutoMission.ActiveTitle,
+				inDetour and "Unstucking" or "Escorting",
 				vHum and math.floor(vHum.Health) or 0,
 				math.floor(distToGoal),
 				timerTag
