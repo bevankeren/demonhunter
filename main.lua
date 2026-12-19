@@ -74,7 +74,7 @@ do
 end
 
 local DH = {
-	Version        = "1.7",
+	Version        = "1.8",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
@@ -5776,6 +5776,11 @@ local function initUI()
 		Text = "Auto-Parry",
 		Default = false,
 		Callback = function(v) Cfg.enabled = v end,
+	}):AddKeyPicker("DH_Key_AutoParry", {
+		Default = "None",
+		Mode = "Toggle",
+		SyncToggleState = true,
+		Text = "Auto-Parry",
 	})
 	leftAP:AddToggle("DH_TelemetryLogger", {
 		Text = "Telemetry Logger & HUD",
@@ -5784,6 +5789,11 @@ local function initUI()
 			Cfg.showParryHud = v
 			Cfg.debugTelemetry = v
 		end,
+	}):AddKeyPicker("DH_Key_Telemetry", {
+		Default = "None",
+		Mode = "Toggle",
+		SyncToggleState = true,
+		Text = "Telemetry HUD",
 	})
 	leftAP:AddLabel(
 		("Built-In Coverage:\n%d Moves | %d Counters | %d VFX/Proj\nAuto-Feint, GB/Grab Dodge & Ping Comp"):format(
@@ -5835,6 +5845,11 @@ local function initUI()
 		Default = false,
 		Tooltip = "Standalone mob farm without Priority (Nearest or Selected Mobs)",
 		Callback = function(v) Cfg.farmMobEnabled = v end,
+	}):AddKeyPicker("DH_Key_FarmMob", {
+		Default = "None",
+		Mode = "Toggle",
+		SyncToggleState = true,
+		Text = "Auto-Farm Mob",
 	})
 	leftSolo:AddDropdown("DH_FarmMobMode", {
 		Text = "Mob Mode",
@@ -5860,6 +5875,11 @@ local function initUI()
 		Default = false,
 		Tooltip = "Standalone Boss & Raid Ring farm (underground Join Raid + Force Start)",
 		Callback = function(v) Cfg.farmBossEnabled = v end,
+	}):AddKeyPicker("DH_Key_FarmBoss", {
+		Default = "None",
+		Mode = "Toggle",
+		SyncToggleState = true,
+		Text = "Auto Boss / Raid",
 	})
 	leftSolo:AddDropdown("DH_SelectedBosses", {
 		Text = "Selected Bosses",
@@ -5879,6 +5899,11 @@ local function initUI()
 		Default = false,
 		Tooltip = "Standalone underground patrol across map waypoints -> engage on stream-in",
 		Callback = function(v) Cfg.farmRoamEnabled = v end,
+	}):AddKeyPicker("DH_Key_FarmRoam", {
+		Default = "None",
+		Mode = "Toggle",
+		SyncToggleState = true,
+		Text = "Auto Roam Farm",
 	})
 
 	leftAttach:AddToggle("DH_FarmM1", {
@@ -5886,6 +5911,11 @@ local function initUI()
 		Default = false,
 		Tooltip = "Equips Combat & swings M1 while attached (yields during Auto-Parry)",
 		Callback = function(v) Cfg.farmAutoM1 = v end,
+	}):AddKeyPicker("DH_Key_FarmM1", {
+		Default = "None",
+		Mode = "Toggle",
+		SyncToggleState = true,
+		Text = "Auto M1 Attack",
 	})
 	leftAttach:AddDropdown("DH_FarmMode", {
 		Text = "Attach Mode",
@@ -5931,6 +5961,11 @@ local function initUI()
 		Default = false,
 		Tooltip = "1 toggle to run Priority 1 -> 4 automatically (overrides standalone toggles while ON)",
 		Callback = function(v) Cfg.farmPriorityEnabled = v end,
+	}):AddKeyPicker("DH_Key_FarmPriority", {
+		Default = "None",
+		Mode = "Toggle",
+		SyncToggleState = true,
+		Text = "Auto Priority Farm",
 	})
 	rightPrio:AddDropdown("DH_Prio1", {
 		Text = "Priority 1",
@@ -5981,16 +6016,31 @@ local function initUI()
 		Text = "Player ESP",
 		Default = false,
 		Callback = function(v) Cfg.espPlayers = v end,
+	}):AddKeyPicker("DH_Key_EspPlayers", {
+		Default = "None",
+		Mode = "Toggle",
+		SyncToggleState = true,
+		Text = "Player ESP",
 	})
 	leftVisual:AddToggle("DH_EspNpcs", {
 		Text = "NPC / Boss ESP",
 		Default = false,
 		Callback = function(v) Cfg.espNpcs = v end,
+	}):AddKeyPicker("DH_Key_EspNpcs", {
+		Default = "None",
+		Mode = "Toggle",
+		SyncToggleState = true,
+		Text = "NPC / Boss ESP",
 	})
 	rightVisual:AddToggle("DH_Hitbox3D", {
 		Text = "Hitbox Visualizer (3D)",
 		Default = false,
 		Callback = function(v) Cfg.showHitbox3D = v end,
+	}):AddKeyPicker("DH_Key_Hitbox3D", {
+		Default = "None",
+		Mode = "Toggle",
+		SyncToggleState = true,
+		Text = "Hitbox 3D",
 	})
 
 	-- ------------------------------------------------------------------------
@@ -6004,6 +6054,11 @@ local function initUI()
 		Text = "Fly (WASD + Space/Ctrl)",
 		Default = false,
 		Callback = function(v) Cfg.flyEnabled = v end,
+	}):AddKeyPicker("DH_Key_Fly", {
+		Default = "None",
+		Mode = "Toggle",
+		SyncToggleState = true,
+		Text = "Fly",
 	})
 	leftMove:AddSlider("DH_FlySpeed", {
 		Text = "Fly Speed",
@@ -6018,6 +6073,11 @@ local function initUI()
 		Text = "High Speed",
 		Default = false,
 		Callback = function(v) Cfg.speedEnabled = v end,
+	}):AddKeyPicker("DH_Key_Speed", {
+		Default = "None",
+		Mode = "Toggle",
+		SyncToggleState = true,
+		Text = "High Speed",
 	})
 	rightMove:AddSlider("DH_WalkSpeed", {
 		Text = "Walk Speed",
@@ -6035,6 +6095,18 @@ local function initUI()
 	local tabConfig = Window:AddTab("Config", "settings")
 	local menuBox   = tabConfig:AddLeftGroupbox("Menu")
 
+	if Library.KeybindFrame then
+		Library.KeybindFrame.Visible = false
+	end
+	menuBox:AddToggle("DH_ShowKeybinds", {
+		Text = "Show Keybind List",
+		Default = false,
+		Callback = function(v)
+			if Library.KeybindFrame then
+				Library.KeybindFrame.Visible = v
+			end
+		end,
+	})
 	menuBox:AddLabel("Menu bind"):AddKeyPicker("MenuKeybind", {
 		Default = "RightShift",
 		NoUI = true,
