@@ -31,7 +31,7 @@ local Movement = {
 -- Pure attach position/CFrame solver (exposed for isolated unit verification)
 -- mode: "Behind" | "Below" | "Above" | "Orbit"
 function Movement.computeAttachCFrame(targetCF, mode, dist, orbitAngle)
-	local d = math.clamp(tonumber(dist) or 5.5, 2.0, 24.0)
+	local d = math.clamp(tonumber(dist) or 10.0, 2.0, 24.0)
 	local tPos = targetCF.Position
 	local look = targetCF.LookVector
 	local flatLook = Vector3.new(look.X, 0, look.Z)
@@ -202,11 +202,11 @@ local function stepHeartbeat(dt)
 		if target then
 			local tHrp = target:FindFirstChild("HumanoidRootPart")
 			if tHrp then
-				local mode = Cfg.farmMode or "Behind"
+				local mode = Cfg.farmMode or "Below"
 				if mode == "Orbit" then
 					Movement._orbitAngle = (Movement._orbitAngle + cdt * (Cfg.farmOrbitSpeed or 3.2)) % (math.pi * 2)
 				end
-				local desiredCF = Movement.computeAttachCFrame(tHrp.CFrame, mode, Cfg.farmDist or 5.5, Movement._orbitAngle)
+				local desiredCF = Movement.computeAttachCFrame(tHrp.CFrame, mode, Cfg.farmDist or 10.0, Movement._orbitAngle)
 				local toDest = desiredCF.Position - hrp.Position
 				local dist = toDest.Magnitude
 				local travelSpeed = math.clamp(Cfg.farmTravelSpeed or 220, 40, 420)
@@ -292,12 +292,28 @@ local function stepHeartbeat(dt)
 	end
 end
 
+local function popToSurfaceIfUnderground(char)
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+	local rp = makeWallRayParams()
+	local upHit = Workspace:Raycast(hrp.Position, Vector3.new(0, 45, 0), rp)
+	if not upHit then return end
+	local topStart = Vector3.new(hrp.Position.X, upHit.Position.Y + 35, hrp.Position.Z)
+	local downHit = Workspace:Raycast(topStart, Vector3.new(0, -80, 0), rp)
+	local targetY = downHit and (downHit.Position.Y + 3.5) or (upHit.Position.Y + 4.0)
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.AssemblyAngularVelocity = Vector3.zero
+	hrp.CFrame = CFrame.new(hrp.Position.X, targetY, hrp.Position.Z)
+end
+
 local function stepStepped()
 	if not DH.isAlive() then return end
 	local char = LocalPlayer.Character
 	if not char then return end
-	local needNoclip = (Cfg.flyEnabled == true)
-		or (Cfg.farmEnabled == true and (Cfg.farmMode == "Below" or Cfg.farmMode == "Behind" or Cfg.farmMode == "Orbit"))
+	local needNoclip = (Cfg.flyEnabled == true) or (Cfg.farmEnabled == true)
+	if (not needNoclip) and Movement._noclipActive then
+		popToSurfaceIfUnderground(char)
+	end
 	setNoclip(char, needNoclip)
 end
 

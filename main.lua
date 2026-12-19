@@ -74,10 +74,11 @@ do
 end
 
 local DH = {
-	Version        = "1.3",
+	Version        = "1.4",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
+		[14220581641] = { name = "Forest", version = 1055 },
 		[14220581884] = { name = "Plains", version = 996 },
 	},
 	Epoch          = EPOCH,
@@ -176,8 +177,8 @@ DH.Cfg = {
 	walkSpeed         = 70,    -- studs/s via smooth CFrame nudge (works alongside UpdateSpeeds.luau)
 	-- Auto-Farm Attach (Behind / Below / Above / Orbit)
 	farmEnabled       = false,
-	farmMode          = "Behind", -- "Behind" | "Below" | "Above" | "Orbit"
-	farmDist          = 5.5,      -- studs offset from target
+	farmMode          = "Below",  -- "Behind" | "Below" | "Above" | "Orbit"
+	farmDist          = 10.0,     -- studs offset from target (range 9..12; measured Bokken hit 9..11, long weapons up to 12)
 	farmOrbitSpeed    = 3.2,      -- rad/s in Orbit mode
 	farmTravelSpeed   = 220,      -- studs/s approach speed (< 600 LaunchGuard cap)
 	farmAutoM1        = true,     -- auto-equip Combat & M1 when attached (yields during AP parry/dodge)
@@ -4167,7 +4168,7 @@ local Movement = {
 -- Pure attach position/CFrame solver (exposed for isolated unit verification)
 -- mode: "Behind" | "Below" | "Above" | "Orbit"
 function Movement.computeAttachCFrame(targetCF, mode, dist, orbitAngle)
-	local d = math.clamp(tonumber(dist) or 5.5, 2.0, 24.0)
+	local d = math.clamp(tonumber(dist) or 10.0, 2.0, 24.0)
 	local tPos = targetCF.Position
 	local look = targetCF.LookVector
 	local flatLook = Vector3.new(look.X, 0, look.Z)
@@ -4338,11 +4339,11 @@ local function stepHeartbeat(dt)
 		if target then
 			local tHrp = target:FindFirstChild("HumanoidRootPart")
 			if tHrp then
-				local mode = Cfg.farmMode or "Behind"
+				local mode = Cfg.farmMode or "Below"
 				if mode == "Orbit" then
 					Movement._orbitAngle = (Movement._orbitAngle + cdt * (Cfg.farmOrbitSpeed or 3.2)) % (math.pi * 2)
 				end
-				local desiredCF = Movement.computeAttachCFrame(tHrp.CFrame, mode, Cfg.farmDist or 5.5, Movement._orbitAngle)
+				local desiredCF = Movement.computeAttachCFrame(tHrp.CFrame, mode, Cfg.farmDist or 10.0, Movement._orbitAngle)
 				local toDest = desiredCF.Position - hrp.Position
 				local dist = toDest.Magnitude
 				local travelSpeed = math.clamp(Cfg.farmTravelSpeed or 220, 40, 420)
@@ -4428,12 +4429,28 @@ local function stepHeartbeat(dt)
 	end
 end
 
+local function popToSurfaceIfUnderground(char)
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+	local rp = makeWallRayParams()
+	local upHit = Workspace:Raycast(hrp.Position, Vector3.new(0, 45, 0), rp)
+	if not upHit then return end
+	local topStart = Vector3.new(hrp.Position.X, upHit.Position.Y + 35, hrp.Position.Z)
+	local downHit = Workspace:Raycast(topStart, Vector3.new(0, -80, 0), rp)
+	local targetY = downHit and (downHit.Position.Y + 3.5) or (upHit.Position.Y + 4.0)
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.AssemblyAngularVelocity = Vector3.zero
+	hrp.CFrame = CFrame.new(hrp.Position.X, targetY, hrp.Position.Z)
+end
+
 local function stepStepped()
 	if not DH.isAlive() then return end
 	local char = LocalPlayer.Character
 	if not char then return end
-	local needNoclip = (Cfg.flyEnabled == true)
-		or (Cfg.farmEnabled == true and (Cfg.farmMode == "Below" or Cfg.farmMode == "Behind" or Cfg.farmMode == "Orbit"))
+	local needNoclip = (Cfg.flyEnabled == true) or (Cfg.farmEnabled == true)
+	if (not needNoclip) and Movement._noclipActive then
+		popToSurfaceIfUnderground(char)
+	end
 	setNoclip(char, needNoclip)
 end
 
@@ -4532,7 +4549,7 @@ do
 	local pill = Instance.new("Frame")
 	pill.Name = "StatusPill"
 	pill.Size = UDim2.fromOffset(440, 30)
-	pill.Position = UDim2.new(0.5, -220, 0, 52)
+	pill.Position = UDim2.new(0.5, -220, 0, 10)
 	pill.BackgroundColor3 = Color3.fromRGB(16, 18, 26)
 	pill.BackgroundTransparency = 0.16
 	pill.BorderSizePixel = 0
@@ -4724,9 +4741,10 @@ local function initUI()
 	rightFarm:AddSlider("DH_FarmDist", {
 		Text = "Attach Distance",
 		Default = Cfg.farmDist,
-		Min = 3,
-		Max = 18,
+		Min = 9,
+		Max = 12,
 		Rounding = 1,
+		Suffix = " st",
 		Callback = function(v) Cfg.farmDist = v end,
 	})
 	rightFarm:AddSlider("DH_OrbitSpd", {

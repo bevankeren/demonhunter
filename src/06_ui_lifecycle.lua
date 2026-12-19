@@ -79,7 +79,7 @@ do
 	local pill = Instance.new("Frame")
 	pill.Name = "StatusPill"
 	pill.Size = UDim2.fromOffset(440, 30)
-	pill.Position = UDim2.new(0.5, -220, 0, 52)
+	pill.Position = UDim2.new(0.5, -220, 0, 10)
 	pill.BackgroundColor3 = Color3.fromRGB(16, 18, 26)
 	pill.BackgroundTransparency = 0.16
 	pill.BorderSizePixel = 0
@@ -271,9 +271,10 @@ local function initUI()
 	rightFarm:AddSlider("DH_FarmDist", {
 		Text = "Attach Distance",
 		Default = Cfg.farmDist,
-		Min = 3,
-		Max = 18,
+		Min = 9,
+		Max = 12,
 		Rounding = 1,
+		Suffix = " st",
 		Callback = function(v) Cfg.farmDist = v end,
 	})
 	rightFarm:AddSlider("DH_OrbitSpd", {

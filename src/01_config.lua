@@ -74,10 +74,11 @@ do
 end
 
 local DH = {
-	Version        = "1.3",
+	Version        = "1.4",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
+		[14220581641] = { name = "Forest", version = 1055 },
 		[14220581884] = { name = "Plains", version = 996 },
 	},
 	Epoch          = EPOCH,
@@ -176,8 +177,8 @@ DH.Cfg = {
 	walkSpeed         = 70,    -- studs/s via smooth CFrame nudge (works alongside UpdateSpeeds.luau)
 	-- Auto-Farm Attach (Behind / Below / Above / Orbit)
 	farmEnabled       = false,
-	farmMode          = "Behind", -- "Behind" | "Below" | "Above" | "Orbit"
-	farmDist          = 5.5,      -- studs offset from target
+	farmMode          = "Below",  -- "Behind" | "Below" | "Above" | "Orbit"
+	farmDist          = 10.0,     -- studs offset from target (range 9..12; measured Bokken hit 9..11, long weapons up to 12)
 	farmOrbitSpeed    = 3.2,      -- rad/s in Orbit mode
 	farmTravelSpeed   = 220,      -- studs/s approach speed (< 600 LaunchGuard cap)
 	farmAutoM1        = true,     -- auto-equip Combat & M1 when attached (yields during AP parry/dodge)
