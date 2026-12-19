@@ -1,0 +1,4217 @@
+-- ============================================================================
+-- FLUFFY (DEMON HUNTER) — 01 CONFIG, LIFECYCLE, STAFF GUARD & PHYSICS CONSTANTS
+-- Verified Build: Tokyo (PlaceId = 14220581261, GameId = 4127666953, PlaceVersion = 1869)
+-- Server Physics: Measured live in Tahap 1 Calibration (2026-12-19)
+-- ============================================================================
+if not game:IsLoaded() then
+	pcall(function() game.Loaded:Wait() end)
+end
+
+-- Cleanly unload any previous instance of Demon Hunter Auto-Parry on re-exec
+do
+	local env = type(getgenv) == "function" and getgenv() or _G
+	local seen = {}
+	for _, root in ipairs({ env, _G, shared }) do
+		if type(root) == "table" then
+			local prev = rawget(root, "__DH_AP_NS")
+			if type(prev) == "table" and not seen[prev] then
+				seen[prev] = true
+				if type(prev.Unload) == "function" and not prev.Unloaded then
+					pcall(prev.Unload, { isReexec = true })
+					task.wait(0.05)
+				end
+				prev.Unloading = true
+				prev.Unloaded = true
+				for _, th in ipairs(prev.Threads or {}) do pcall(task.cancel, th) end
+				for _, fn in ipairs(prev.Cleanups or {}) do pcall(fn) end
+				for _, conn in ipairs(prev.Connections or {}) do pcall(function() conn:Disconnect() end) end
+			end
+		end
+	end
+end
+
+local EPOCH = ((rawget(_G, "__DH_AP_EPOCH") or 0) + 1)
+_G.__DH_AP_EPOCH = EPOCH
+
+if type(setthreadidentity) == "function" then
+	pcall(setthreadidentity, 8)
+end
+
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local Workspace         = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService  = game:GetService("UserInputService")
+local HttpService       = game:GetService("HttpService")
+local Stats             = game:GetService("Stats")
+local CoreGui           = game:GetService("CoreGui")
+local VirtualUser       = game:GetService("VirtualUser")
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	LocalPlayer = Players.LocalPlayer
+end
+
+-- Clean orphaned DH Auto-Parry UIs before boot
+do
+	local guiNames = { DH_AP_Hud = true, DH_AP_Hitbox3D = true, DH_AP_VersionWarn = true }
+	local roots = {}
+	if type(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and hui then roots[#roots + 1] = hui end
+	end
+	roots[#roots + 1] = CoreGui
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	if pg then roots[#roots + 1] = pg end
+	for _, root in ipairs(roots) do
+		for _, ch in ipairs(root:GetChildren()) do
+			if guiNames[ch.Name] or (ch:IsA("ScreenGui") and ch:GetAttribute("FluffyOwner") == "DemonHunter") then
+				pcall(function() ch:Destroy() end)
+			end
+		end
+	end
+end
+
+local DH = {
+	Version        = "1.1",
+	VerifiedGameId = 4127666953,
+	VerifiedPlaces = {
+		[14220581261] = { name = "Tokyo", version = 1876 },
+		[14220581884] = { name = "Plains", version = 996 },
+	},
+	Epoch          = EPOCH,
+	Unloading      = false,
+	Unloaded       = false,
+	SiLMode        = false, -- true during automated Live SiL dummy testing
+	Connections    = {},
+	Threads        = {},
+	Cleanups       = {},
+	Services       = {
+		Players           = Players,
+		RunService        = RunService,
+		Workspace         = Workspace,
+		ReplicatedStorage = ReplicatedStorage,
+		UserInputService  = UserInputService,
+		HttpService       = HttpService,
+		Stats             = Stats,
+		CoreGui           = CoreGui,
+		VirtualUser       = VirtualUser,
+		LocalPlayer       = LocalPlayer,
+	},
+}
+
+-- ============================================================================
+-- VERIFIED SERVER PHYSICS (Tahap 1 Live Measurements on PlaceVersion 1869)
+-- ============================================================================
+DH.Physics = {
+	-- EVENTS.Block:FireServer() is a server toggle: 1st call adds Parry (~231-295ms),
+	-- PingParry (~289-327ms), Blocking, NLCDSABL; 2nd call removes Blocking (NLCDSABL lingers ~215ms).
+	blockIsToggle          = true,
+	parryWindow            = 0.24,  -- conservative core Parry window (measured 231-295ms)
+	pingParryWindow        = 0.30,  -- measured PingParry window (289-327ms)
+	parryCooldown          = 1.02,  -- conservative full server ParryCD (~0.95-1.15s); falls back cleanly to Dodge during CD
+	nlcdPostRelease        = 0.22,  -- measured NLCDSABL removal ~215ms after Blocking removal
+	-- EVENTS.playerEvents.dash:FireServer(dir, dashLen) grants Dodge (~294ms) & BigDodge (~468ms).
+	dodgeIFrame            = 0.29,  -- measured Dodge window (~294ms)
+	bigDodgeIFrame         = 0.45,  -- measured BigDodge window (~442-468ms)
+	dodgeCooldown          = 1.05,  -- measured fail@0.71s, pass@1.015s
+	dashLength             = 0.35,  -- verified from MovementController/init.luau:8
+	dashSpeed              = 55.0,  -- verified from MovementController/init.luau:9 (well below LaunchGuard 600 limit!)
+	dashWorksWhileBlocking = true,  -- verified live: dashDuringBlock = { gotDodge=true, stillBlocking=true }
+	-- Feint -> Block fires immediately on swing start (mirroring PlayerControls:Feint(true)) so packet lands inside server's 216ms feintTrigger window even at 300ms RTT.
+	feintBlockGap          = 0.14,  -- verified live: Feint@306ms -> Block@468ms -> server Feinting + Parry/PingParry!
+	feintWaitMax           = 0.10,  -- low-ping fallback window if feintTrigger arrives after initial tap
+	-- LaunchGuard safety ceiling (StarterCharacterScripts/LaunchGuard.luau: max velocity 600)
+	maxSafeVelocity        = 120.0,
+}
+
+-- ============================================================================
+-- USER-CONFIGURABLE AUTO-PARRY SETTINGS
+-- ============================================================================
+DH.Cfg = {
+	enabled           = true,
+	-- Per-category toggles (all ON by default)
+	catWeapon         = true,
+	catBreathing      = true,
+	catBda            = true,
+	catBoss           = true,
+	catNpc            = true,
+	catVfx            = true,
+	catProjectiles    = true,
+	-- Timing & Latency (verified live against real server Demon NPC + 491-anim SiL)
+	leadBiasMs        = 0,     -- fine-tune lead (+ms triggers earlier, -ms later)
+	parryLeadBase     = 0.100, -- centers real server activation inside 240-300ms Parry/PingParry window
+	dodgeLeadBase     = 0.115, -- centers real server activation inside 294-468ms Dodge/BigDodge window
+	pingCompScale     = 1.00,  -- real server entities: 0.5*RTT anim replication down + 0.5*RTT Block:FireServer up = 1.0*RTT
+	silDummyPingScale = 0.62,  -- local client-side SiL dummy has 0ms anim download delay
+	maxPingComp       = 0.45,  -- supports up to 450ms RTT cleanly
+	minHoldSec        = 0.25,  -- minimum block hold duration before auto-release toggle
+	maxHoldSec        = 0.45,  -- max dynamic hold duration
+	-- Spatial & Hitbox
+	rangePad          = 2.0,   -- extra forgiving stud pad on melee reach
+	useVelPrediction  = true,  -- project attacker + self velocity forward to tImpact
+	useWeaponScale    = true,  -- apply Info/Weapons.luau reach multiplier dynamically
+	maxTrackDist      = 85.0,  -- ignore enemies farther than this for Channel A
+	-- Smart Combat Rules
+	avoidGuardbreak   = true,  -- Dodge unparryables/guardbreaks & low-posture attacks
+	lowPosturePct     = 0.25,  -- below 25% posture, prefer Dodge over raw Block fallback
+	dodgeGrabs        = true,  -- prioritize Dodge against grabs (ScytheGrab, ChokeSlam, Feast, etc.)
+	respectCounters   = true,  -- track COUNTER_STANCES and never false-parry on stance
+	feintOwnSwing     = true,  -- 2-layer mid-swing Feint -> 0.12s -> Block/Dodge
+	blockFallback     = true,  -- allow raw Block fallback when both Parry & Dodge are on CD
+	ignoreSameRace    = false, -- keep false by default so PvP sparring / same-race duels still parry
+	-- Visuals, ESP & Diagnostics
+	showHitbox3D      = false,
+	showParryHud      = true,
+	debugTelemetry    = false,
+	espPlayers        = true,
+	espNpcs           = true,
+	espPlayerMaxDist  = 3500,
+	espNpcMaxDist     = 900,
+	-- Safety
+	staffGuardEnabled = true,
+	staffGuardAction  = "Notify", -- "Notify" | "DisableAP"
+	antiAfk           = true,
+}
+
+-- ============================================================================
+-- VERIFIED STAFF USER IDS (sourced directly from ReplicatedStorage/Info/Perms.luau)
+-- ============================================================================
+DH.StaffUserIds = {
+	-- Admin
+	[3520967]    = "Admin",
+	[1388391899] = "Admin",
+	[109927308]  = "Admin",
+	[221025778]  = "Admin",
+	[71305185]   = "Admin",
+	[62028634]   = "Admin",
+	[4847866632] = "Admin",
+	-- SuperHeadManagers
+	[284688478]  = "SuperHeadManager",
+	-- HeadMods
+	[548339117]  = "HeadMod",
+	[289471113]  = "HeadMod",
+	[759900780]  = "HeadMod",
+	[2269735191] = "HeadMod",
+	-- Mods
+	[7327920830] = "Mod",
+	[282184822]  = "Mod",
+	-- JrMods
+	[13920371]   = "JrMod",
+	[426859289]  = "JrMod",
+	[37973312]   = "JrMod",
+	[671241]     = "JrMod",
+}
+
+-- ============================================================================
+-- LIFECYCLE & NETWORK HELPERS
+-- ============================================================================
+function DH.isAlive()
+	return (not DH.Unloaded) and (not DH.Unloading) and (_G.__DH_AP_EPOCH == EPOCH)
+end
+
+function DH.regConn(conn)
+	if conn then
+		DH.Connections[#DH.Connections + 1] = conn
+	end
+	return conn
+end
+
+function DH.regCleanup(fn)
+	if type(fn) == "function" then
+		DH.Cleanups[#DH.Cleanups + 1] = fn
+	end
+end
+
+function DH.spawnLoop(fn)
+	local th = task.spawn(function()
+		xpcall(fn, function(err)
+			warn("[DH_AP] Thread error: " .. tostring(err) .. "\n" .. debug.traceback())
+		end)
+	end)
+	DH.Threads[#DH.Threads + 1] = th
+	return th
+end
+
+function DH.getPingSec()
+	-- Prefer LocalPlayer:GetNetworkPing() (in seconds, one-way on some engines / RTT on others —
+	-- compare with DataPing ms from Stats to stay exact)
+	local rttSec = nil
+	local okS, dp = pcall(function()
+		return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+	end)
+	if okS and type(dp) == "number" and dp > 0 and dp < 5000 then
+		rttSec = dp / 1000
+	end
+	if not rttSec then
+		local okP, lpPing = pcall(function() return LocalPlayer:GetNetworkPing() end)
+		if okP and type(lpPing) == "number" and lpPing > 0 and lpPing < 5 then
+			-- GetNetworkPing() returns one-way in seconds; RTT ~= 2x
+			rttSec = lpPing * 2
+		end
+	end
+	return math.clamp(rttSec or 0.12, 0.015, 0.80)
+end
+
+function DH.notify(title, text, duration)
+	if DH.Library and type(DH.Library.Notify) == "function" then
+		pcall(function()
+			DH.Library:Notify({
+				Title = tostring(title or "Demon Hunter AP"),
+				Description = tostring(text or ""),
+				Time = duration or 4,
+			})
+		end)
+	else
+		print(("[DH_AP] %s: %s"):format(tostring(title or "Info"), tostring(text or "")))
+	end
+end
+
+-- Check PlaceVersion provenance (non-blocking warning so script never deadlocks in headless SiL)
+do
+	local pInfo = DH.VerifiedPlaces[game.PlaceId]
+	if game.GameId ~= DH.VerifiedGameId then
+		warn(("[DH_AP] Unverified GameId=%s (expected %s); proceed with caution."):format(tostring(game.GameId), tostring(DH.VerifiedGameId)))
+	elseif pInfo and game.PlaceVersion ~= pInfo.version then
+		warn(("[DH_AP] %s PlaceVersion=%s differs from verified %s; verify offsets/animations."):format(pInfo.name, tostring(game.PlaceVersion), tostring(pInfo.version)))
+	end
+end
+
+-- Publish namespace
+do
+	local env = type(getgenv) == "function" and getgenv() or _G
+	if type(env) == "table" then env.__DH_AP_NS = DH end
+	_G.__DH_AP_NS = DH
+	shared.__DH_AP_NS = DH
+end
+
+-- ============================================================================
+-- FLUFFY (DEMON HUNTER) — 02 GAME ADAPTER (SERVER STATE, INPUTS & ORACLES)
+-- Decouples Demon Hunter remotes/character flags from the universal parry engine.
+-- Every remote name and character flag verified on Tokyo PlaceVersion 1869.
+-- ============================================================================
+local DH = rawget(_G, "__DH_AP_NS")
+assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 02_game_adapter.lua")
+
+local Players           = DH.Services.Players
+local Workspace         = DH.Services.Workspace
+local ReplicatedStorage = DH.Services.ReplicatedStorage
+local LocalPlayer       = DH.Services.LocalPlayer
+
+local EVENTS       = ReplicatedStorage:WaitForChild("EVENTS", 10)
+local BlockRemote  = EVENTS and EVENTS:FindFirstChild("Block")
+local FeintRemote  = EVENTS and EVENTS:FindFirstChild("Feint")
+local PlayerEvents = EVENTS and EVENTS:FindFirstChild("playerEvents")
+local DashRemote   = PlayerEvents and PlayerEvents:FindFirstChild("dash")
+local EffectsRem   = EVENTS and EVENTS:FindFirstChild("Effects")
+local EffectLocal  = EVENTS and EVENTS:FindFirstChild("EffectLocal")
+local UpdateBall   = EVENTS and EVENTS:FindFirstChild("UpdateBallPos")
+local FruitFXRem   = EVENTS and EVENTS:FindFirstChild("FruitFX")
+
+local Adapter = {
+	blockDesired           = false,
+	lastBlockSendAt        = 0,
+	lastBlockPressSendAt   = 0,
+	lastBlockReleaseSendAt = 0,
+	lastParryStartAt       = 0,
+	lastParryEndAt         = 0,
+	lastBlockReleaseAt     = 0,
+	lastDodgeSendAt        = 0,
+	lastFeintSendAt        = 0,
+	lastM1FireAt           = 0,
+	lastLocalAttackAt      = 0,
+	serverParryActive      = false,
+	serverBlockActive      = false,
+	serverDodgeActive      = false,
+	_pressInFlight         = false,
+	_releaseInFlight       = false,
+	_oracleCb              = nil,
+	_charConns             = {},
+	_boundChar             = nil,
+	_watchdogRunning       = false,
+}
+
+function Adapter.getLocalCharacter()
+	local char = LocalPlayer.Character
+	if not char or not char.Parent then return nil, nil, nil end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hum or hum.Health <= 0 then return nil, nil, nil end
+	return char, hrp, hum
+end
+
+function Adapter.getEntityFolder()
+	return Workspace:FindFirstChild("Live")
+end
+
+-- Mirrors ReplicatedStorage/Info/Combat.luau:GetStyleNameFromCharacter + Weapons.luau
+function Adapter.resolveWeaponStyle(model)
+	if not model or not model.Parent then return "Katana" end
+	-- Check ForceCombatStyle overrides first
+	local hi, lo = nil, nil
+	for _, ch in ipairs(model:GetChildren()) do
+		if ch.Name == "ForceCombatStyle" and ch:IsA("StringValue") then
+			if ch:GetAttribute("LowPriority") then
+				lo = lo or ch.Value
+			elseif not hi then
+				hi = ch.Value
+			end
+		end
+	end
+	if hi or lo then return hi or lo end
+
+	local race = model:GetAttribute("Race")
+	local isHuman = (race == "Human")
+	local hybrid = (not isHuman) and (model:GetAttribute("Hybrid") == true)
+	local breath = model:GetAttribute("Breath")
+	local variant = model:GetAttribute("WeaponVariantEnabled") and model:GetAttribute("WeaponVariant")
+
+	if model:GetAttribute("Heavenly") then return "Fist" end
+
+	if isHuman or hybrid then
+		if (hybrid and model:GetAttribute("DemonFinalSelection") ~= true)
+			or (not hybrid and model:GetAttribute("FinalSelection") ~= true) then
+			return "Bokken"
+		end
+		if breath == "Stone" then return "Axe and Flail" end
+		if breath == "Love" then return "Whip Blade" end
+		if breath == "Breathless" then return "Tanto and Shotgun" end
+		if type(variant) == "string" and variant ~= "" then return variant end
+		if breath == "Beast" then return "Dual Katanas" end
+		if breath == "Sound" then return "Dual Chained Cleavers" end
+		if breath == "Insect" then return "Stinger Katana" end
+		return "Katana"
+	end
+
+	local bda = model:FindFirstChild("StyleBDALoaded")
+	if bda and bda:IsA("StringValue") and bda.Value ~= "" then
+		if bda.Value == "Hairo" and model:FindFirstChild("HairoForm") then
+			return "HairoForm"
+		end
+		return bda.Value
+	end
+	return "Fist"
+end
+
+function Adapter.resolveWeaponReachMult(model)
+	if not DH.Cfg.useWeaponScale then return 1.0 end
+	local style = Adapter.resolveWeaponStyle(model)
+	local tbl = DH.Catalogs and DH.Catalogs.WEAPON_REACH_MULT
+	return (tbl and tbl[style]) or 1.0
+end
+
+-- Mirrors Info/Combat.luau:ValidateTarget + SharedFunctions/CanBeHit + PvPShieldBlocks
+function Adapter.isHostile(model)
+	local myChar = LocalPlayer.Character
+	if not model or not myChar or model == myChar or not model.Parent then return false end
+	if not model:IsA("Model") then return false end
+
+	-- Allow Live SiL test dummy when explicitly flagged & SiLMode is active
+	if DH.SiLMode and model:GetAttribute("__DH_SIL_DUMMY") == true then
+		return true
+	end
+
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	local hrp = model:FindFirstChild("HumanoidRootPart")
+	if not hum or not hrp or hum.Health <= 0 then return false end
+
+	-- Non-combat / protected attributes from CanBeHit.luau
+	if model:GetAttribute("NoTarget") or model:GetAttribute("STATIC_NPC") or model:FindFirstChild("Forcefield") then
+		return false
+	end
+
+	-- Gauntlet arena isolation (Combat.luau:152-161)
+	local myArena = myChar:GetAttribute("GauntletArena")
+	local thArena = model:GetAttribute("GauntletArena")
+	if (myArena or thArena) and myArena ~= thArena then
+		return false
+	end
+
+	-- Friendly NPC check (Combat.luau:163-172)
+	local friendlyRace = model:GetAttribute("FriendlyToRace")
+	local myRace = myChar:GetAttribute("Race")
+	if friendlyRace and myRace and friendlyRace == myRace then
+		return false
+	end
+
+	-- PvP shield check between players (PvPShieldBlocks.luau)
+	local otherPlr = Players:GetPlayerFromCharacter(model)
+	if otherPlr then
+		if not Workspace:GetAttribute("PvPShieldDisabled") then
+			local myShield = LocalPlayer:GetAttribute("PvPShield") == true and not LocalPlayer:GetAttribute("PvPShieldPaused")
+			local otShield = otherPlr:GetAttribute("PvPShield") == true and not otherPlr:GetAttribute("PvPShieldPaused")
+			if (myShield or otShield) and not myChar:GetAttribute("battling") and not myArena then
+				return false
+			end
+		end
+		if DH.Cfg.ignoreSameRace and myRace and model:GetAttribute("Race") == myRace then
+			return false
+		end
+	end
+
+	return true
+end
+
+-- Reads REAL live server-replicated defense state from LocalPlayer.Character
+function Adapter.getDefenseState()
+	local now = os.clock()
+	local char, hrp, hum = Adapter.getLocalCharacter()
+	if not char then
+		return {
+			alive = false, canParry = false, canDodge = false, canBlock = false,
+			isParrying = false, isBlocking = false, isDodging = false,
+			isStunned = true, isSwinging = false, canFeintNow = false,
+			posture = 0, postureMax = 150, posturePct = 0,
+		}
+	end
+
+	local isParrying  = char:FindFirstChild("Parry") ~= nil
+	local isPingParry = char:FindFirstChild("PingParry") ~= nil
+	local isBlocking  = char:FindFirstChild("Blocking") ~= nil
+	local isDodging   = (char:FindFirstChild("Dodge") ~= nil) or (char:FindFirstChild("BigDodge") ~= nil)
+	local hasNLCD     = char:FindFirstChild("NLCDSABL") ~= nil
+
+	-- Stun / lock states verified from SharedFunctions/IsNotStunned.luau & LaunchGuard.luau
+	local isStunned = (char:FindFirstChild("Stun") ~= nil)
+		or (char:FindFirstChild("Ragdoll") ~= nil)
+		or (char:FindFirstChild("Grabbed") ~= nil)
+		or (char:FindFirstChild("PauseCharacter") ~= nil)
+		or (char:FindFirstChild("Disabled") ~= nil)
+		or (char:FindFirstChild("Guardbreak") ~= nil)
+		or hum.Sit
+
+	-- Swinging state: Layer 1 (_G.MySwingingState BoolValue + feintTrigger/feintMove) + Layer 2 (recent local M1)
+	local states = char:FindFirstChild("States")
+	local swingBool = nil
+	if _G.MySwingingState and states then
+		local sv = states:FindFirstChild(_G.MySwingingState)
+		if sv and sv:IsA("BoolValue") then swingBool = sv.Value end
+	end
+	local hasFeintTrig = (char:FindFirstChild("feintTrigger") ~= nil) or (char:FindFirstChild("feintMove") ~= nil)
+	local hasFeintCD   = char:FindFirstChild("FeintCD") ~= nil
+	local isSwinging   = (swingBool == true)
+		or hasFeintTrig
+		or ((now - Adapter.lastM1FireAt) < 0.35)
+		or ((now - Adapter.lastLocalAttackAt) < 0.45)
+	local canFeintNow  = hasFeintTrig and (not hasFeintCD)
+
+	-- Posture DoubleConstrainedValue (0..150; full=150, drains toward 0 on hits)
+	local postObj = char:FindFirstChild("Posture")
+	local posture = postObj and postObj.Value or 150
+	local postureMax = (postObj and postObj.MaxValue and postObj.MaxValue > 0) and postObj.MaxValue or 150
+	local posturePct = math.clamp(posture / postureMax, 0, 1)
+
+	local phys = DH.Physics
+	local inFlightWin = DH.getPingSec() * 1.45 + 0.16
+	local pressInFlight   = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
+	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
+	if Adapter._pressInFlight and not pressInFlight then Adapter._pressInFlight = false end
+	if Adapter._releaseInFlight and not releaseInFlight then Adapter._releaseInFlight = false end
+
+	local parryReady = (not isStunned)
+		and (not isBlocking)
+		and (not hasNLCD)
+		and (not pressInFlight)
+		and (not releaseInFlight)
+		and ((now - Adapter.lastParryStartAt) >= phys.parryCooldown)
+		and ((now - Adapter.lastBlockReleaseAt) >= phys.nlcdPostRelease)
+
+	local blockReady = (not isStunned)
+		and (not isBlocking)
+		and (not hasNLCD)
+		and (not pressInFlight)
+		and (not releaseInFlight)
+
+	-- Dash check mirroring MovementController/CanDash.luau (note: Blocking is allowed!)
+	local noDash = (char:FindFirstChild("isDashing") ~= nil and char:FindFirstChild("dashcdreset") == nil)
+		or (char:FindFirstChild("NoDash") ~= nil)
+		or (char:FindFirstChild("Floating") ~= nil)
+		or (char:FindFirstChild("MovementImpaired") ~= nil)
+		or (char:FindFirstChild("Bogged") ~= nil)
+	local dodgeReady = (not isStunned)
+		and (not isDodging)
+		and (not noDash)
+		and ((now - Adapter.lastDodgeSendAt) >= phys.dodgeCooldown)
+
+	return {
+		alive        = true,
+		char         = char,
+		hrp          = hrp,
+		hum          = hum,
+		isParrying   = isParrying or isPingParry,
+		isCoreParry  = isParrying,
+		isBlocking   = isBlocking,
+		isDodging    = isDodging,
+		isStunned    = isStunned,
+		isUsingSkill = char:FindFirstChild("UsingSkill") ~= nil,
+		isSwinging   = isSwinging,
+		canFeintNow  = canFeintNow,
+		posture      = posture,
+		postureMax   = postureMax,
+		posturePct   = posturePct,
+		canParry     = parryReady,
+		canBlock     = blockReady,
+		canDodge     = dodgeReady,
+	}
+end
+
+-- Toggle-safe Block/Parry PRESS (never double-fires into an unintended release)
+function Adapter.pressBlock()
+	if not BlockRemote then return false end
+	local char = LocalPlayer.Character
+	if not char then return false end
+	local now = os.clock()
+	local inFlightWin = DH.getPingSec() * 1.45 + 0.16
+	local pressInFlight = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
+	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
+
+	-- Already pressing (in-flight) -> do not double-toggle
+	if pressInFlight then
+		Adapter.blockDesired = true
+		return true
+	end
+	-- Already blocking on server and NOT releasing -> stay blocking
+	if char:FindFirstChild("Blocking") and not releaseInFlight then
+		Adapter.blockDesired = true
+		return true
+	end
+	Adapter.blockDesired = true
+	Adapter._pressInFlight = true
+	Adapter._releaseInFlight = false
+	Adapter.lastBlockPressSendAt = now
+	Adapter.lastBlockSendAt = now
+	Adapter.lastParryStartAt = now
+	BlockRemote:FireServer()
+	return true
+end
+
+-- Toggle-safe Block RELEASE with in-flight guard & anti-stuck watchdog
+function Adapter.releaseBlock()
+	if not BlockRemote then return false end
+	Adapter.blockDesired = false
+	local char = LocalPlayer.Character
+	if not char then return false end
+	local now = os.clock()
+	local inFlightWin = DH.getPingSec() * 1.45 + 0.16
+	local pressInFlight = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
+	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
+
+	-- Guard against sending a second toggle while our release is already in flight over RTT!
+	if releaseInFlight then
+		return true
+	end
+
+	if char:FindFirstChild("Blocking") then
+		Adapter._releaseInFlight = true
+		Adapter._pressInFlight = false
+		Adapter.lastBlockReleaseAt = now
+		Adapter.lastBlockReleaseSendAt = now
+		Adapter.lastBlockSendAt = now
+		BlockRemote:FireServer()
+	elseif pressInFlight then
+		-- Press is still in-flight to server! Schedule a single watchdog release once Blocking lands.
+		if not Adapter._watchdogRunning then
+			Adapter._watchdogRunning = true
+			task.spawn(function()
+				local deadline = os.clock() + DH.getPingSec() * 1.6 + 0.28
+				while DH.isAlive() and (not Adapter.blockDesired) and os.clock() < deadline do
+					local c = LocalPlayer.Character
+					if c and c:FindFirstChild("Blocking") and (not Adapter._releaseInFlight) then
+						local tNow = os.clock()
+						Adapter._releaseInFlight = true
+						Adapter._pressInFlight = false
+						Adapter.lastBlockReleaseAt = tNow
+						Adapter.lastBlockReleaseSendAt = tNow
+						Adapter.lastBlockSendAt = tNow
+						BlockRemote:FireServer()
+						break
+					end
+					task.wait(0.025)
+				end
+				Adapter._watchdogRunning = false
+			end)
+		end
+	end
+	return true
+end
+
+-- 4-way raycast safe dodge direction solver (avoids walls, SnakeSuper barriers, and cliffs)
+function Adapter.solveRollDirection(hrp, threatOrigin)
+	local cf = hrp.CFrame
+	local dirs = {
+		{ name = "Right", vec = cf.RightVector },
+		{ name = "Left",  vec = -cf.RightVector },
+		{ name = "Back",  vec = -cf.LookVector },
+		{ name = "Front", vec = cf.LookVector },
+	}
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.RespectCanCollide = true
+	local excl = {}
+	for _, n in ipairs({ "Live", "Thrown", "Heads" }) do
+		local f = Workspace:FindFirstChild(n)
+		if f then excl[#excl + 1] = f end
+	end
+	rp.FilterDescendantsInstances = excl
+
+	-- Compute horizontal vector away from threat
+	local away = Vector3.zero
+	if threatOrigin then
+		local d = hrp.Position - threatOrigin
+		d = Vector3.new(d.X, 0, d.Z)
+		if d.Magnitude > 0.1 then away = d.Unit end
+	end
+
+	local bestName, bestScore = "Right", -1e9
+	local probeDist = 14.0
+	for _, entry in ipairs(dirs) do
+		local hvec = Vector3.new(entry.vec.X, 0, entry.vec.Z)
+		if hvec.Magnitude > 0.01 then
+			hvec = hvec.Unit
+			local wallHit = Workspace:Raycast(hrp.Position, hvec * probeDist, rp)
+			local clearDist = wallHit and wallHit.Distance or probeDist
+			-- Check ground at destination to avoid rolling off cliffs (skip check in Sky-Arena if needed)
+			local dest = hrp.Position + hvec * math.min(clearDist - 1.0, 10.0)
+			local groundHit = Workspace:Raycast(dest + Vector3.new(0, 2, 0), Vector3.new(0, -18, 0), rp)
+			local groundBonus = groundHit and 4.0 or -3.0
+			-- Prefer lateral or away from threat; penalize rolling directly into attacker
+			local alignScore = 0
+			if away.Magnitude > 0.1 then
+				local dot = hvec:Dot(away)
+				if dot > 0.25 then alignScore = 5.0
+				elseif dot > -0.35 then alignScore = 6.5 -- perpendicular strafe is strongest!
+				else alignScore = -4.0 end
+			end
+			local score = clearDist + groundBonus + alignScore
+			if score > bestScore then
+				bestScore = score
+				bestName = entry.name
+			end
+		end
+	end
+	return bestName
+end
+
+-- Fires real server Dash/Dodge remote + gentle physical BodyVelocity (never violates LaunchGuard 600 cap)
+function Adapter.fireDodge(threatOrigin, forcedDir)
+	if not DashRemote then return false, nil end
+	local char, hrp, hum = Adapter.getLocalCharacter()
+	if not char then return false, nil end
+
+	local phys = DH.Physics
+	local dirName = forcedDir or Adapter.solveRollDirection(hrp, threatOrigin)
+	local dashLen = phys.dashLength
+	local wasBlocking = (char:FindFirstChild("Blocking") ~= nil) or Adapter.blockDesired
+
+	Adapter.lastDodgeSendAt = os.clock()
+	DashRemote:FireServer(dirName, dashLen)
+
+	-- Apply matching physical dash impulse (capped well below LaunchGuard 600 limit)
+	-- Skip physical BodyVelocity in SiL mode if caller requests stationary oracle testing
+	if not (DH.SiLMode and DH.SiLStationaryDodge) then
+		local dirVec = ({
+			Front = hrp.CFrame.LookVector,
+			Back  = -hrp.CFrame.LookVector,
+			Left  = -hrp.CFrame.RightVector,
+			Right = hrp.CFrame.RightVector,
+		})[dirName] or hrp.CFrame.RightVector
+		local flat = Vector3.new(dirVec.X, 0, dirVec.Z)
+		if flat.Magnitude > 0.01 then flat = flat.Unit end
+
+		local oldBv = hrp:FindFirstChild("dashvelocity")
+		if oldBv then pcall(function() oldBv:Destroy() end) end
+
+		local bv = Instance.new("BodyVelocity")
+		bv.Name = "dashvelocity"
+		bv.MaxForce = Vector3.new(60000, 0, 60000)
+		bv.Velocity = flat * math.min(phys.dashSpeed, phys.maxSafeVelocity)
+		bv.Parent = hrp
+		game:GetService("Debris"):AddItem(bv, dashLen)
+	end
+
+	-- Verified in Tahap 1: dashDuringBlock keeps Blocking true, so cleanly release Block afterward
+	if wasBlocking then
+		task.delay(0.08, function()
+			if DH.isAlive() and not Adapter.blockDesired then
+				Adapter.releaseBlock()
+			end
+		end)
+	end
+
+	return true, dirName
+end
+
+-- 2-layer verified Mid-Swing Feint (mirrors PlayerControls:Feint(true) + ChildAdded retry for both low & high RTT)
+function Adapter.tapFeintAsync(onReadyAfterFeint)
+	if not FeintRemote then
+		if onReadyAfterFeint then onReadyAfterFeint(false) end
+		return
+	end
+	local char = LocalPlayer.Character
+	if not char or char:FindFirstChild("FeintCD") then
+		if onReadyAfterFeint then onReadyAfterFeint(false) end
+		return
+	end
+	task.spawn(function()
+		local phys = DH.Physics
+		-- Fire immediately so on 200-350ms RTT the packet lands inside server's ~216ms feintTrigger window!
+		Adapter.lastFeintSendAt = os.clock()
+		FeintRemote:FireServer()
+		-- On low ping (<150ms), if feintTrigger appears shortly after and FeintCD hasn't fired, send a follow-up tap
+		local t0 = os.clock()
+		local retrySent = false
+		local waitTotal = phys.feintBlockGap or 0.14
+		while DH.isAlive() and (os.clock() - t0) < waitTotal do
+			local c = LocalPlayer.Character
+			if c and (not retrySent) and (not c:FindFirstChild("FeintCD")) and (not c:FindFirstChild("Feinting")) then
+				if (c:FindFirstChild("feintTrigger") or c:FindFirstChild("feintMove")) and (os.clock() - t0) >= 0.04 then
+					retrySent = true
+					Adapter.lastFeintSendAt = os.clock()
+					FeintRemote:FireServer()
+				end
+			end
+			task.wait(0.015)
+		end
+		if DH.isAlive() and onReadyAfterFeint then
+			onReadyAfterFeint(true)
+		end
+	end)
+end
+
+-- Real Server-Oracle binding on LocalPlayer.Character (ChildAdded / ChildRemoved)
+local function bindCharacterOracle(char)
+	for _, c in ipairs(Adapter._charConns) do pcall(function() c:Disconnect() end) end
+	table.clear(Adapter._charConns)
+	Adapter._boundChar = char
+	Adapter.blockDesired = false
+	Adapter._pressInFlight = false
+	Adapter._releaseInFlight = false
+	Adapter.serverParryActive = false
+	Adapter.serverBlockActive = false
+	Adapter.serverDodgeActive = false
+	if not char then return end
+
+	local function emit(kind, name, extra)
+		if Adapter._oracleCb then
+			pcall(Adapter._oracleCb, kind, name, extra)
+		end
+	end
+
+	table.insert(Adapter._charConns, char.ChildAdded:Connect(function(ch)
+		local n = ch.Name
+		if n == "Parry" or n == "PingParry" then
+			Adapter.serverParryActive = true
+			emit("PARRY_ON", n)
+		elseif n == "Blocking" then
+			Adapter.serverBlockActive = true
+			Adapter._pressInFlight = false
+			emit("BLOCK_ON", n)
+			if (not Adapter.blockDesired) and (not Adapter._releaseInFlight) then
+				task.defer(Adapter.releaseBlock)
+			end
+		elseif n == "Dodge" or n == "BigDodge" then
+			Adapter.serverDodgeActive = true
+			emit("DODGE_ON", n, ch:IsA("StringValue") and ch.Value or nil)
+		elseif n == "Hit" or n == "Stun" or n == "Guardbreak" then
+			emit("DAMAGE_FLAG", n)
+		elseif n:sub(1, 12) == "AnimationFX_" then
+			Adapter.lastLocalAttackAt = os.clock()
+		end
+	end))
+
+	table.insert(Adapter._charConns, char.ChildRemoved:Connect(function(ch)
+		local n = ch.Name
+		if n == "Parry" then
+			Adapter.lastParryEndAt = os.clock()
+			if not char:FindFirstChild("PingParry") then Adapter.serverParryActive = false end
+			emit("PARRY_OFF", n)
+		elseif n == "PingParry" then
+			if not char:FindFirstChild("Parry") then Adapter.serverParryActive = false end
+			emit("PARRY_OFF", n)
+		elseif n == "Blocking" then
+			Adapter.serverBlockActive = false
+			Adapter._releaseInFlight = false
+			Adapter.lastBlockReleaseAt = os.clock()
+			if not Adapter._pressInFlight then
+				Adapter.blockDesired = false
+			end
+			emit("BLOCK_OFF", n)
+		elseif n == "Dodge" or n == "BigDodge" then
+			if not char:FindFirstChild("Dodge") and not char:FindFirstChild("BigDodge") then
+				Adapter.serverDodgeActive = false
+			end
+			emit("DODGE_OFF", n)
+		end
+	end))
+
+	-- Also watch local player's own Animator so ANY M1/skill swing (PC, mobile, controller, scripted)
+	-- is detected immediately before feintTrigger even replicates from server
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local localAn = hum and hum:FindFirstChildOfClass("Animator")
+	if localAn then
+		table.insert(Adapter._charConns, localAn.AnimationPlayed:Connect(function(tr)
+			local anim = tr and tr.Animation
+			local id = anim and tostring(anim.AnimationId or ""):match("(%d+)")
+			if id and DH.Catalogs and DH.Catalogs.ATTACKS and DH.Catalogs.ATTACKS[id] then
+				Adapter.lastLocalAttackAt = os.clock()
+			end
+		end))
+	end
+
+	-- Also track local player's M1 clicks so Layer-2 feint detection is zero-latency
+	local states = char:FindFirstChild("States")
+	local m1State = states and states:FindFirstChild("M1")
+	if m1State and m1State:IsA("BoolValue") then
+		table.insert(Adapter._charConns, m1State.Changed:Connect(function(v)
+			if v == true then Adapter.lastM1FireAt = os.clock() end
+		end))
+	end
+end
+
+function Adapter.bindServerOracle(cb)
+	Adapter._oracleCb = cb
+	if LocalPlayer.Character then
+		bindCharacterOracle(LocalPlayer.Character)
+	end
+	DH.regConn(LocalPlayer.CharacterAdded:Connect(function(c)
+		task.defer(bindCharacterOracle, c)
+	end))
+	DH.regConn(DH.Services.UserInputService.InputBegan:Connect(function(input, gp)
+		if not gp and input.UserInputType == Enum.UserInputType.MouseButton1 then
+			Adapter.lastM1FireAt = os.clock()
+		end
+	end))
+	DH.regCleanup(function()
+		for _, c in ipairs(Adapter._charConns) do pcall(function() c:Disconnect() end) end
+		table.clear(Adapter._charConns)
+		-- Ensure we never leave the player stuck holding Block on unload
+		local c = LocalPlayer.Character
+		if c and c:FindFirstChild("Blocking") and BlockRemote then
+			pcall(function() BlockRemote:FireServer() end)
+		end
+	end)
+end
+
+-- Channel B VFX / Network Packet binding
+function Adapter.bindVisualPackets(onPacket)
+	if EffectsRem and EffectsRem:IsA("RemoteEvent") then
+		DH.regConn(EffectsRem.OnClientEvent:Connect(function(name, data)
+			if DH.isAlive() then pcall(onPacket, "Effects", name, data) end
+		end))
+	end
+	if EffectLocal and EffectLocal:IsA("BindableEvent") then
+		DH.regConn(EffectLocal.Event:Connect(function(name, data)
+			if DH.isAlive() then pcall(onPacket, "EffectLocal", name, data) end
+		end))
+	end
+	if UpdateBall and UpdateBall:IsA("RemoteEvent") then
+		DH.regConn(UpdateBall.OnClientEvent:Connect(function(owner, pos)
+			if DH.isAlive() then pcall(onPacket, "UpdateBallPos", owner, pos) end
+		end))
+	end
+	if FruitFXRem and FruitFXRem:IsA("RemoteEvent") then
+		DH.regConn(FruitFXRem.OnClientEvent:Connect(function(kind, a, b)
+			if DH.isAlive() then pcall(onPacket, "FruitFX", kind, { a = a, b = b }) end
+		end))
+	end
+end
+
+DH.Adapter = Adapter
+
+-- ============================================================================
+-- DEMON HUNTER AUTO-PARRY — 03 CATALOGS (100% VERIFIED PlaceVersion 1869)
+-- Sourced from live ReplicatedStorage.Assets.Animations + KeyframeSequence
+-- markers/kinematics + Info/Components.luau + Info/Weapons.luau + LocalEffectModules
+-- ============================================================================
+local DH = rawget(_G, "__DH_AP_NS")
+assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 03_catalogs.lua")
+
+local Catalogs = {}
+
+-- Weapon style hitbox scale multipliers (verified from Info/Weapons.luau)
+Catalogs.WEAPON_REACH_MULT = {
+	["Tanto"]                 = 0.80,
+	["Tanto and Shotgun"]     = 0.85,
+	["Katana"]                = 1.00,
+	["Bokken"]                = 1.00,
+	["Dual Katanas"]          = 1.02,
+	["Stinger Katana"]        = 1.02,
+	["Dual Chained Cleavers"] = 1.12,
+	["Naginata"]              = 1.18,
+	["Axe and Flail"]         = 1.65,
+	["Axe and Flail Old"]     = 1.60,
+	["Whip Blade"]            = 1.70,
+}
+
+-- Counter stances: NEVER parry on stance; record attacker counter state
+Catalogs.COUNTER_STANCES = {
+	["127455658277926"] = { name = "BiwaCounter1", path = "Skills.BiwaCounter1", len = 1.5 },
+	["88279774840551"] = { name = "CompassIdle", path = "Skills.CompassIdle", len = 1.5 },
+	["93526805085963"] = { name = "DeadCalmIdle", path = "Skills.DeadCalmIdle", len = 9.899 },
+	["75592859905197"] = { name = "FlowerCounter", path = "Skills.FlowerCounter", len = 1.233 },
+	["92290385806532"] = { name = "HatredCounter", path = "Skills.HatredCounter", len = 1.5 },
+	["83182746744301"] = { name = "MistCounterStart", path = "Skills.MistCounterStart", len = 2.15 },
+	["97577772044621"] = { name = "Muzan Counter1", path = "Skills.Muzan Counter1", len = 0.666 },
+}
+
+-- Non-threats: Idle, Walk, Run, Block, Parry, Emote, Dash, Victim, Chase, Disguise, shared Walk placeholder
+Catalogs.NON_THREATS = {
+	["507765000"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.jump.JumpAnim
+	["507765644"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.climb.ClimbAnim
+	["507766388"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.idle.Animation1
+	["507766666"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.idle.Animation2
+	["507767968"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.fall.FallAnim
+	["507768375"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.toolnone.ToolNoneAnim
+	["507770239"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.wave.WaveAnim
+	["507770453"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.point.PointAnim
+	["507770677"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.cheer.CheerAnim
+	["507770818"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.laugh.LaughAnim
+	["507771019"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.dance.Animation1
+	["507771955"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.dance.Animation2
+	["507772104"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.dance.Animation3
+	["507776043"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.dance2.Animation1
+	["507776720"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.dance2.Animation2
+	["507776879"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.dance2.Animation3
+	["507777268"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.dance3.Animation1
+	["507777451"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.dance3.Animation2
+	["507777623"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.dance3.Animation3
+	["522635514"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.toolslash.ToolSlashAnim
+	["522638767"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.toollunge.ToolLungeAnim
+	["913376220"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.run.RunAnim
+	["913384386"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.swim.Swim
+	["913389285"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.swimidle.SwimIdle
+	["913402848"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.walk.WalkAnim
+	["2506281703"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.sit.SitAnim
+	["12378268811"] = true, -- NPCAnimPacks.Random.1.AnimPack.Idle
+	["12378278284"] = true, -- NPCAnimPacks.Random.1.AnimPack.Run
+	["12378375317"] = true, -- NPCAnimPacks.Random.2.AnimPack.Idle
+	["12381863669"] = true, -- NPCAnimPacks.Random.1.AnimPack.Walk
+	["12934346904"] = true, -- NPCAnimPacks.Random.2.AnimPack.Run
+	["14366558676"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.Wolf Form.Rig.Animate.mood.Animation1
+	["14876461871"] = true, -- NPCAnimPacks.Custom.Hand_Demon.AnimPack.Idle
+	["14878317306"] = true, -- NPCAnimPacks.Custom.Hand_Demon.AnimPack.Run
+	["15011604559"] = true, -- NPCAnimPacks.Custom.Hand_Demon.AnimPack.Walk
+	["15157494948"] = true, -- ReplicatedStorage.Assets.LocalEffects.Dead Calm.WaveMain.WavesAnim
+	["15332597830"] = true, -- Dragons.1.Idle
+	["15332775632"] = true, -- Dragons.3.Idle
+	["15332787754"] = true, -- Dragons.2.Idle
+	["15332793557"] = true, -- Dragons.4.Idle
+	["17167863788"] = true, -- NPCAnimPacks.Custom.MuscleDemon.AnimPack.Idle
+	["17167871661"] = true, -- NPCAnimPacks.Custom.MuscleDemon.AnimPack.Walk
+	["17182750553"] = true, -- NPCAnimPacks.Custom.MuscleDemon.AnimPack.Run
+	["17422723930"] = true, -- Crows.Sparrow.FallAnimation
+	["17422725739"] = true, -- Crows.Crow.FallAnimation
+	["71032877130645"] = true, -- Combat.Hantengu.ShakeBlock
+	["71050494569645"] = true, -- Combat.Douma.Idle
+	["71124725794503"] = true, -- Combat.Staff.Parry
+	["71427912148671"] = true, -- Skills.DragonDrum2
+	["71521914504970"] = true, -- NPCAnimPacks.Custom.CrawlerDemon.AnimPack.Idle
+	["71598155674530"] = true, -- WalkAnims.R15.Front
+	["71606063476678"] = true, -- Dash.Left
+	["71693464673019"] = true, -- Combat.Tanto and Shotgun.TrueParry2
+	["71800784980591"] = true, -- Combat.BloodScythe.Block
+	["72171083748057"] = true, -- Combat.Akaza.Idle
+	["72333654890167"] = true, -- WalkAnims.R15.Katana60.Left
+	["72364695097771"] = true, -- PickupCart
+	["72450142154357"] = true, -- Combat.Axe and Flail.ShakeBlock
+	["72472824094931"] = true, -- Skills.FallBack
+	["72597640653546"] = true, -- Skills.Gyokko Leap Tentacle Unsummon
+	["72651986080809"] = true, -- Fishing.Idle
+	["72674804227298"] = true, -- Skills.FlameFinish.Start
+	["72683904367853"] = true, -- Combat.Dual Chained Cleavers.SheatheHip
+	["72758291564957"] = true, -- Executions.Tanto_CutHead.Target
+	["73040880717044"] = true, -- NPCAnimPacks.Custom.HeadlessDemon.AnimPack.Idle
+	["73066968125976"] = true, -- Combat.Douma.Run
+	["73079616652147"] = true, -- Skills.Leap
+	["73085499674454"] = true, -- StaticPoses.Human.6
+	["73091019103735"] = true, -- Combat.Katana.UnsheatheBack
+	["73163750519104"] = true, -- Ravage Victim
+	["73213476038034"] = true, -- Combat.WindFan.Block
+	["73357363135932"] = true, -- Emotes.Hero
+	["73437350165329"] = true, -- Combat.Akaza.TrueParry1
+	["73656593336158"] = true, -- Dragons.4.Summon
+	["73817672256866"] = true, -- Combat.Hairo.Run
+	["73870334015444"] = true, -- NPCAnimPacks.Random.1.AnimPack.Stagger 1
+	["73937956401541"] = true, -- Combat.KokushiboFF.Block
+	["74057797513928"] = true, -- Combat.Spike.Idle
+	["74171863804123"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.ForwardZip.LeftForwardZip
+	["74201051808309"] = true, -- ReplicatedStorage.Assets.LocalEffects.Clothes.Accessory.Cat Ears and Tail.Cat Ears.Handle.EarRig.AnimationController.Idle
+	["74284505044053"] = true, -- Combat.Dual Katanas.Run
+	["74417041938842"] = true, -- Skills.BigTentacleIdle
+	["74459846405451"] = true, -- NPCAnimPacks.Custom.TongueDemon.AnimPack.Idle
+	["74547804360466"] = true, -- Combat.MuzanFF.TrueParry1
+	["75160455324896"] = true, -- Emotes.Lean
+	["75202916035828"] = true, -- Combat.Lightning.Run
+	["75277128401149"] = true, -- Combat.Lightning.Parry
+	["75300359649859"] = true, -- Combat.Tanto and Shotgun.Parry
+	["75392976089397"] = true, -- Combat.Hantengu.TrueParry2
+	["75421721832054"] = true, -- Fishing.Reel
+	["75691260536015"] = true, -- Combat.Katana.SheatheHip
+	["75758815354917"] = true, -- NPCIdle3
+	["75931702704347"] = true, -- NPCAnimPacks.Custom.TongueDemon.AnimPack.Rest1
+	["75976385481560"] = true, -- Combat.Tanto and Shotgun.Block
+	["76129199213789"] = true, -- Combat.KokushiboFF.ShakeBlock
+	["76194470402825"] = true, -- Chest_Craftable.Fall
+	["76292834197907"] = true, -- Surge.Demon.3
+	["76470960774946"] = true, -- Boss.Payload.CartWalk
+	["76475788610473"] = true, -- Surge.Demon.Gon
+	["76538480573160"] = true, -- Combat.TanjiroFF.Parry
+	["76723533490274"] = true, -- NakimeIdle
+	["76764782223483"] = true, -- Combat.Hantengu.Idle
+	["76869741782805"] = true, -- Executions.CutHead.Character
+	["76983955324300"] = true, -- Boat.BoatForward
+	["77053694908834"] = true, -- Surge.Human.Point
+	["77163410578144"] = true, -- Combat.Dual Chained Cleavers.TrueParry2
+	["77447348107319"] = true, -- HipIdle
+	["77545566335883"] = true, -- WalkAnims.R15.Katana60.Idle
+	["77623887576794"] = true, -- HipIdleDual
+	["77636060833428"] = true, -- NPCAnimPacks.Custom.FishDemon.AnimPack.Death
+	["78507104056265"] = true, -- Yukkuri.Idle
+	["78696337180989"] = true, -- Combat.Axe and Flail Old.Idle
+	["78842215884900"] = true, -- Boss.Disguise.DisguiseTakeOff
+	["79046104333295"] = true, -- Combat.Lightning.ShakeBlock
+	["79477131646013"] = true, -- Emotes.Party
+	["79524829546840"] = true, -- Combat.Zohakuten.Idle
+	["79743997619193"] = true, -- Combat.Lightning.Block
+	["79854314457646"] = true, -- Combat.Dual Chained Cleavers.ShakeBlock
+	["79883731468594"] = true, -- WalkAnims.R15.Back
+	["79917375053107"] = true, -- Chest_Craftable.Open
+	["79931060920541"] = true, -- Combat.Dual Chained Cleavers.UnsheatheBack
+	["80359140198314"] = true, -- Dream Demon.Idle
+	["80436772670947"] = true, -- Emotes.Sit
+	["80493816586079"] = true, -- Surge.Demon.2
+	["80497377363701"] = true, -- Dodges.Back
+	["80922745865100"] = true, -- Combat.Douma.TrueParry1
+	["80925839677370"] = true, -- FruitySamaIdle
+	["80930363906764"] = true, -- Skills.ChaseMove
+	["81012073776578"] = true, -- Emotes.SaiyaWalk
+	["81017776537126"] = true, -- Combat.MuzanFF.Block
+	["81067471921915"] = true, -- Dodges.Left
+	["81191219367186"] = true, -- Combat.Zohakuten.Run
+	["81374843965353"] = true, -- WalkAnims.R15.Katana60.FrontLeft
+	["81744172994500"] = true, -- Combat.Katana.Clean
+	["81923430265298"] = true, -- Combat.Hairo.Block
+	["81968103260990"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.WebSlingshot.SlingshotRelease.Release
+	["82181532390172"] = true, -- NPCAnimPacks.Custom.LargeDemon.AnimPack.Walk
+	["82244852074979"] = true, -- IDleForDemonification
+	["82324761756400"] = true, -- Enmu.Idle
+	["82458979142862"] = true, -- Surge.Rage
+	["82477937976042"] = true, -- Surge.Demon.Dio
+	["82755799717371"] = true, -- Combat.Biwa.Parry
+	["83250873494294"] = true, -- Skills.BreathlessGrabVictim
+	["83333085492040"] = true, -- WalkAnims.R15.FrontLeft
+	["83514972355431"] = true, -- FinalForms.KokushiboFF.Awaken
+	["83521880883449"] = true, -- NPCAnimPacks.Custom.SpiderDemon.AnimPack.Walk
+	["83561244048152"] = true, -- Concussed
+	["83653526003434"] = true, -- Combat.Hantengu.Block
+	["83858219068160"] = true, -- Dash.Right
+	["83883543909057"] = true, -- FinalForms.MuzanFF.Idle
+	["83912348798874"] = true, -- NPCAnimPacks.Random.1.AnimPack.Stagger 4
+	["83934251773658"] = true, -- Dragons.4.DeSummon
+	["84113620179860"] = true, -- Combat.Douma.Parry
+	["84159852769334"] = true, -- BloodSmithIdle
+	["84251135698487"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.WebSwing.SwingRelease.Release1
+	["84414311041079"] = true, -- Combat.Muzan BDA.Idle
+	["84742113012145"] = true, -- Boat.BoatIdle
+	["85037736919418"] = true, -- Combat.HairoForm.Idle
+	["85205220393639"] = true, -- Skills.BreathlessGrabPlayer
+	["85251339569471"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.WallClimb.WallRun
+	["85424870206512"] = true, -- ReplicatedStorage.Assets.LocalEffects.Clothes.Accessory.Cat Ears and Tail.Cat Tail.Handle.TailRig.AnimationController.Idle
+	["85644657271023"] = true, -- Combat.HairoForm.ShakeBlock
+	["85733279724109"] = true, -- Training.Kendo
+	["85775426325356"] = true, -- Combat.Spider.Idle
+	["85797761111550"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.WallClimb.WallIdle
+	["85811294873319"] = true, -- Skills.Flame Blast Charge
+	["85853777091162"] = true, -- Combat.Akaza.Parry
+	["85878759913943"] = true, -- Combat.Hairo.Idle
+	["86106719543925"] = true, -- Combat.Axe and Flail Old.Block
+	["86225524691526"] = true, -- Combat.Dual Chained Cleavers.Run
+	["86231489933483"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.WebSwing.SwingRunning.SwingSprintRight
+	["86443296832824"] = true, -- Combat.Dual Chained Cleavers.UnsheatheHip
+	["86507086083195"] = true, -- Stagger.Stagger 1
+	["86511726826107"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.WebWings.WebWingsGlide
+	["86561536523108"] = true, -- NPCAnimPacks.Custom.TongueDemon.AnimPack.Run
+	["86966880856914"] = true, -- Stagger.Stagger 2
+	["87028473145300"] = true, -- Combat.Obi.Parry
+	["87066948540277"] = true, -- Dragons.3.DeSummon
+	["87103249890374"] = true, -- Boss.StringFather.Unfreeze
+	["87495513814889"] = true, -- Crows.Crow.FlyAnimation
+	["87548269537311"] = true, -- Skills.BirdCharge
+	["87614406336679"] = true, -- WalkAnims.R6.Back
+	["87809022966437"] = true, -- NPCAnimPacks.Custom.MantisDemon.AnimPack.Rest1
+	["87859211715404"] = true, -- Combat.Spike.Run
+	["88361827726149"] = true, -- NPCAnimPacks.Custom.SpiderDemon.AnimPack.Run
+	["88368933020993"] = true, -- Combat.Dual Katanas.Parry
+	["88396023546983"] = true, -- Combat.Akaza.TrueParry2
+	["88458473579337"] = true, -- NPCAnimPacks.Custom.KyojinDemon.AnimPack.Run
+	["88481602003355"] = true, -- WalkAnims.R6.Front
+	["88752802494604"] = true, -- Executions.CutHead.Target
+	["88804272106787"] = true, -- Executions.Bite.Character
+	["88961740441405"] = true, -- Boss.Disguise.DisguisePutOn
+	["89091955624654"] = true, -- TravellerSit2
+	["89299283508044"] = true, -- ShoulderBash.RunLoop
+	["89573959449482"] = true, -- Skills.ArrowBackflip
+	["89765255533152"] = true, -- Combat.Hairo.ShakeBlock
+	["89851876547934"] = true, -- Combat.Axe and Flail.Idle
+	["89921238071461"] = true, -- GyokkoFish.NoShoot2
+	["89968305646176"] = true, -- Stagger.Stagger 4
+	["90174557518149"] = true, -- Coinflip
+	["90435112506871"] = true, -- DashOld.Front
+	["90446287780252"] = true, -- Combat.Obi.Block
+	["90574371001101"] = true, -- Executions.ImpaleFist.Target
+	["90604261848533"] = true, -- Dragons.1.Summon
+	["90679777688877"] = true, -- NPCAnimPacks.Custom.HeadlessDemon.AnimPack.Run
+	["91256311584396"] = true, -- Combat.YoriichiDoll.OffIdle
+	["91312790744279"] = true, -- SisterBlackIdle
+	["91371650969236"] = true, -- Combat.Dual Katanas.TrueParry2
+	["91562570472342"] = true, -- Dragons.2.DeSummon
+	["91794102537496"] = true, -- Emotes.Lay 2
+	["91827392930431"] = true, -- Combat.Katana.SheatheBack
+	["91999381267022"] = true, -- Skills.BloodTransfiguration
+	["92034976433316"] = true, -- Combat.Staff.TrueParry1
+	["92077092854708"] = true, -- StaticPoses.Demon.6
+	["92275516271966"] = true, -- Skills.ArrowGlide
+	["92352486012343"] = true, -- MaskChangeSlayer
+	["92466884073490"] = true, -- Combat.HairoForm.TrueParry2
+	["92472904926239"] = true, -- Skills.ChokeSlamVictim
+	["92787243797189"] = true, -- Combat.Spider.Block
+	["92818399467328"] = true, -- Combat.Obi.ObiIdle
+	["92944632375931"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.WebZip.WebZipping.WebZipping
+	["93003455486621"] = true, -- Boss.Enmu.GlowLoop
+	["93243444392670"] = true, -- Combat.YoriichiDoll.Idle
+	["93367214679595"] = true, -- Emotes.Lay
+	["93388755402986"] = true, -- MaskChange
+	["93394703231548"] = true, -- DemonBody.Right Arm
+	["93396940740302"] = true, -- Dragons.3.Summon
+	["93612766641612"] = true, -- DemonBody.Left Leg
+	["93645738434511"] = true, -- Combat.Douma.TrueParry2
+	["93658055869191"] = true, -- Combat.Naginata.Idle
+	["93676017152660"] = true, -- NPCAnimPacks.Random.1.AnimPack.Rest2
+	["93842525312842"] = true, -- Combat.Axe and Flail.Run
+	["93861154974622"] = true, -- ArrowEyeBlinkLoop
+	["93899802790502"] = true, -- GourdLoop
+	["94007017738578"] = true, -- Combat.YoriichiDoll.TrueParry1
+	["94021425258654"] = true, -- Combat.Enmu.TentacleIdle
+	["94044829899451"] = true, -- MixAnim
+	["94103660327565"] = true, -- WalkAnims.R15.Katana60.FrontRight
+	["94178867522065"] = true, -- Chest_Craftable.Drop
+	["94226430918722"] = true, -- ShoulderBash.StartUp
+	["94918941506278"] = true, -- Combat.KokushiboFF.Parry
+	["95518551825330"] = true, -- OrcaBarIdle
+	["96065609330732"] = true, -- GatherAnim
+	["96149634439351"] = true, -- CraftingSword
+	["96276302852199"] = true, -- Combat.Spike.Parry
+	["96277423673585"] = true, -- Knockback
+	["96428750162705"] = true, -- Skills.PowerSurge
+	["96624881624923"] = true, -- Skills.Gyokko Leap Tentacle Summon
+	["96828940037177"] = true, -- FinalForms.KokushiboFF.Idle
+	["97057492731450"] = true, -- Chest.Open
+	["97308158358083"] = true, -- Combat.YoriichiDoll.TrueParry2
+	["97325013684454"] = true, -- NPCAnimPacks.Custom.CrawlerDemon.AnimPack.Run
+	["97972776319486"] = true, -- Combat.BloodScythe.Parry
+	["97997865474556"] = true, -- StaticPoses.Demon.4
+	["98046139241322"] = true, -- Executions.ImpaleFist.Character
+	["98145867883177"] = true, -- FinalForms.TanjiroFF.Awaken
+	["98169287473643"] = true, -- Surge.DemonRage
+	["98182297336236"] = true, -- Boss.Enmu.EnmuThinking1
+	["98415653883123"] = true, -- NPCAnimPacks.Custom.LargeDemon.AnimPack.Run
+	["98447922312378"] = true, -- Surge.Demon.Boxer
+	["98545743570641"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.LeapOfFaith.Leap1
+	["98667244199650"] = true, -- Skills.WingRushLanded
+	["98677117736472"] = true, -- Skills.ScytheGrab
+	["98680835172232"] = true, -- NPCAnimPacks.Custom.LargeDemon.AnimPack.Idle
+	["98688117724237"] = true, -- Combat.Hantengu.Run
+	["99132336360396"] = true, -- FinalForms.MuzanFF.Awaken
+	["99326649176074"] = true, -- Skills.Beast Victim
+	["99337335297335"] = true, -- StaticPoses.Demon.5
+	["99518441230651"] = true, -- WalkAnims.R6.Right
+	["99528423578258"] = true, -- Dash.LeftHeavenly
+	["99554068128725"] = true, -- Combat.Obi.TrueParry1
+	["99682257335873"] = true, -- Combat.Axe and Flail Old.Run
+	["99765045923472"] = true, -- Combat.MuzanFF.Parry
+	["99843053829304"] = true, -- Dash.Front
+	["99866841976407"] = true, -- Combat.Arrow.Idle
+	["100279971334822"] = true, -- Skills.Ravage User
+	["100477467113619"] = true, -- Combat.Whip Blade.SheatheHip
+	["100631553451142"] = true, -- Combat.Dual Katanas.TrueParry1
+	["100940212098327"] = true, -- RatAsylumIdle
+	["101069319071404"] = true, -- ClownJuggle
+	["101128610132870"] = true, -- Combat.Stinger Katana.Idle
+	["101261368576276"] = true, -- Skills.DragonDrum1
+	["101482607036277"] = true, -- NPCAnimPacks.Custom.TallDemon.AnimPack.Walk
+	["101551898863362"] = true, -- Skills.Water Pot Idle
+	["101578583691768"] = true, -- Training.Strength
+	["102151112773078"] = true, -- DemonEyes.DemonEye.Idle
+	["102191646635081"] = true, -- DashOld.Right
+	["102639112186667"] = true, -- Combat.Spider.ShakeBlock
+	["103254993189084"] = true, -- Gyokko Water Prison Vase Slap Victim
+	["103562858477951"] = true, -- Skills.ViolentDragVictim
+	["103684694554630"] = true, -- Combat.WindFan.TrueParry2
+	["103695546360383"] = true, -- Combat.Douma.ShakeBlock
+	["104409602179150"] = true, -- Beg
+	["104738962471002"] = true, -- Skills.Left Vines
+	["104913723932922"] = true, -- Dodges.Right
+	["104936623268193"] = true, -- StaticPoses.Human.2
+	["104968113779441"] = true, -- Skills.String Performance, Bursting Bloom Running
+	["104983918382927"] = true, -- WalkAnims.R15.Katana60.Back
+	["105020957541096"] = true, -- Skills.DragonDrum4
+	["105238492896304"] = true, -- Combat.HairoForm.Run
+	["105286948786022"] = true, -- Surge.donut_coaster
+	["105491017710559"] = true, -- Skills.HoldHandOut
+	["105627687084483"] = true, -- Combat.Spike.Block
+	["105702841323090"] = true, -- Combat.KokushiboFF.Idle
+	["105817579246790"] = true, -- Combat.MuzanFF.Idle
+	["106227292273465"] = true, -- StaticPoses.Human.1
+	["106240653762186"] = true, -- Combat.Enmu.Idle
+	["106357662592147"] = true, -- KneelHit
+	["106400975426796"] = true, -- DemonBody.Right Leg
+	["106427899633271"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.Sprinting.Sprinting
+	["106592190167482"] = true, -- Combat.YoriichiDoll.Block
+	["106610687853422"] = true, -- Combat.BloodScythe.TrueParry1
+	["106622986198569"] = true, -- Boss.Enmu.EnmuThinking2
+	["106706012397456"] = true, -- Emotes.Win
+	["106839411784865"] = true, -- WingFlap
+	["106865293006767"] = true, -- Skills.Widespread Strikes User Miss
+	["106888108493630"] = true, -- Executions.Tanto_CutHead.Character
+	["106927628508735"] = true, -- Yukkuri.Bounce
+	["106932477321060"] = true, -- Combat.Dual Katanas.Block
+	["106990821208375"] = true, -- Dash.RightHeavenly
+	["107128175853687"] = true, -- Skills.LB Static
+	["107164284371905"] = true, -- ReplicatedStorage.Assets.Cutscenes.BDAUnlock.PlayerAnim
+	["107259290877232"] = true, -- Boss.Slasher.SlasherLaugh
+	["107267479831460"] = true, -- StaticPoses.Demon.3
+	["107276574658660"] = true, -- Combat.Spike.TrueParry2
+	["107380632772286"] = true, -- Combat.Whip Blade.Idle
+	["107737193896352"] = true, -- ReplicatedStorage.Assets.Misc.LocalEffectModules.grow_limb.Animation
+	["107805900369119"] = true, -- Combat.Biwa.Idle
+	["107858988921663"] = true, -- Surge.Demon.DeathTheKidIdle
+	["107920478133417"] = true, -- Combat.Whip Blade.TrueParry2
+	["108034976866156"] = true, -- WalkCart
+	["108049898723588"] = true, -- Combat.Dual Chained Cleavers.Clean
+	["108055671806931"] = true, -- DashOld.Back
+	["108143526383226"] = true, -- WalkAnims.R15.Right
+	["108204599839299"] = true, -- Combat.Staff.Idle
+	["108279877149282"] = true, -- Skills.Muzan Counter Victim
+	["108295132787019"] = true, -- Combat.Hairo.TrueParry1
+	["108408191432808"] = true, -- Emotes.Jojo
+	["108481446426309"] = true, -- Combat.Akaza.Block
+	["108531125125374"] = true, -- Skills.DragonDrum3
+	["108610086662353"] = true, -- Combat.Akaza.ShakeBlock
+	["108760162239083"] = true, -- GyokkoFish.Idle1
+	["109004516552809"] = true, -- Combat.Hairo.Parry
+	["109014956421856"] = true, -- Skills.ViolentDrag
+	["109180861055962"] = true, -- NeedleIdle
+	["109398150286441"] = true, -- Combat.Fist.Idle
+	["109839887235552"] = true, -- Emotes.Kneel
+	["109926169296501"] = true, -- Combat.WindFan.ShakeBlock
+	["110337707074301"] = true, -- StaticPoses.Human.5
+	["110344397836648"] = true, -- Skills.ScytheGrabbed
+	["110399215810304"] = true, -- NPCAnimPacks.Custom.HeadlessDemon.AnimPack.Rest1
+	["110448524653947"] = true, -- Combat.BloodScythe.ShakeBlock
+	["110496387563357"] = true, -- Surge.Demon.Seven
+	["110800080373296"] = true, -- WheelsCart
+	["110951047736185"] = true, -- Training.Weight
+	["111206993051398"] = true, -- Combat.Dual Chained Cleavers.Block
+	["111573716746867"] = true, -- Skills.ScytheGrabTarget2
+	["111763375192552"] = true, -- NPCAnimPacks.Custom.MantisDemon.AnimPack.Run
+	["112219784974958"] = true, -- Combat.Hantengu.Parry
+	["112276689252207"] = true, -- WalkAnims.R15.Katana60.BackLeft
+	["112303977900560"] = true, -- Combat.Gyokko.Idle
+	["112375120991004"] = true, -- Skills.CompassNeedle
+	["112406188403527"] = true, -- Skills.SwampDiveIn
+	["112406737271457"] = true, -- Smith
+	["112477441398103"] = true, -- Combat.Biwa.Block
+	["112507378587136"] = true, -- Combat.Biwa.TrueParry1
+	["112538477341286"] = true, -- WalkAnims.R15.BackRight
+	["112667259178582"] = true, -- Combat.Staff.TrueParry2
+	["112893089167952"] = true, -- Combat.Speed Augmentation.Idle
+	["113069076936337"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.WebSwing.Swinging.Swinging1
+	["113129336171778"] = true, -- Surge.Human.Point2
+	["113326591841193"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.WebZip.WebZipPointLaunch.WebZipLaunch
+	["113439019249593"] = true, -- DemonEyes.DemonEye.Walk
+	["113721486207116"] = true, -- StaticPoses.Demon.1
+	["113945806494041"] = true, -- Emotes.Caramel
+	["114048688983122"] = true, -- NPCAnimPacks.Custom.SpiderDemon.AnimPack.Idle
+	["114074658193494"] = true, -- NPCAnimPacks.Custom.TallDemon.AnimPack.Run
+	["114117162993657"] = true, -- Run
+	["114135583154550"] = true, -- GourdStart
+	["114354349922028"] = true, -- Combat.Tanto and Shotgun.ShakeBlock
+	["114402811519895"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.WallClimb.WallClimb
+	["114445286681719"] = true, -- Combat.Lightning.TrueParry2
+	["114547147529911"] = true, -- Combat.Whip Blade.TrueParry1
+	["114566594544016"] = true, -- Combat.Tanto.Idle
+	["114625436002493"] = true, -- Surge.Demon.1
+	["115453815231914"] = true, -- Boss.Payload.CartIdle
+	["115886622311202"] = true, -- Combat.Dual Chained Cleavers.SheatheBack
+	["115898286499910"] = true, -- StaticPoses.Human.4
+	["115903756418657"] = true, -- GyokkoFish.NoShoot1
+	["115913949125946"] = true, -- Combat.MuzanFF.TrueParry2
+	["116055688589209"] = true, -- Emotes.Chocolate
+	["116136847987328"] = true, -- GyokkoFish.Idle2
+	["116539710010457"] = true, -- Combat.TanjiroFF.TrueParry1
+	["116805124228070"] = true, -- Combat.Dual Chained Cleavers.TrueParry1
+	["116918471021511"] = true, -- Emotes.Cool
+	["116942788792584"] = true, -- WalkAnims.R15.Katana60.UpperBody
+	["117005962782596"] = true, -- ReplicatedStorage.Assets.Cutscenes.BDAUnlock.CamRigAnim
+	["117010851242485"] = true, -- DemonBody.Rest2
+	["117115089419392"] = true, -- NPCAnimPacks.Custom.HeadlessDemon.AnimPack.Walk
+	["117123240603493"] = true, -- Haircut
+	["117163038360410"] = true, -- Combat.BloodScythe.Run
+	["117321182074252"] = true, -- Dream Demon Arm.Spawn
+	["117365583505454"] = true, -- DemonBody.Left Arm
+	["117598323173803"] = true, -- StaticPoses.Demon.2
+	["117628524806489"] = true, -- Combat.Spider.Run
+	["117830292714989"] = true, -- Combat.BloodScythe.TrueParry2
+	["117963914767236"] = true, -- Emotes.Mball
+	["118055557103624"] = true, -- Weapon_Run
+	["118160172182682"] = true, -- DashOld.Left
+	["118346090976327"] = true, -- WalkAnims.R6.Left
+	["118722639021579"] = true, -- Surge.Demon.Roger
+	["118759574287981"] = true, -- TravellerSit
+	["118913258585023"] = true, -- Combat.Hantengu.TrueParry1
+	["119072685344185"] = true, -- Combat.YoriichiDoll.ShakeBlock
+	["119247900640561"] = true, -- SisterWhiteIdle
+	["119349797718359"] = true, -- Emotes.Griddy
+	["119555053853410"] = true, -- NPCAnimPacks.Random.1.AnimPack.Stagger 2
+	["119587013984794"] = true, -- Skills.ChokeSlamGrab
+	["119692692428907"] = true, -- Skills.BreathlessReload
+	["119894919058456"] = true, -- Surge.Demon.Nappa
+	["120028870319989"] = true, -- Wolf.Walk
+	["120286338786789"] = true, -- WalkAnims.R15.Left
+	["120644695534327"] = true, -- Surge.Human.AlibabaIdle
+	["120692899194539"] = true, -- Combat.HairoForm.Block
+	["120848634323654"] = true, -- SpinRigIdle
+	["121170550009303"] = true, -- Combat.Axe and Flail Old.Parry
+	["121281281840937"] = true, -- Combat.WindFan.Parry
+	["121327497987657"] = true, -- WalkAnims.R15.FrontRight
+	["121625525304255"] = true, -- Combat.Axe and Flail.TrueParry2
+	["121896631188944"] = true, -- Combat.Zohakuten.Unsheathe
+	["121963299928334"] = true, -- SpinCharacterIdle
+	["122292856461363"] = true, -- Combat.TanjiroFF.ShakeBlock
+	["122466712054436"] = true, -- Combat.Spider BDA Form.Idle
+	["122513833077667"] = true, -- Skills.DragonIdle
+	["123172083997574"] = true, -- FlyinIdle
+	["123311655775258"] = true, -- Skills.AkazaRun
+	["123812187971848"] = true, -- Dragons.2.Summon
+	["123853550644747"] = true, -- Combat.YoriichiDoll.Parry
+	["124304359157304"] = true, -- Combat.Axe and Flail.Block
+	["124596214105966"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.WebSwing.SwingRunning.DefaultSwing
+	["124861049501195"] = true, -- Combat.Douma.Block
+	["124881886231346"] = true, -- WingsIdle
+	["124905406259409"] = true, -- Fishing.Cast
+	["124916563127276"] = true, -- Combat.TanjiroFF.Idle
+	["124934275009019"] = true, -- Combat.Tanto and Shotgun.TrueParry1
+	["125351002497435"] = true, -- Combat.Hairo.TrueParry2
+	["125360611151226"] = true, -- NPCAnimPacks.Custom.FishDemon.AnimPack.Idle
+	["125420324432757"] = true, -- Skills.WingRushVictim
+	["125602053151925"] = true, -- Combat.HairoForm.TrueParry1
+	["125717704748279"] = true, -- NPCAnimPacks.Custom.TallDemon.AnimPack.Idle
+	["125822720470610"] = true, -- NPCAnimPacks.Random.1.AnimPack.Stagger 3
+	["125912849736731"] = true, -- Combat.Whip Blade.Run
+	["126007974107582"] = true, -- Combat.TanjiroFF.TrueParry2
+	["126021211090309"] = true, -- Combat.Staff.ShakeBlock
+	["126132545746233"] = true, -- NPCAnimPacks.Custom.SpiderDemon.AnimPack.Rest1
+	["126237229768718"] = true, -- Combat.Axe and Flail Old.TrueParry1
+	["126367986143032"] = true, -- Boss.Temari.TemariIdle
+	["126625962112811"] = true, -- LandonAsylumIdle
+	["127143622170637"] = true, -- Cart Push Anim
+	["127330636167524"] = true, -- Combat.Biwa.ShakeBlock
+	["127810206790475"] = true, -- Combat.Dual Chained Cleavers.Idle
+	["127862008679455"] = true, -- NPCIdle1
+	["128183383289864"] = true, -- Combat.Katana.UnsheatheHip
+	["128591939154146"] = true, -- WalkAnims.R15.BackLeft
+	["128714198832917"] = true, -- ReplicatedStorage.Assets.Cutscenes.BDAUnlock.MuzanArmAnim
+	["128811601483666"] = true, -- Combat.Axe and Flail Old.ShakeBlock
+	["128843968369817"] = true, -- Skills.ChargeRoar
+	["128936907345313"] = true, -- NPCAnimPacks.Custom.CrawlerDemon.AnimPack.Full AOE Roar (shared Walk placeholder)
+	["129080844727872"] = true, -- WalkAnims.R15.Katana60.BackRight
+	["129164272936028"] = true, -- Combat.Lightning.Idle
+	["129261379773918"] = true, -- Skills.PuppetIdle
+	["129680463593487"] = true, -- Skills.ArrowGlideLoop
+	["129944987841103"] = true, -- Kneel
+	["130020902917175"] = true, -- Combat.Biwa.TrueParry2
+	["130069256343534"] = true, -- Combat.Axe and Flail.Parry
+	["130116437131963"] = true, -- WalkAnims.R15.Katana60.Front
+	["130208100902297"] = true, -- Combat.Spike.TrueParry1
+	["130387604660249"] = true, -- LeaderIdle
+	["130398902456012"] = true, -- WalkAnims.R15.Katana60.Right
+	["130796098104664"] = true, -- Combat.Lightning.TrueParry1
+	["130888408176519"] = true, -- Boss.Zenitsu.SleepLoop
+	["130997589768617"] = true, -- Combat.Biwa.Run
+	["131057803334387"] = true, -- Digging
+	["131316011544660"] = true, -- Combat.Obi.Idle
+	["131336957610161"] = true, -- Training.WeightIdle
+	["131604820741683"] = true, -- Surge.Ragenavy
+	["131643260964358"] = true, -- Dash.Back
+	["131694692320293"] = true, -- FinalForms.TanjiroFF.Idle
+	["131845025016760"] = true, -- Emotes.Thinking
+	["132073401969475"] = true, -- Skills.Gyokko Water Prison Vase Slap Victim Idle
+	["132117686941025"] = true, -- Combat.Demon Flames.Idle
+	["132236801656952"] = true, -- Skills.ChargeFocusedRoar
+	["132280220307192"] = true, -- Boat.BoatRight
+	["132281601554669"] = true, -- Chest_Craftable.Shake
+	["132449539858548"] = true, -- Combat.Spike.ShakeBlock
+	["132450260489872"] = true, -- NPCAnimPacks.Custom.MantisDemon.AnimPack.Idle
+	["132479053466655"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.WebSwing.SwingRunning.SwingSprintLeft
+	["132525123639890"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.WallClimb.WallJump
+	["132700641834356"] = true, -- Combat.KokushiboFF.TrueParry2
+	["132785177126250"] = true, -- Combat.Whip Blade.Block
+	["132863124982708"] = true, -- NPCAnimPacks.Custom.MantisDemon.AnimPack.Walk
+	["133184371707693"] = true, -- Combat.WindFan.Idle
+	["133203371085547"] = true, -- StaticPoses.Human.3
+	["133226497780010"] = true, -- SonicWingsIdle
+	["133392949142908"] = true, -- Combat.WindFan.TrueParry1
+	["133491213988607"] = true, -- NPCAnimPacks.Custom.CrawlerDemon.AnimPack.Rest1
+	["133570756243137"] = true, -- Combat.Axe and Flail.TrueParry1
+	["133581277490404"] = true, -- Combat.Tanto and Shotgun.Idle
+	["133629220231075"] = true, -- Combat.Dual Chained Cleavers.Parry
+	["134111283076347"] = true, -- DemonBody.Rest1
+	["134179197729684"] = true, -- NPCIdle2
+	["134542019742925"] = true, -- Hostage
+	["134769488191919"] = true, -- Executions.PierceChestBlade.Character
+	["134836702756175"] = true, -- Combat.TanjiroFF.Block
+	["135397400295572"] = true, -- Chest.Appear
+	["135431737944599"] = true, -- NPCAnimPacks.Custom.TongueDemon.AnimPack.Walk
+	["135810092972699"] = true, -- Skills.EnmuGrabbed
+	["135855976104070"] = true, -- Skills.One Inch Victim
+	["135875150591893"] = true, -- ArrowEyeIdle
+	["135885628542581"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.WebZip.WebZipLand.WebZipLand
+	["135920708784644"] = true, -- UltEnd
+	["135976588578169"] = true, -- Combat.Whip Blade.ShakeBlock
+	["136010417248020"] = true, -- Combat.Sonic.Idle
+	["136209272921171"] = true, -- NPCAnimPacks.Custom.KyojinDemon.AnimPack.Rest1
+	["136333322336401"] = true, -- Emotes.Hakari
+	["136467213651679"] = true, -- NeedleUse
+	["136610692833285"] = true, -- Combat.KokushiboFF.TrueParry1
+	["136844734744434"] = true, -- Executions.PierceChestBlade.Target
+	["136893351277027"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.ForwardZip.RightForwardZip
+	["136945454322585"] = true, -- NPCIdlePonder
+	["137119387312769"] = true, -- Crows.Sparrow.FlyAnimation
+	["137180514937162"] = true, -- Surge.TyssonKidd
+	["137312607338749"] = true, -- Biwa Door Open New
+	["137316361717571"] = true, -- Skills.AkazaBarrageNew.Run
+	["137357165890353"] = true, -- Skills.StoneUltHit
+	["137393103524267"] = true, -- Combat.Dual Katanas.ShakeBlock
+	["137436487987645"] = true, -- Skills.SerpentPose
+	["137462257417922"] = true, -- Combat.MuzanFF.ShakeBlock
+	["137659020271162"] = true, -- Boat.BoatLeft
+	["137850876234434"] = true, -- Executions.Bite.Target
+	["137927747805657"] = true, -- Stagger.Stagger 3
+	["137974731274585"] = true, -- Combat.Tanto.ShakeBlock
+	["137992129578928"] = true, -- Combat.Katana.Idle
+	["138002499635339"] = true, -- NPCAnimPacks.Custom.FishDemon.AnimPack.Run
+	["138105956788767"] = true, -- NPCAnimPacks.Random.1.AnimPack.Rest1
+	["138325521087130"] = true, -- Combat.Spider.Parry
+	["138329554429775"] = true, -- ReplicatedStorage.Modules.Spiderman.Modules.Functions.AnimationController.WebSlingshot.SlingshotPull.Pulling
+	["138485359283612"] = true, -- Combat.Obi.TrueParry2
+	["138690234205033"] = true, -- Kneel_2
+	["138716451296446"] = true, -- Emotes.Flame
+	["138721725445229"] = true, -- Skills.ScytheGrabTarget
+	["138779565167341"] = true, -- Skills.HatredCounterVictim
+	["138895451954816"] = true, -- Combat.Whip Blade.SheatheBack
+	["138960021986806"] = true, -- TailIdle
+	["139070487448210"] = true, -- IdleCart
+	["139117659401583"] = true, -- Guardbreak
+	["139353757614013"] = true, -- Combat.Obi.ShakeBlock
+	["139376339990869"] = true, -- Skills.TransparentWorldAwaken
+	["139568344738990"] = true, -- Skills.Widespread Strikes Enemy
+	["139777288085913"] = true, -- Combat.Axe and Flail Old.TrueParry2
+	["139809163081397"] = true, -- Biwa Door Open
+	["139885908709087"] = true, -- NPCAnimPacks.Custom.KyojinDemon.AnimPack.Idle
+	["139947073477903"] = true, -- Dragons.1.DeSummon
+	["140241589687802"] = true, -- ArrowEyeBlink
+	["140327824611631"] = true, -- Skills.Gyokko Leap Tentacle Idle
+	["140528572828307"] = true, -- StoneSheathe
+	["140609305848394"] = true, -- Surge.NavyXFlame
+	["140642742615458"] = true, -- Combat.BloodScythe.Idle
+}
+
+-- Verified attack animations (per-AnimID timing, multiHits, hitbox geometry, flags)
+Catalogs.ATTACKS = {
+	["78278065055566"] = { name = "AirLunge", cat = "bda", hitAt = 0.36, len = 1.169, reach = 18.0, width = 9.0, shape = "lane" },
+	["115811373840994"] = { name = "GroundLunge", cat = "bda", hitAt = 0.34, len = 2.933, reach = 18.0, width = 9.0, shape = "lane" },
+	["119363116513686"] = { name = "GyokkoFish Shoot1", cat = "bda", hitAt = 0.275, len = 0.583, reach = 32.0, width = 8.0, shape = "ray" },
+	["87525028513169"] = { name = "GyokkoFish Shoot2", cat = "bda", hitAt = 0.275, len = 0.583, reach = 32.0, width = 8.0, shape = "ray" },
+	["119590689966678"] = { name = "MuzanTentacleM1", cat = "bda", hitAt = 0.3, len = 0.866, reach = 16.0, width = 8.5, shape = "lane" },
+	["74625746895551"] = { name = "FX Crazed Wood Dragons Animation", cat = "bda", hitAt = 0.375, len = 1.333, reach = 20.0, width = 12.0, shape = "lane" },
+	["96595616167678"] = { name = "FX Dragon Stomp Chomp", cat = "bda", hitAt = 0.299, len = 0.666, reach = 20.0, width = 12.0, shape = "lane" },
+	["96536235503504"] = { name = "FX Flame Call Dragon", cat = "bda", hitAt = 1.5, len = 3.516, reach = 20.0, width = 12.0, shape = "lane" },
+	["118930468004667"] = { name = "FX Insect Super Animation2", cat = "bda", hitAt = 0.391, len = 0.8, reach = 20.0, width = 12.0, shape = "lane" },
+	["71396316517368"] = { name = "FX Speed Clones Animation2", cat = "bda", hitAt = 0.358, len = 0.833, reach = 20.0, width = 12.0, shape = "lane" },
+	["118722335179354"] = { name = "ShoulderBash Bash", cat = "bda", hitAt = 0.35, len = 0.649, reach = 14.0, width = 8.5, shape = "lane" },
+	["117584575203141"] = { name = "ShoulderBash Bash_", cat = "bda", hitAt = 0.35, len = 0.6, reach = 14.0, width = 8.5, shape = "lane" },
+	["96957897890995"] = { name = "360\\xC2\\xB0 Slash", cat = "bda", hitAt = 0.558, len = 1.066, reach = 16.0, width = 10.0, shape = "lane" },
+	["72563736191373"] = { name = "8LayeredObi", cat = "bda", hitAt = 0.41, len = 1.066, reach = 24.0, width = 12.0, shape = "cone", coneHalfDeg = 45 },
+	["120156202736827"] = { name = "AkazaBarrage", cat = "bda", hitAt = 0.56, len = 1.933, reach = 16.0, width = 9.0, shape = "lane", multiHits = { 0.56, 0.84, 1.24, 1.48 } },
+	["118609756944691"] = { name = "Barrage", cat = "bda", hitAt = 0.45, len = 2.833, reach = 18.0, width = 10.0, shape = "lane", multiHits = { 0.45, 0.7, 1.04, 1.37, 1.7, 2.36 } },
+	["107953342508643"] = { name = "Startup", cat = "bda", hitAt = 0.36, len = 0.8, reach = 16.0, width = 9.0, shape = "lane" },
+	["102214001755082"] = { name = "AkazaDash", cat = "bda", hitAt = 0.22, len = 0.6, reach = 20.0, width = 9.0, shape = "lane" },
+	["87012249256899"] = { name = "AkazaImpact", cat = "bda", hitAt = 0.28, len = 0.899, reach = 26.0, width = 11.0, shape = "ray" },
+	["91418568586803"] = { name = "Animation", cat = "bda", hitAt = 1.225, len = 6.816, reach = 16.0, width = 10.0, shape = "lane", multiHits = { 1.225, 1.925, 2.192, 2.458, 2.725, 3.008, 3.258, 3.842 } },
+	["119939967381751"] = { name = "ArrowBlast", cat = "bda", hitAt = 0.65, len = 1.333, reach = 42.0, width = 9.5, shape = "ray" },
+	["138257277069985"] = { name = "BigTentacleGrab", cat = "bda", hitAt = 0.46, len = 0.949, reach = 22.0, width = 10.0, shape = "lane", isGrab = true, resp = "dodge" },
+	["102128152867347"] = { name = "BigTentacleGrabSlam", cat = "bda", hitAt = 0.33, len = 1.183, reach = 20.0, width = 16.0, shape = "circle" },
+	["79085821896503"] = { name = "Bite Lunge", cat = "bda", hitAt = 0.36, len = 1.266, reach = 18.0, width = 8.0, shape = "lane" },
+	["124518003701814"] = { name = "BiwaCounter2", cat = "bda", hitAt = 0.19, len = 0.333, reach = 18.0, width = 14.0, shape = "circle" },
+	["106233325392511"] = { name = "BiwaKick", cat = "bda", hitAt = 0.42, len = 0.833, reach = 14.0, width = 8.5, shape = "lane" },
+	["138423271130732"] = { name = "BiwaPlay", cat = "bda", hitAt = 0.32, len = 0.5, reach = 24.0, width = 24.0, shape = "circle" },
+	["74209773625238"] = { name = "Blood Barrage", cat = "bda", hitAt = 0.35, len = 1.483, reach = 18.0, width = 10.0, shape = "lane", multiHits = { 0.35, 0.54, 0.75, 0.95, 1.14, 1.3 } },
+	["92532477998146"] = { name = "ChokeSlamStart", cat = "bda", hitAt = 0.43, len = 0.899, reach = 14.0, width = 8.5, shape = "lane", isGrab = true, resp = "dodge" },
+	["128032631371238"] = { name = "Claw Slash Upgrade1", cat = "bda", hitAt = 0.48, len = 1.333, reach = 22.0, width = 8.5, shape = "ray" },
+	["118926680723650"] = { name = "Cross Slash", cat = "bda", hitAt = 0.45, len = 1.0, reach = 16.0, width = 10.0, shape = "lane", multiHits = { 0.45, 0.67 } },
+	["77889851643606"] = { name = "Crosscut", cat = "bda", hitAt = 0.641, len = 0.833, reach = 16.0, width = 10.0, shape = "lane" },
+	["104122836383954"] = { name = "Defense Slash", cat = "bda", hitAt = 0.325, len = 1.0, reach = 16.0, width = 10.0, shape = "lane" },
+	["114340781713624"] = { name = "DemonRush1", cat = "bda", hitAt = 0.15, len = 0.55, reach = 16.0, width = 10.0, shape = "lane" },
+	["84985418077453"] = { name = "DemonRush2", cat = "bda", hitAt = 0.508, len = 0.666, reach = 16.0, width = 10.0, shape = "lane" },
+	["92152459771696"] = { name = "DemonRushSlide", cat = "bda", hitAt = 0.208, len = 0.416, reach = 16.0, width = 10.0, shape = "lane" },
+	["89095510554584"] = { name = "Devastating Slash", cat = "bda", hitAt = 0.58, len = 0.883, reach = 14.0, width = 9.0, shape = "lane" },
+	["113392798102136"] = { name = "Domain", cat = "bda", hitAt = 0.6, len = 0.983, reach = 24.0, width = 24.0, shape = "circle", isGrab = true, resp = "dodge" },
+	["128749455197283"] = { name = "DomainThrow", cat = "bda", hitAt = 0.42, len = 0.833, reach = 30.0, width = 10.0, shape = "ray" },
+	["109536961481134"] = { name = "Dragon Stomp", cat = "bda", hitAt = 0.36, len = 0.916, reach = 24.0, width = 24.0, shape = "circle", groundOnly = true },
+	["117364061512809"] = { name = "DragonJump", cat = "bda", hitAt = 0.64, len = 1.116, reach = 22.0, width = 16.0, shape = "circle" },
+	["78213358162314"] = { name = "DynamiteThrow", cat = "bda", hitAt = 0.175, len = 0.55, reach = 16.0, width = 10.0, shape = "lane" },
+	["136551532600073"] = { name = "Earth Shatter", cat = "bda", hitAt = 0.6, len = 1.516, reach = 22.0, width = 22.0, shape = "circle", groundOnly = true },
+	["124104632845715"] = { name = "Enmu Blast", cat = "bda", hitAt = 0.26, len = 0.75, reach = 28.0, width = 10.0, shape = "ray" },
+	["104391580726106"] = { name = "EnmuGrab1", cat = "bda", hitAt = 0.44, len = 0.949, reach = 18.0, width = 9.0, shape = "lane", isGrab = true, resp = "dodge" },
+	["96232760325828"] = { name = "EnmuGrab2", cat = "bda", hitAt = 0.58, len = 1.166, reach = 18.0, width = 9.0, shape = "lane", isGrab = true, resp = "dodge" },
+	["135980981998071"] = { name = "FanJump", cat = "bda", hitAt = 0.96, len = 1.483, reach = 22.0, width = 22.0, shape = "circle" },
+	["130282829339900"] = { name = "FanPush", cat = "bda", hitAt = 0.42, len = 0.75, reach = 24.0, width = 12.0, shape = "cone", coneHalfDeg = 42 },
+	["112885403189948"] = { name = "FanPush__", cat = "bda", hitAt = 0.37, len = 0.649, reach = 24.0, width = 12.0, shape = "cone", coneHalfDeg = 42 },
+	["82338497151562"] = { name = "Feint Kick", cat = "bda", hitAt = 0.45, len = 1.0, reach = 13.0, width = 7.5, shape = "lane" },
+	["71130209460553"] = { name = "Flame Blast", cat = "bda", hitAt = 0.38, len = 0.75, reach = 38.0, width = 10.0, shape = "ray" },
+	["108555089179505"] = { name = "Flame Explosion", cat = "bda", hitAt = 0.4, len = 1.883, reach = 20.0, width = 20.0, shape = "circle", multiHits = { 0.4, 0.92 } },
+	["129090701038590"] = { name = "Flame Pillar", cat = "bda", hitAt = 0.36, len = 0.833, reach = 20.0, width = 20.0, shape = "circle", groundOnly = true },
+	["93333371685674"] = { name = "Flame Rush", cat = "bda", hitAt = 0.46, len = 2.599, reach = 18.0, width = 10.0, shape = "lane", multiHits = { 0.46, 0.8, 1.14, 1.47, 1.8, 2.14 } },
+	["86745578470012"] = { name = "Flame Rush2", cat = "bda", hitAt = 0.74, len = 1.149, reach = 18.0, width = 10.0, shape = "lane" },
+	["94041242066310"] = { name = "FocusedRoar", cat = "bda", hitAt = 0.16, len = 0.316, reach = 24.0, width = 12.0, shape = "cone", coneHalfDeg = 40 },
+	["127551173527438"] = { name = "Frozen Lotus", cat = "bda", hitAt = 0.27, len = 1.316, reach = 20.0, width = 20.0, shape = "circle", multiHits = { 0.27, 0.67, 0.94 } },
+	["109044393391277"] = { name = "Fuga Air", cat = "bda", hitAt = 1.32, len = 2.0, reach = 36.0, width = 14.0, shape = "ray" },
+	["98144156566152"] = { name = "Gyokko Leap Tentacle Attack", cat = "bda", hitAt = 0.5, len = 1.233, reach = 20.0, width = 10.0, shape = "lane" },
+	["129848424776188"] = { name = "Gyokko Leap of Faith", cat = "bda", hitAt = 0.96, len = 1.416, reach = 22.0, width = 18.0, shape = "circle" },
+	["74886069022901"] = { name = "Gyokko Pot", cat = "bda", hitAt = 0.62, len = 1.483, reach = 22.0, width = 16.0, shape = "circle" },
+	["96192137769329"] = { name = "Gyokko Water Prison Vase Slap", cat = "bda", hitAt = 0.31, len = 0.833, reach = 14.0, width = 9.0, shape = "lane", isGrab = true, resp = "dodge" },
+	["92287817572677"] = { name = "Heel Kick", cat = "bda", hitAt = 0.6, len = 1.35, reach = 18.0, width = 18.0, shape = "circle", groundOnly = true, resp = "dodge", multiHits = { 0.6, 0.85, 1.1 } },
+	["125065486259545"] = { name = "Ice Buddha Anim", cat = "bda", hitAt = 0.95, len = 5.0, reach = 28.0, width = 28.0, shape = "circle" },
+	["86095885131773"] = { name = "IceSpikeSlam", cat = "bda", hitAt = 0.55, len = 0.866, reach = 22.0, width = 22.0, shape = "circle", groundOnly = true },
+	["107829535081168"] = { name = "Impact Wave", cat = "bda", hitAt = 0.5, len = 1.333, reach = 28.0, width = 12.0, shape = "ray", multiHits = { 0.5, 0.94 } },
+	["126698916596934"] = { name = "IndividualObiAttack2", cat = "bda", hitAt = 0.78, len = 0.983, reach = 20.0, width = 9.0, shape = "lane" },
+	["75283470829254"] = { name = "IndividualObiAttack3", cat = "bda", hitAt = 0.88, len = 1.083, reach = 20.0, width = 9.0, shape = "lane" },
+	["121116125803094"] = { name = "Kick", cat = "bda", hitAt = 0.35, len = 0.666, reach = 12.0, width = 7.5, shape = "lane" },
+	["74227261379993"] = { name = "LB Slam", cat = "bda", hitAt = 0.45, len = 1.25, reach = 20.0, width = 20.0, shape = "circle", groundOnly = true },
+	["79719685315214"] = { name = "LB Windup", cat = "bda", hitAt = 0.22, len = 0.55, reach = 18.0, width = 12.0, shape = "lane" },
+	["132484387104919"] = { name = "LateralWheel", cat = "bda", hitAt = 0.275, len = 2.033, reach = 16.0, width = 10.0, shape = "lane", multiHits = { 0.275, 0.658, 0.858, 1.025 } },
+	["82406076046521"] = { name = "Leap Variant 2", cat = "bda", hitAt = 0.196, len = 0.516, reach = 16.0, width = 10.0, shape = "lane" },
+	["84922410098078"] = { name = "LeapSmash", cat = "bda", hitAt = 0.98, len = 1.666, reach = 18.0, width = 18.0, shape = "circle", groundOnly = true },
+	["102984298001397"] = { name = "Lightning Strike", cat = "bda", hitAt = 0.37, len = 0.75, reach = 24.0, width = 12.0, shape = "circle" },
+	["93111251516718"] = { name = "LightningHook", cat = "bda", hitAt = 0.22, len = 1.649, reach = 26.0, width = 9.0, shape = "ray", multiHits = { 0.22, 1.22 } },
+	["94328035844734"] = { name = "LungStrike", cat = "bda", hitAt = 0.4, len = 0.816, reach = 12.0, width = 7.5, shape = "lane" },
+	["80031196851550"] = { name = "Muzan Claw", cat = "bda", hitAt = 0.36, len = 2.166, reach = 22.0, width = 12.0, shape = "lane", multiHits = { 0.36, 1.22, 1.55 } },
+	["83590010173810"] = { name = "Muzan Counter Hit", cat = "bda", hitAt = 0.65, len = 3.466, reach = 18.0, width = 14.0, shape = "circle" },
+	["85582895045861"] = { name = "Muzan Dash1", cat = "bda", hitAt = 0.17, len = 0.449, reach = 18.0, width = 9.0, shape = "lane" },
+	["102065320127906"] = { name = "Muzan Dash2", cat = "bda", hitAt = 0.14, len = 0.516, reach = 18.0, width = 9.0, shape = "lane" },
+	["89210108069119"] = { name = "Muzan Dash23", cat = "bda", hitAt = 0.26, len = 0.683, reach = 18.0, width = 9.0, shape = "lane" },
+	["70372480060604"] = { name = "MuzanSlashes", cat = "bda", hitAt = 1.9, len = 3.016, reach = 22.0, width = 14.0, shape = "lane", multiHits = { 1.9, 2.65 } },
+	["71565647889488"] = { name = "NewAkaza StartUp", cat = "bda", hitAt = 0.541, len = 0.916, reach = 16.0, width = 10.0, shape = "lane" },
+	["110091496796760"] = { name = "ObiDash", cat = "bda", hitAt = 0.44, len = 1.766, reach = 22.0, width = 12.0, shape = "lane", multiHits = { 0.44, 0.98, 1.17 } },
+	["112378817814076"] = { name = "ObiGroundStart", cat = "bda", hitAt = 0.4, len = 0.533, reach = 22.0, width = 16.0, shape = "circle", unparryable = true, guardbreak = true, resp = "dodge" },
+	["81697554680433"] = { name = "One Inch Hit", cat = "bda", hitAt = 0.28, len = 2.383, reach = 14.0, width = 8.5, shape = "lane" },
+	["135046069810851"] = { name = "Party Table", cat = "bda", hitAt = 0.26, len = 2.766, reach = 14.0, width = 14.0, shape = "circle", multiHits = { 0.26, 0.55, 1.55, 1.88, 2.22 } },
+	["97011891366759"] = { name = "Party Table End", cat = "bda", hitAt = 0.22, len = 0.5, reach = 14.0, width = 14.0, shape = "circle" },
+	["99103782008163"] = { name = "Party Table Spin", cat = "bda", hitAt = 0.2, len = 0.366, reach = 13.0, width = 13.0, shape = "circle" },
+	["114249805809017"] = { name = "Party Table Start", cat = "bda", hitAt = 0.28, len = 0.466, reach = 13.0, width = 13.0, shape = "circle" },
+	["90012386860338"] = { name = "Play Ball", cat = "bda", hitAt = 0.48, len = 1.483, reach = 40.0, width = 10.0, shape = "ray", multiHits = { 0.48, 0.84 } },
+	["76719820881875"] = { name = "Poison Slash", cat = "bda", hitAt = 0.358, len = 0.566, reach = 16.0, width = 10.0, shape = "lane" },
+	["98518915082836"] = { name = "ProjectileScratch1", cat = "bda", hitAt = 0.43, len = 0.85, reach = 26.0, width = 8.0, shape = "ray" },
+	["127039387035082"] = { name = "ProjectileScratch2", cat = "bda", hitAt = 0.43, len = 0.85, reach = 26.0, width = 8.0, shape = "ray" },
+	["81137095976478"] = { name = "PuppetControl1", cat = "bda", hitAt = 0.16, len = 0.75, reach = 28.0, width = 10.0, shape = "lockon", unparryable = true, resp = "dodge" },
+	["109869827765373"] = { name = "PuppetControl2", cat = "bda", hitAt = 0.16, len = 0.75, reach = 28.0, width = 10.0, shape = "lockon", unparryable = true, resp = "dodge" },
+	["132039842060223"] = { name = "PuppetControl3", cat = "bda", hitAt = 0.16, len = 0.75, reach = 28.0, width = 10.0, shape = "lockon", unparryable = true, resp = "dodge" },
+	["133332604906270"] = { name = "Ravage Grab", cat = "bda", hitAt = 0.34, len = 1.166, reach = 14.0, width = 8.5, shape = "lane", isGrab = true, resp = "dodge" },
+	["120940409913502"] = { name = "Reverse Defense Slash", cat = "bda", hitAt = 0.325, len = 1.0, reach = 16.0, width = 10.0, shape = "lane" },
+	["131426833666901"] = { name = "Roar", cat = "bda", hitAt = 0.14, len = 0.3, reach = 18.0, width = 18.0, shape = "circle" },
+	["127374399492278"] = { name = "RockSwipe", cat = "bda", hitAt = 0.2, len = 1.399, reach = 24.0, width = 10.0, shape = "ray", groundOnly = true, multiHits = { 0.2, 0.42, 0.64, 0.86 } },
+	["73127850580237"] = { name = "SC Jump", cat = "bda", hitAt = 0.308, len = 2.333, reach = 16.0, width = 10.0, shape = "lane", multiHits = { 0.308, 0.525, 0.758 } },
+	["109276407900412"] = { name = "Scratch1", cat = "bda", hitAt = 0.22, len = 0.8, reach = 12.0, width = 7.5, shape = "lane" },
+	["116296922464690"] = { name = "Scratch2", cat = "bda", hitAt = 0.22, len = 0.8, reach = 12.0, width = 7.5, shape = "lane" },
+	["123848808479074"] = { name = "ScytheGrab1", cat = "bda", hitAt = 0.35, len = 0.449, reach = 16.0, width = 8.5, shape = "lane", isGrab = true, resp = "dodge" },
+	["80530019297468"] = { name = "ScytheGrab2", cat = "bda", hitAt = 0.28, len = 0.666, reach = 16.0, width = 8.5, shape = "lane", isGrab = true, resp = "dodge" },
+	["76563517437609"] = { name = "ScytheGrab3", cat = "bda", hitAt = 0.21, len = 2.816, reach = 18.0, width = 12.0, shape = "lane", isGrab = true, resp = "dodge", multiHits = { 0.21, 0.61 } },
+	["108340919515695"] = { name = "Shadow Strike", cat = "bda", hitAt = 0.44, len = 0.833, reach = 19.0, width = 10.0, shape = "lane", unparryable = true, resp = "dodge" },
+	["88592438513905"] = { name = "Sixfold Temari", cat = "bda", hitAt = 0.53, len = 2.333, reach = 42.0, width = 10.0, shape = "ray", multiHits = { 0.53, 0.77, 0.97, 1.2, 1.43, 2.03 } },
+	["101870610141984"] = { name = "Slash 1", cat = "bda", hitAt = 0.325, len = 1.133, reach = 16.0, width = 10.0, shape = "lane" },
+	["102615007314288"] = { name = "Slash 2", cat = "bda", hitAt = 0.292, len = 0.85, reach = 16.0, width = 10.0, shape = "lane" },
+	["138133917741924"] = { name = "Slash 3", cat = "bda", hitAt = 0.283, len = 0.833, reach = 16.0, width = 10.0, shape = "lane" },
+	["127290951140901"] = { name = "Slash 4", cat = "bda", hitAt = 0.317, len = 0.699, reach = 16.0, width = 10.0, shape = "lane" },
+	["102283623024106"] = { name = "SlayerDash", cat = "bda", hitAt = 0.208, len = 1.0, reach = 16.0, width = 10.0, shape = "lane" },
+	["83663416771947"] = { name = "Smash", cat = "bda", hitAt = 0.42, len = 1.0, reach = 16.0, width = 16.0, shape = "circle", groundOnly = true },
+	["82803399988810"] = { name = "Smash Flipped", cat = "bda", hitAt = 0.42, len = 1.0, reach = 16.0, width = 16.0, shape = "circle", groundOnly = true },
+	["78240886247144"] = { name = "Snap", cat = "bda", hitAt = 0.25, len = 0.3, reach = 16.0, width = 10.0, shape = "lane" },
+	["130960537735893"] = { name = "SpearProjection", cat = "bda", hitAt = 0.44, len = 3.466, reach = 24.0, width = 10.0, shape = "ray", multiHits = { 0.44, 1.34, 2.05, 2.7 } },
+	["75481590136426"] = { name = "Spike360", cat = "bda", hitAt = 0.4, len = 1.566, reach = 20.0, width = 20.0, shape = "circle", multiHits = { 0.4, 0.72, 1.04, 1.27 } },
+	["89306245902056"] = { name = "SpikeDoubleJump", cat = "bda", hitAt = 0.62, len = 1.899, reach = 22.0, width = 22.0, shape = "circle", groundOnly = true, multiHits = { 0.62, 1.6 } },
+	["115259901404801"] = { name = "SpikeNew", cat = "bda", hitAt = 0.62, len = 1.899, reach = 20.0, width = 16.0, shape = "circle", multiHits = { 0.62, 1.6 } },
+	["76359238226317"] = { name = "SpikeNew2", cat = "bda", hitAt = 0.4, len = 1.566, reach = 20.0, width = 20.0, shape = "circle", multiHits = { 0.4, 0.72, 1.04, 1.27 } },
+	["100586020013629"] = { name = "SpikeSlam", cat = "bda", hitAt = 0.37, len = 1.133, reach = 20.0, width = 20.0, shape = "circle", groundOnly = true },
+	["112450785233654"] = { name = "Spinning Kick", cat = "bda", hitAt = 0.5, len = 1.6, reach = 14.0, width = 9.0, shape = "lane", multiHits = { 0.5, 0.7, 0.9 } },
+	["98833882792583"] = { name = "Spinning Kick 2", cat = "bda", hitAt = 0.28, len = 1.283, reach = 14.0, width = 9.0, shape = "lane", multiHits = { 0.28, 0.58 } },
+	["96664181460197"] = { name = "StaffAttack1", cat = "bda", hitAt = 0.64, len = 2.4, reach = 20.0, width = 11.0, shape = "lane" },
+	["89673009244062"] = { name = "StaffAttack2", cat = "bda", hitAt = 0.98, len = 1.6, reach = 22.0, width = 12.0, shape = "lane" },
+	["88935990891461"] = { name = "String Swipe", cat = "bda", hitAt = 0.58, len = 1.149, reach = 22.0, width = 12.0, shape = "cone", coneHalfDeg = 45 },
+	["73843515458798"] = { name = "Surf Slash", cat = "bda", hitAt = 0.55, len = 1.666, reach = 16.0, width = 10.0, shape = "lane" },
+	["84502188551601"] = { name = "SwampDiveUppercut", cat = "bda", hitAt = 0.35, len = 1.25, reach = 15.0, width = 11.0, shape = "circle" },
+	["105194802958536"] = { name = "Sweep1", cat = "bda", hitAt = 0.391, len = 0.833, reach = 16.0, width = 10.0, shape = "lane" },
+	["137833605474742"] = { name = "Sweep2", cat = "bda", hitAt = 0.308, len = 0.833, reach = 16.0, width = 10.0, shape = "lane" },
+	["113266577472054"] = { name = "Sweep3", cat = "bda", hitAt = 0.299, len = 0.833, reach = 16.0, width = 10.0, shape = "lane" },
+	["91385431699352"] = { name = "Temari Barrage", cat = "bda", hitAt = 0.39, len = 3.333, reach = 34.0, width = 12.0, shape = "ray", multiHits = { 0.39, 0.77, 1.02, 1.27, 1.54, 1.94 } },
+	["86782456581696"] = { name = "TentacleWriggle", cat = "bda", hitAt = 0.833, len = 3.333, reach = 16.0, width = 10.0, shape = "lane" },
+	["80539941713416"] = { name = "Throat Slice User", cat = "bda", hitAt = 0.66, len = 1.733, reach = 20.0, width = 10.0, shape = "lane", multiHits = { 0.66, 1.02 } },
+	["79559337510749"] = { name = "Tornado Swing", cat = "bda", hitAt = 0.841, len = 1.333, reach = 16.0, width = 10.0, shape = "lane" },
+	["102459533237925"] = { name = "TrainerKarateChop", cat = "bda", hitAt = 0.245, len = 1.25, reach = 16.0, width = 10.0, shape = "lane" },
+	["103587528161545"] = { name = "ViolentDragCast", cat = "bda", hitAt = 0.54, len = 1.216, reach = 16.0, width = 9.0, shape = "lane", isGrab = true, resp = "dodge" },
+	["117710302763643"] = { name = "WeepingSpears", cat = "bda", hitAt = 0.8, len = 1.216, reach = 22.0, width = 11.0, shape = "lane" },
+	["96442441824733"] = { name = "Widespread Strikes User", cat = "bda", hitAt = 0.55, len = 10.233, reach = 22.0, width = 16.0, shape = "circle", multiHits = { 0.55, 1.25, 2.0, 4.75, 5.67, 6.42, 6.8, 7.5 } },
+	["105655087986308"] = { name = "Wind Swipes", cat = "bda", hitAt = 0.36, len = 1.833, reach = 24.0, width = 12.0, shape = "cone", coneHalfDeg = 45, multiHits = { 0.36, 0.74, 1.38 } },
+	["139279913081225"] = { name = "WindBall", cat = "bda", hitAt = 0.38, len = 0.833, reach = 28.0, width = 12.0, shape = "ray" },
+	["77366085377034"] = { name = "WingRushStartUp", cat = "bda", hitAt = 0.34, len = 1.966, reach = 20.0, width = 10.0, shape = "lane", isGrab = true, resp = "dodge" },
+	["77789684089255"] = { name = "Wings of Freedom", cat = "bda", hitAt = 1.52, len = 2.983, reach = 26.0, width = 26.0, shape = "circle" },
+	["72902517960472"] = { name = "Slamdown", cat = "bda", hitAt = 0.24, len = 0.716, reach = 16.0, width = 16.0, shape = "circle", groundOnly = true },
+	["92536588780407"] = { name = "Wolf Attack1", cat = "bda", hitAt = 0.347, len = 1.066, reach = 13.0, width = 8.0, shape = "lane" },
+	["120438173076395"] = { name = "Wolf Attack2", cat = "bda", hitAt = 0.196, len = 0.733, reach = 13.0, width = 8.0, shape = "lane" },
+	["106774438308060"] = { name = "Dragons 1 Shoot", cat = "boss", hitAt = 0.816, len = 1.166, reach = 34.0, width = 10.0, shape = "ray" },
+	["100251282199322"] = { name = "Dragons 2 Shoot", cat = "boss", hitAt = 0.816, len = 1.166, reach = 34.0, width = 10.0, shape = "ray" },
+	["70796604000746"] = { name = "Dragons 3 Shoot", cat = "boss", hitAt = 0.816, len = 1.166, reach = 34.0, width = 10.0, shape = "ray" },
+	["130661806252932"] = { name = "Dragons 4 Shoot", cat = "boss", hitAt = 0.816, len = 1.166, reach = 34.0, width = 10.0, shape = "ray" },
+	["123919527640049"] = { name = "Dream Demon Hand Beam Left", cat = "boss", hitAt = 1.47, len = 1.5, reach = 55.0, width = 18.0, shape = "ray" },
+	["78576370662388"] = { name = "Dream Demon Hand Beam Right", cat = "boss", hitAt = 1.47, len = 1.5, reach = 55.0, width = 18.0, shape = "ray" },
+	["134431430883415"] = { name = "Dream Demon Hand Punches", cat = "boss", hitAt = 1.15, len = 2.783, reach = 42.0, width = 28.0, shape = "cone", coneHalfDeg = 60, multiHits = { 1.15, 1.6 } },
+	["81144829940052"] = { name = "Dream Demon Hand Smacks", cat = "boss", hitAt = 2.25, len = 3.733, reach = 44.0, width = 32.0, shape = "circle" },
+	["96695102209119"] = { name = "Dream Demon Hand Spears", cat = "boss", hitAt = 1.65, len = 2.666, reach = 45.0, width = 45.0, shape = "circle", groundOnly = true },
+	["106014426401418"] = { name = "Enmu Hand_Beam_Left", cat = "boss", hitAt = 1.47, len = 1.5, reach = 55.0, width = 18.0, shape = "ray" },
+	["137898438550326"] = { name = "Enmu Hand_Beam_Right", cat = "boss", hitAt = 1.47, len = 1.5, reach = 55.0, width = 18.0, shape = "ray" },
+	["74774474164267"] = { name = "Enmu Hand_Punches", cat = "boss", hitAt = 1.15, len = 2.783, reach = 42.0, width = 28.0, shape = "cone", coneHalfDeg = 60, multiHits = { 1.15, 1.6 } },
+	["80936095453676"] = { name = "Enmu Hand_Smacks", cat = "boss", hitAt = 2.25, len = 3.733, reach = 44.0, width = 32.0, shape = "circle" },
+	["103364249461623"] = { name = "Enmu Hand_Spears", cat = "boss", hitAt = 1.65, len = 2.666, reach = 45.0, width = 45.0, shape = "circle", groundOnly = true },
+	["103544484195738"] = { name = "Enmu Tentacle_Spawn", cat = "boss", hitAt = 0.35, len = 2.0, reach = 18.0, width = 18.0, shape = "circle", groundOnly = true },
+	["88169450522439"] = { name = "FX Yoriichi_Doll 3 Slash Animation", cat = "boss", hitAt = 0.458, len = 2.166, reach = 20.0, width = 12.0, shape = "lane" },
+	["79235217320719"] = { name = "FX Yoriichi_Doll Surround Slash Animation", cat = "boss", hitAt = 0.558, len = 0.916, reach = 22.0, width = 22.0, shape = "circle" },
+	["117660180553654"] = { name = "FX Yoriichi_Doll Tornado Slash Animation", cat = "boss", hitAt = 1.075, len = 2.0, reach = 22.0, width = 22.0, shape = "circle" },
+	["77342586454625"] = { name = "Gear Third", cat = "boss", hitAt = 1.26, len = 2.416, reach = 22.0, width = 14.0, shape = "lane" },
+	["80508644818076"] = { name = "Hakari", cat = "boss", hitAt = 0.36, len = 1.25, reach = 18.0, width = 12.0, shape = "lane", multiHits = { 0.36, 0.7 } },
+	["88615677075081"] = { name = "HakariRock", cat = "boss", hitAt = 0.72, len = 2.483, reach = 22.0, width = 12.0, shape = "ray" },
+	["130052597440660"] = { name = "KokushiboMove", cat = "boss", hitAt = 1.28, len = 2.833, reach = 32.0, width = 14.0, shape = "cone", coneHalfDeg = 50, multiHits = { 1.28, 1.68, 2.12 } },
+	["131778264503196"] = { name = "Red Roc", cat = "boss", hitAt = 2.2, len = 3.833, reach = 24.0, width = 14.0, shape = "lane" },
+	["92133810672065"] = { name = "TanjiroBarrage", cat = "boss", hitAt = 1.34, len = 2.822, reach = 18.0, width = 11.0, shape = "lane", multiHits = { 1.34, 1.54, 1.9, 2.45 } },
+	["116824601452599"] = { name = "Yoriichi_Doll Surround_Slash", cat = "boss", hitAt = 0.34, len = 0.916, reach = 20.0, width = 20.0, shape = "circle", multiHits = { 0.34, 0.62 } },
+	["82359581527365"] = { name = "Yoriichi_Doll Tornado_Slash", cat = "boss", hitAt = 0.45, len = 2.0, reach = 22.0, width = 22.0, shape = "circle" },
+	["102252089279193"] = { name = "Yoriichi_Doll Triple_Slash", cat = "boss", hitAt = 0.45, len = 2.166, reach = 18.0, width = 10.0, shape = "lane", multiHits = { 0.45, 0.85, 1.24, 1.72 } },
+	["88619624852658"] = { name = "Beast Initiate", cat = "breathing", hitAt = 0.26, len = 0.583, reach = 18.0, width = 10.0, shape = "lane", isGrab = true, resp = "dodge" },
+	["89794269701587"] = { name = "Beast Saw", cat = "breathing", hitAt = 0.58, len = 5.316, reach = 16.0, width = 16.0, shape = "circle", multiHits = { 0.58, 1.0, 1.45, 2.33, 3.0, 3.58, 4.25 } },
+	["81141273169812"] = { name = "Bisection", cat = "breathing", hitAt = 0.22, len = 0.983, reach = 13.9, width = 9.4, shape = "lane", weaponScale = true },
+	["120798496842118"] = { name = "Blade Screen", cat = "breathing", hitAt = 0.3, len = 1.149, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
+	["118184796138330"] = { name = "BreathlessFeast", cat = "breathing", hitAt = 0.36, len = 0.8, reach = 13.0, width = 8.0, shape = "lane", isGrab = true, resp = "dodge" },
+	["134968671761863"] = { name = "BreathlessGrabStartUp", cat = "breathing", hitAt = 0.42, len = 0.8, reach = 14.0, width = 8.5, shape = "lane", isGrab = true, resp = "dodge" },
+	["107645984826464"] = { name = "BreathlessShoot1", cat = "breathing", hitAt = 0.38, len = 0.683, reach = 28.0, width = 8.0, shape = "cone", coneHalfDeg = 28 },
+	["94549400654736"] = { name = "BreathlessShoot2", cat = "breathing", hitAt = 0.42, len = 0.666, reach = 28.0, width = 8.0, shape = "cone", coneHalfDeg = 28 },
+	["110463530377535"] = { name = "Charged Strike", cat = "breathing", hitAt = 0.6, len = 1.149, reach = 11.4, width = 9.4, shape = "lane", unparryable = true, guardbreak = true, blockable = false, resp = "dodge", weaponScale = true },
+	["89817371365365"] = { name = "Cleave", cat = "breathing", hitAt = 0.28, len = 0.983, reach = 14.8, width = 10.1, shape = "lane", weaponScale = true },
+	["92506149922959"] = { name = "Constant Flux Attack", cat = "breathing", hitAt = 0.45, len = 4.0, reach = 22.0, width = 12.0, shape = "lane", multiHits = { 0.45, 0.77, 1.22, 1.94, 3.44 } },
+	["90911407805938"] = { name = "Constant Flux Trigger", cat = "breathing", hitAt = 0.82, len = 1.566, reach = 22.0, width = 11.0, shape = "lane" },
+	["137849748189124"] = { name = "Dashing Draw", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 19.6, width = 14.0, shape = "lane", weaponScale = true },
+	["86538140927802"] = { name = "Dashing Strike", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 14.2, width = 9.6, shape = "lane", weaponScale = true },
+	["93668794419491"] = { name = "Dashing Vertical Strike", cat = "breathing", hitAt = 0.267, len = 0.983, reach = 14.8, width = 10.1, shape = "lane", weaponScale = true },
+	["118385876741193"] = { name = "Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 10.4, width = 8.6, shape = "lane", weaponScale = true },
+	["135126991448456"] = { name = "Fancy Draw", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 14.8, width = 10.1, shape = "lane", weaponScale = true },
+	["121892521405281"] = { name = "Slash", cat = "breathing", hitAt = 0.14, len = 0.733, reach = 18.0, width = 10.0, shape = "lane" },
+	["119123536369877"] = { name = "FlameUltimate", cat = "breathing", hitAt = 1.18, len = 1.666, reach = 24.0, width = 14.0, shape = "lane", guardbreak = true, resp = "dodge" },
+	["73411127351583"] = { name = "FlowerStrike", cat = "breathing", hitAt = 0.22, len = 0.816, reach = 16.0, width = 9.0, shape = "lane" },
+	["107694643687594"] = { name = "GunBash", cat = "breathing", hitAt = 0.3, len = 0.55, reach = 11.5, width = 7.5, shape = "lane" },
+	["70850582197552"] = { name = "Horizontal Cut", cat = "breathing", hitAt = 0.32, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
+	["112042992590979"] = { name = "Insect Super", cat = "breathing", hitAt = 0.75, len = 5.766, reach = 20.0, width = 10.0, shape = "lane", multiHits = { 0.75, 1.47, 1.74, 2.0, 2.27, 2.55, 2.8, 3.39 } },
+	["81142631458201"] = { name = "InsectUltimate", cat = "breathing", hitAt = 1.95, len = 5.983, reach = 22.0, width = 12.0, shape = "lane" },
+	["94974349145857"] = { name = "Leap Cut", cat = "breathing", hitAt = 0.47, len = 1.149, reach = 19.6, width = 14.0, shape = "lane", weaponScale = true },
+	["83954113772334"] = { name = "Left Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.766, reach = 10.4, width = 8.6, shape = "lane", weaponScale = true },
+	["92483985212649"] = { name = "Left Blade Sweep", cat = "breathing", hitAt = 0.25, len = 0.983, reach = 12.3, width = 10.1, shape = "lane", weaponScale = true },
+	["124081542432422"] = { name = "Log Throw", cat = "breathing", hitAt = 1.1, len = 1.983, reach = 45.0, width = 9.0, shape = "ray" },
+	["73300071471229"] = { name = "Low Sweep", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
+	["93425934290786"] = { name = "MistCounter", cat = "breathing", hitAt = 0.78, len = 5.066, reach = 18.0, width = 14.0, shape = "circle", multiHits = { 0.78, 1.12, 1.58, 2.3, 3.18 } },
+	["131437321411676"] = { name = "MistCounter_2", cat = "breathing", hitAt = 0.78, len = 2.983, reach = 18.0, width = 14.0, shape = "circle", multiHits = { 0.78, 1.07, 1.32, 1.57, 1.82, 2.32, 2.57 } },
+	["83271627029817"] = { name = "PuncturingStab", cat = "breathing", hitAt = 0.29, len = 0.566, reach = 14.0, width = 7.0, shape = "lane" },
+	["109862351425934"] = { name = "Razor Slash", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
+	["77377502968818"] = { name = "Reverse Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 10.4, width = 8.6, shape = "lane", weaponScale = true },
+	["122967157784719"] = { name = "Right Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.766, reach = 10.4, width = 8.6, shape = "lane", weaponScale = true },
+	["72522149225706"] = { name = "Right Blade Sweep", cat = "breathing", hitAt = 0.25, len = 0.983, reach = 12.3, width = 10.1, shape = "lane", weaponScale = true },
+	["100436114818064"] = { name = "Rising Vertical Slash", cat = "breathing", hitAt = 0.25, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
+	["72320572966654"] = { name = "Shifting Thrust", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 13.9, width = 9.4, shape = "lane", weaponScale = true },
+	["116634767170748"] = { name = "Skyscraper", cat = "breathing", hitAt = 0.28, len = 0.75, reach = 14.2, width = 11.7, shape = "lane", weaponScale = true },
+	["126671933936816"] = { name = "StoneUlt1", cat = "breathing", hitAt = 0.66, len = 1.166, reach = 22.0, width = 12.0, shape = "lane" },
+	["78261294631140"] = { name = "StoneUlt2", cat = "breathing", hitAt = 0.28, len = 0.666, reach = 20.0, width = 12.0, shape = "lane" },
+	["113851423559354"] = { name = "StoneUlt3", cat = "breathing", hitAt = 1.65, len = 2.549, reach = 24.0, width = 24.0, shape = "circle", guardbreak = true, resp = "dodge" },
+	["85283772458880"] = { name = "String Performance, Bursting Bloom Attack", cat = "breathing", hitAt = 0.54, len = 1.049, reach = 20.0, width = 14.0, shape = "circle" },
+	["71957187089045"] = { name = "String Performance, Bursting Bloom Startup", cat = "breathing", hitAt = 0.45, len = 0.816, reach = 20.0, width = 12.0, shape = "lane" },
+	["110459686571998"] = { name = "Surface Slash", cat = "breathing", hitAt = 0.5, len = 0.983, reach = 16.8, width = 11.7, shape = "lane", weaponScale = true },
+	["110295561450800"] = { name = "Thrust", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 12.3, width = 10.1, shape = "lane", weaponScale = true },
+	["75626377405623"] = { name = "Thunderclap and Flash", cat = "breathing", hitAt = 0.68, len = 1.666, reach = 38.0, width = 11.0, shape = "ray", multiHits = { 0.68, 1.3 } },
+	["92450137405039"] = { name = "Vertical Slash", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
+	["92022596098087"] = { name = "Water Dragon Attack", cat = "breathing", hitAt = 2.52, len = 3.666, reach = 26.0, width = 14.0, shape = "lane" },
+	["95201557692619"] = { name = "Water Dragon Trigger", cat = "breathing", hitAt = 1.2, len = 1.566, reach = 24.0, width = 12.0, shape = "lane" },
+	["96650971986904"] = { name = "Wheelcut", cat = "breathing", hitAt = 0.187, len = 0.866, reach = 16.8, width = 11.7, shape = "lane", weaponScale = true, multiHits = { 0.187, 0.297, 0.407, 0.517 } },
+	["134511187868427"] = { name = "Whirling Rising Slash", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 16.8, width = 11.7, shape = "lane", weaponScale = true },
+	["102228076842817"] = { name = "Axe and Flail: 360\\xC2\\xB0 Slash", cat = "breathing", hitAt = 0.558, len = 1.166, reach = 23.1, width = 14.8, shape = "lane" },
+	["102034180660717"] = { name = "Axe and Flail: Bisection", cat = "breathing", hitAt = 0.22, len = 1.0, reach = 20.7, width = 14.3, shape = "lane" },
+	["136209992367906"] = { name = "Axe and Flail: Blade Screen", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 18.2, width = 14.3, shape = "lane" },
+	["84790596028656"] = { name = "Axe and Flail: Charged Strike", cat = "breathing", hitAt = 0.6, len = 1.5, reach = 18.2, width = 14.3, shape = "lane", unparryable = true, guardbreak = true, blockable = false, resp = "dodge" },
+	["78549063320103"] = { name = "Axe and Flail: Cleave", cat = "breathing", hitAt = 0.28, len = 1.166, reach = 22.2, width = 15.4, shape = "lane" },
+	["95133925911240"] = { name = "Axe and Flail: Dashing Draw", cat = "breathing", hitAt = 0.3, len = 1.016, reach = 29.8, width = 21.4, shape = "lane" },
+	["124068894263063"] = { name = "Axe and Flail: Dashing Strike", cat = "breathing", hitAt = 0.35, len = 1.333, reach = 21.2, width = 14.6, shape = "lane" },
+	["126605606669012"] = { name = "Axe and Flail: Dashing Vertical Strike", cat = "breathing", hitAt = 0.2, len = 1.0, reach = 22.2, width = 15.4, shape = "lane" },
+	["116596541271857"] = { name = "Axe and Flail: Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 16.7, width = 13.1, shape = "lane" },
+	["121030390212655"] = { name = "Axe and Flail: Fancy Draw", cat = "breathing", hitAt = 0.35, len = 1.0, reach = 22.2, width = 15.4, shape = "lane" },
+	["120878668112112"] = { name = "Axe and Flail: Horizontal Cut", cat = "breathing", hitAt = 0.32, len = 1.149, reach = 18.2, width = 14.3, shape = "lane" },
+	["119377552211100"] = { name = "Axe and Flail: Leap Cut", cat = "breathing", hitAt = 0.47, len = 1.366, reach = 29.8, width = 21.4, shape = "lane" },
+	["73869668635578"] = { name = "Axe and Flail: Left Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.75, reach = 16.7, width = 13.1, shape = "lane" },
+	["103235478978957"] = { name = "Axe and Flail: Left Blade Sweep", cat = "breathing", hitAt = 0.25, len = 1.016, reach = 19.7, width = 15.4, shape = "lane" },
+	["99754666846218"] = { name = "Axe and Flail: Low Sweep", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 18.2, width = 14.3, shape = "lane" },
+	["123174663833735"] = { name = "Axe and Flail: Razor Slash", cat = "breathing", hitAt = 0.35, len = 1.016, reach = 18.2, width = 14.3, shape = "lane" },
+	["75600176467906"] = { name = "Axe and Flail: Reverse Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 16.7, width = 13.1, shape = "lane" },
+	["123366598899761"] = { name = "Axe and Flail: Right Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.75, reach = 16.7, width = 13.1, shape = "lane" },
+	["106561048957795"] = { name = "Axe and Flail: Right Blade Sweep", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 19.7, width = 15.4, shape = "lane" },
+	["133808293054177"] = { name = "Axe and Flail: Rising Vertical Slash", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 18.2, width = 14.3, shape = "lane" },
+	["78571525189903"] = { name = "Axe and Flail: Shifting Thrust", cat = "breathing", hitAt = 0.35, len = 1.0, reach = 20.7, width = 14.3, shape = "lane" },
+	["101376356487138"] = { name = "Axe and Flail: Skyscraper", cat = "breathing", hitAt = 0.28, len = 1.0, reach = 22.8, width = 17.8, shape = "lane" },
+	["92637237945434"] = { name = "Axe and Flail: Surface Slash", cat = "breathing", hitAt = 0.5, len = 1.216, reach = 25.3, width = 17.8, shape = "lane" },
+	["112409007112838"] = { name = "Axe and Flail: Thrust", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 19.7, width = 15.4, shape = "lane" },
+	["80024788239977"] = { name = "Axe and Flail: Vertical Slash", cat = "breathing", hitAt = 0.35, len = 1.166, reach = 18.2, width = 14.3, shape = "lane" },
+	["73848868615467"] = { name = "Axe and Flail: Wheelcut", cat = "breathing", hitAt = 0.187, len = 1.666, reach = 25.3, width = 17.8, shape = "lane", multiHits = { 0.187, 0.297, 0.407, 0.517 } },
+	["83430322556601"] = { name = "Axe and Flail: Whirling Rising Slash", cat = "breathing", hitAt = 0.3, len = 0.85, reach = 25.3, width = 17.8, shape = "lane" },
+	["138006268699237"] = { name = "Dual Katanas: 360\\xC2\\xB0 Slash", cat = "breathing", hitAt = 0.558, len = 1.066, reach = 14.7, width = 9.5, shape = "lane" },
+	["94875958382680"] = { name = "Dual Katanas: Bisection", cat = "breathing", hitAt = 0.22, len = 0.983, reach = 14.1, width = 9.1, shape = "lane" },
+	["132752614630493"] = { name = "Dual Katanas: Blade Screen", cat = "breathing", hitAt = 0.3, len = 1.149, reach = 11.6, width = 9.1, shape = "lane" },
+	["78276636693839"] = { name = "Dual Katanas: Charged Strike", cat = "breathing", hitAt = 0.6, len = 1.149, reach = 11.6, width = 9.1, shape = "lane", unparryable = true, guardbreak = true, blockable = false, resp = "dodge" },
+	["92533536977293"] = { name = "Dual Katanas: Cleave", cat = "breathing", hitAt = 0.28, len = 0.983, reach = 15.1, width = 9.8, shape = "lane" },
+	["105864439668467"] = { name = "Dual Katanas: Crosscut", cat = "breathing", hitAt = 0.625, len = 0.833, reach = 14.7, width = 9.5, shape = "lane" },
+	["116351523989705"] = { name = "Dual Katanas: Dashing Draw", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 19.9, width = 13.6, shape = "lane" },
+	["112945367118544"] = { name = "Dual Katanas: Dashing Strike", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 14.4, width = 9.3, shape = "lane" },
+	["139566551106205"] = { name = "Dual Katanas: Dashing Vertical Strike", cat = "breathing", hitAt = 0.2, len = 0.983, reach = 15.1, width = 9.8, shape = "lane" },
+	["85621954061666"] = { name = "Dual Katanas: Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 10.6, width = 8.3, shape = "lane" },
+	["97663328200199"] = { name = "Dual Katanas: Fancy Draw", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 15.1, width = 9.8, shape = "lane" },
+	["127889462510427"] = { name = "Dual Katanas: Horizontal Cut", cat = "breathing", hitAt = 0.32, len = 0.983, reach = 11.6, width = 9.1, shape = "lane" },
+	["93502856786121"] = { name = "Dual Katanas: LateralWheel", cat = "breathing", hitAt = 0.658, len = 2.033, reach = 14.7, width = 9.5, shape = "lane" },
+	["128496462597825"] = { name = "Dual Katanas: Leap Cut", cat = "breathing", hitAt = 0.47, len = 1.149, reach = 19.9, width = 13.6, shape = "lane" },
+	["72642790606502"] = { name = "Dual Katanas: Left Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.766, reach = 10.6, width = 8.3, shape = "lane" },
+	["123489467717732"] = { name = "Dual Katanas: Left Blade Sweep", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 12.6, width = 9.8, shape = "lane" },
+	["88296764957898"] = { name = "Dual Katanas: Low Sweep", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 11.6, width = 9.1, shape = "lane" },
+	["129979814269477"] = { name = "Dual Katanas: Razor Slash", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 11.6, width = 9.1, shape = "lane" },
+	["105055975605365"] = { name = "Dual Katanas: Reverse Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 10.6, width = 8.3, shape = "lane" },
+	["118458817131541"] = { name = "Dual Katanas: Right Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.766, reach = 10.6, width = 8.3, shape = "lane" },
+	["83477095064393"] = { name = "Dual Katanas: Right Blade Sweep", cat = "breathing", hitAt = 0.25, len = 0.983, reach = 12.6, width = 9.8, shape = "lane" },
+	["109723145745607"] = { name = "Dual Katanas: Rising Vertical Slash", cat = "breathing", hitAt = 0.25, len = 0.983, reach = 11.6, width = 9.1, shape = "lane" },
+	["111262299858742"] = { name = "Dual Katanas: Shifting Thrust", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 14.1, width = 9.1, shape = "lane" },
+	["80812885747182"] = { name = "Dual Katanas: Surface Slash", cat = "breathing", hitAt = 0.5, len = 0.983, reach = 17.0, width = 11.3, shape = "lane" },
+	["119743876975903"] = { name = "Dual Katanas: Thrust", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 12.6, width = 9.8, shape = "lane" },
+	["104594614993155"] = { name = "Dual Katanas: Vertical Slash", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 11.6, width = 9.1, shape = "lane" },
+	["102688228343773"] = { name = "Dual Katanas: Wheelcut", cat = "breathing", hitAt = 0.187, len = 0.866, reach = 17.0, width = 11.3, shape = "lane", multiHits = { 0.187, 0.297, 0.407, 0.517 } },
+	["139827274631896"] = { name = "Dual Katanas: Whirling Rising Slash", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 17.0, width = 11.3, shape = "lane" },
+	["78347753088902"] = { name = "Whip Blade: 360\\xC2\\xB0 Slash", cat = "breathing", hitAt = 0.517, len = 1.166, reach = 23.8, width = 15.3, shape = "lane" },
+	["89148937225339"] = { name = "Whip Blade: Bisection", cat = "breathing", hitAt = 0.22, len = 1.0, reach = 21.3, width = 14.7, shape = "lane" },
+	["78984170407095"] = { name = "Whip Blade: Blade Screen", cat = "breathing", hitAt = 0.3, len = 1.166, reach = 18.8, width = 14.7, shape = "lane" },
+	["93768214650846"] = { name = "Whip Blade: Charged Strike", cat = "breathing", hitAt = 0.6, len = 1.333, reach = 18.8, width = 14.7, shape = "lane", unparryable = true, guardbreak = true, blockable = false, resp = "dodge" },
+	["100430706050141"] = { name = "Whip Blade: Cleave", cat = "breathing", hitAt = 0.28, len = 1.0, reach = 22.8, width = 15.9, shape = "lane" },
+	["119133808259426"] = { name = "Whip Blade: Crosscut", cat = "breathing", hitAt = 0.641, len = 0.833, reach = 23.8, width = 15.3, shape = "lane" },
+	["76726735762666"] = { name = "Whip Blade: Dashing Draw", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 30.7, width = 22.0, shape = "lane" },
+	["80501132033501"] = { name = "Whip Blade: Dashing Strike", cat = "breathing", hitAt = 0.35, len = 1.666, reach = 21.7, width = 15.1, shape = "lane" },
+	["139452747541837"] = { name = "Whip Blade: Dashing Vertical Strike", cat = "breathing", hitAt = 0.2, len = 1.0, reach = 22.8, width = 15.9, shape = "lane" },
+	["137443115523738"] = { name = "Whip Blade: Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 17.2, width = 13.5, shape = "lane" },
+	["76288603637672"] = { name = "Whip Blade: Fancy Draw", cat = "breathing", hitAt = 0.35, len = 1.0, reach = 22.8, width = 15.9, shape = "lane" },
+	["126984020707739"] = { name = "Whip Blade: Horizontal Cut", cat = "breathing", hitAt = 0.32, len = 1.0, reach = 18.8, width = 14.7, shape = "lane" },
+	["135183753909148"] = { name = "Whip Blade: LateralWheel", cat = "breathing", hitAt = 0.675, len = 2.033, reach = 23.8, width = 15.3, shape = "lane" },
+	["114187419844994"] = { name = "Whip Blade: Leap Cut", cat = "breathing", hitAt = 0.47, len = 1.666, reach = 30.7, width = 22.0, shape = "lane" },
+	["135873959411814"] = { name = "Whip Blade: Left Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.75, reach = 17.2, width = 13.5, shape = "lane" },
+	["97931451183476"] = { name = "Whip Blade: Left Blade Sweep", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 20.3, width = 15.9, shape = "lane" },
+	["100515622257002"] = { name = "Whip Blade: Low Sweep", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 18.8, width = 14.7, shape = "lane" },
+	["93606523254327"] = { name = "Whip Blade: Razor Slash", cat = "breathing", hitAt = 0.35, len = 1.0, reach = 18.8, width = 14.7, shape = "lane" },
+	["111643235450282"] = { name = "Whip Blade: Reverse Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 17.2, width = 13.5, shape = "lane" },
+	["122351283248619"] = { name = "Whip Blade: Right Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.75, reach = 17.2, width = 13.5, shape = "lane" },
+	["108901078044840"] = { name = "Whip Blade: Right Blade Sweep", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 20.3, width = 15.9, shape = "lane" },
+	["136281912863528"] = { name = "Whip Blade: Rising Vertical Slash", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 18.8, width = 14.7, shape = "lane" },
+	["100990285405088"] = { name = "Whip Blade: Shifting Thrust", cat = "breathing", hitAt = 0.35, len = 1.0, reach = 21.3, width = 14.7, shape = "lane" },
+	["95400068788207"] = { name = "Whip Blade: Surface Slash", cat = "breathing", hitAt = 0.5, len = 1.216, reach = 26.0, width = 18.4, shape = "lane" },
+	["134020577619971"] = { name = "Whip Blade: Thrust", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 20.3, width = 15.9, shape = "lane" },
+	["131224529193765"] = { name = "Whip Blade: Thrust", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 20.3, width = 15.9, shape = "lane" },
+	["82067081765871"] = { name = "Whip Blade: Wheelcut", cat = "breathing", hitAt = 0.187, len = 1.666, reach = 26.0, width = 18.4, shape = "lane", multiHits = { 0.187, 0.297, 0.407, 0.517 } },
+	["97482492158334"] = { name = "Whip Blade: Whirling Rising Slash", cat = "breathing", hitAt = 0.3, len = 0.85, reach = 26.0, width = 18.4, shape = "lane" },
+	["78755473676699"] = { name = "NPC CrawlerDemon ChargeRoar", cat = "npc", hitAt = 1.075, len = 2.0, reach = 18.0, width = 18.0, shape = "circle" },
+	["75988784806489"] = { name = "NPC CrawlerDemon Swing 1", cat = "npc", hitAt = 0.458, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
+	["123793554722807"] = { name = "NPC CrawlerDemon Swing 2", cat = "npc", hitAt = 0.375, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
+	["131324907921733"] = { name = "NPC CrawlerDemon SwingHeavy", cat = "npc", hitAt = 0.125, len = 1.0, reach = 15.0, width = 11.0, shape = "lane" },
+	["106489322754283"] = { name = "NPC FishDemon ChargeRoar", cat = "npc", hitAt = 0.791, len = 1.416, reach = 20.5, width = 19.5, shape = "circle" },
+	["100406776445551"] = { name = "NPC FishDemon SLAM ANIM", cat = "npc", hitAt = 2.391, len = 3.5, reach = 17.5, width = 12.5, shape = "circle", groundOnly = true },
+	["89840346428051"] = { name = "NPC FishDemon Swing 1", cat = "npc", hitAt = 0.55, len = 1.0, reach = 15.0, width = 9.5, shape = "lane" },
+	["112155766524595"] = { name = "NPC FishDemon Swing 2", cat = "npc", hitAt = 0.381, len = 1.0, reach = 15.0, width = 9.5, shape = "lane" },
+	["95893358311161"] = { name = "NPC FishDemon SwingHeavy", cat = "npc", hitAt = 0.791, len = 1.416, reach = 17.5, width = 12.5, shape = "lane" },
+	["12479234506"] = { name = "NPC Hand_Demon ChargeRoar", cat = "npc", hitAt = 1.041, len = 2.0, reach = 20.5, width = 19.5, shape = "circle" },
+	["82165133143657"] = { name = "NPC HeadlessDemon ChargeRoar", cat = "npc", hitAt = 0.958, len = 2.0, reach = 18.0, width = 18.0, shape = "circle" },
+	["130642179790781"] = { name = "NPC HeadlessDemon Swing 1", cat = "npc", hitAt = 0.275, len = 0.5, reach = 12.5, width = 8.0, shape = "lane" },
+	["104624076057366"] = { name = "NPC HeadlessDemon Swing 2", cat = "npc", hitAt = 0.291, len = 0.5, reach = 12.5, width = 8.0, shape = "lane" },
+	["139456444965718"] = { name = "NPC HeadlessDemon SwingHeavy", cat = "npc", hitAt = 0.325, len = 1.0, reach = 15.0, width = 11.0, shape = "lane" },
+	["95237831104838"] = { name = "NPC LargeDemon ChargeRoar", cat = "npc", hitAt = 3.041, len = 5.9, reach = 20.5, width = 19.5, shape = "circle" },
+	["108020193616924"] = { name = "NPC LargeDemon Swing 1", cat = "npc", hitAt = 0.458, len = 0.666, reach = 15.0, width = 9.5, shape = "lane" },
+	["131927728467967"] = { name = "NPC LargeDemon Swing 2", cat = "npc", hitAt = 0.408, len = 0.8, reach = 15.0, width = 9.5, shape = "lane" },
+	["135368705043784"] = { name = "NPC LargeDemon SwingHeavy", cat = "npc", hitAt = 0.975, len = 1.833, reach = 17.5, width = 12.5, shape = "lane" },
+	["128553590268465"] = { name = "NPC MantisDemon ChargeRoar", cat = "npc", hitAt = 0.958, len = 2.0, reach = 18.0, width = 18.0, shape = "circle" },
+	["98302460831762"] = { name = "NPC MantisDemon Swing 1", cat = "npc", hitAt = 0.375, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
+	["96868996638479"] = { name = "NPC MantisDemon Swing 2", cat = "npc", hitAt = 0.291, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
+	["78566332076418"] = { name = "NPC MantisDemon SwingHeavy", cat = "npc", hitAt = 0.375, len = 1.0, reach = 15.0, width = 11.0, shape = "lane" },
+	["17248083631"] = { name = "NPC MuscleDemon ChargeRoar", cat = "npc", hitAt = 1.191, len = 2.849, reach = 20.5, width = 19.5, shape = "circle" },
+	["17172838294"] = { name = "NPC MuscleDemon Swing 1", cat = "npc", hitAt = 0.481, len = 1.183, reach = 15.0, width = 9.5, shape = "lane" },
+	["17172841381"] = { name = "NPC MuscleDemon Swing 2", cat = "npc", hitAt = 0.498, len = 1.299, reach = 15.0, width = 9.5, shape = "lane" },
+	["17167876049"] = { name = "NPC MuscleDemon SwingHeavy", cat = "npc", hitAt = 0.683, len = 1.316, reach = 17.5, width = 12.5, shape = "lane" },
+	["92750400594973"] = { name = "NPC SpiderDemon ChargeRoar", cat = "npc", hitAt = 0.958, len = 2.0, reach = 18.0, width = 18.0, shape = "circle" },
+	["91704076119884"] = { name = "NPC SpiderDemon SpitAttack", cat = "npc", hitAt = 0.55, len = 1.0, reach = 28.0, width = 8.0, shape = "ray" },
+	["97765623615161"] = { name = "NPC SpiderDemon Swing 1", cat = "npc", hitAt = 0.358, len = 0.883, reach = 12.5, width = 8.0, shape = "lane" },
+	["118839283516161"] = { name = "NPC SpiderDemon Swing 2", cat = "npc", hitAt = 0.375, len = 0.866, reach = 12.5, width = 8.0, shape = "lane" },
+	["128588988263790"] = { name = "NPC SpiderDemon SwingHeavy", cat = "npc", hitAt = 0.325, len = 1.183, reach = 15.0, width = 11.0, shape = "lane" },
+	["125676322028908"] = { name = "NPC TallDemon ChargeRoar", cat = "npc", hitAt = 1.075, len = 2.0, reach = 20.5, width = 19.5, shape = "circle" },
+	["137486230728939"] = { name = "NPC TallDemon Swing 1", cat = "npc", hitAt = 0.317, len = 0.833, reach = 15.0, width = 9.5, shape = "lane" },
+	["95851786218933"] = { name = "NPC TallDemon Swing 2", cat = "npc", hitAt = 0.317, len = 0.833, reach = 15.0, width = 9.5, shape = "lane" },
+	["113917586308171"] = { name = "NPC TallDemon SwingHeavy", cat = "npc", hitAt = 0.399, len = 1.0, reach = 17.5, width = 12.5, shape = "lane" },
+	["100921399227121"] = { name = "NPC TongueDemon ChargeRoar", cat = "npc", hitAt = 1.083, len = 2.0, reach = 18.0, width = 18.0, shape = "circle" },
+	["127692314562393"] = { name = "NPC TongueDemon Swing 1", cat = "npc", hitAt = 0.391, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
+	["72892713377575"] = { name = "NPC TongueDemon Swing 2", cat = "npc", hitAt = 0.133, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
+	["77211261155160"] = { name = "NPC TongueDemon SwingHeavy", cat = "npc", hitAt = 0.375, len = 1.0, reach = 15.0, width = 11.0, shape = "lane" },
+	["12378289241"] = { name = "NPC 1 Swing 1", cat = "npc", hitAt = 0.315, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
+	["12378293285"] = { name = "NPC 1 Swing 2", cat = "npc", hitAt = 0.315, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
+	["12471770267"] = { name = "NPC 1 SwingHeavy", cat = "npc", hitAt = 0.24, len = 1.0, reach = 15.0, width = 11.0, shape = "lane" },
+	["12934301557"] = { name = "NPC 2 Swing 1", cat = "npc", hitAt = 0.315, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
+	["12934303610"] = { name = "NPC 2 Swing 2", cat = "npc", hitAt = 0.315, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
+	["12934568935"] = { name = "NPC 2 SwingHeavy", cat = "npc", hitAt = 0.215, len = 1.0, reach = 15.0, width = 11.0, shape = "lane" },
+	["114963944500430"] = { name = "Akaza Swing 1", cat = "weapon", hitAt = 0.275, len = 0.5, reach = 11.5, width = 7.0, shape = "lane", weaponScale = true },
+	["140516316607535"] = { name = "Akaza Swing 2", cat = "weapon", hitAt = 0.275, len = 0.5, reach = 11.5, width = 7.0, shape = "lane", weaponScale = true },
+	["110422029540939"] = { name = "Akaza Swing 3", cat = "weapon", hitAt = 0.316, len = 0.833, reach = 11.5, width = 7.0, shape = "lane", weaponScale = true },
+	["117495825093770"] = { name = "Arrow Swing 1", cat = "weapon", hitAt = 0.391, len = 0.616, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["84167779514722"] = { name = "Arrow Swing 2", cat = "weapon", hitAt = 0.375, len = 0.883, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["116193058630291"] = { name = "Arrow Swing 3", cat = "weapon", hitAt = 0.247, len = 0.649, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["105005281614769"] = { name = "Arrow Swing 4", cat = "weapon", hitAt = 0.375, len = 0.683, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["133075846041696"] = { name = "Axe and Flail Old Swing 1", cat = "weapon", hitAt = 0.325, len = 1.25, reach = 15.0, width = 8.5, shape = "lane", weaponScale = true },
+	["130063443100275"] = { name = "Axe and Flail Old Swing 2", cat = "weapon", hitAt = 0.35, len = 1.25, reach = 15.0, width = 8.5, shape = "lane", weaponScale = true },
+	["86552312023244"] = { name = "Axe and Flail Old Swing 3", cat = "weapon", hitAt = 0.45, len = 1.116, reach = 15.0, width = 8.5, shape = "lane", weaponScale = true },
+	["78644074055527"] = { name = "Axe and Flail Swing 1", cat = "weapon", hitAt = 0.542, len = 1.25, reach = 15.5, width = 9.0, shape = "lane", weaponScale = true },
+	["94063332863303"] = { name = "Axe and Flail Swing 2", cat = "weapon", hitAt = 0.542, len = 1.25, reach = 15.5, width = 9.0, shape = "lane", weaponScale = true },
+	["74150618189972"] = { name = "Axe and Flail Swing 3", cat = "weapon", hitAt = 0.583, len = 1.25, reach = 15.5, width = 9.0, shape = "lane", weaponScale = true },
+	["90794013898855"] = { name = "Biwa Swing 1", cat = "weapon", hitAt = 0.275, len = 0.566, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["94955230561615"] = { name = "Biwa Swing 2", cat = "weapon", hitAt = 0.316, len = 0.5, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["78970968124809"] = { name = "Biwa Swing 3", cat = "weapon", hitAt = 0.316, len = 0.55, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["136002081462705"] = { name = "BloodScythe Swing 1", cat = "weapon", hitAt = 0.325, len = 0.833, reach = 12.0, width = 7.5, shape = "lane", weaponScale = true },
+	["118748761326059"] = { name = "BloodScythe Swing 2", cat = "weapon", hitAt = 0.325, len = 0.833, reach = 12.0, width = 7.5, shape = "lane", weaponScale = true },
+	["82751510798029"] = { name = "BloodScythe Swing 3", cat = "weapon", hitAt = 0.275, len = 0.833, reach = 12.0, width = 7.5, shape = "lane", weaponScale = true },
+	["122957609064426"] = { name = "Demon Flames Swing 1", cat = "weapon", hitAt = 0.358, len = 0.583, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["70730933037601"] = { name = "Demon Flames Swing 2", cat = "weapon", hitAt = 0.358, len = 0.583, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["129977521732344"] = { name = "Demon Flames Swing 3", cat = "weapon", hitAt = 0.358, len = 0.583, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["93509317884368"] = { name = "Demon Flames Swing 4", cat = "weapon", hitAt = 0.358, len = 0.583, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["131018898540176"] = { name = "Douma Swing 1", cat = "weapon", hitAt = 0.325, len = 0.833, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["87050600796543"] = { name = "Douma Swing 2", cat = "weapon", hitAt = 0.325, len = 0.833, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["133467971807935"] = { name = "Douma Swing 3", cat = "weapon", hitAt = 0.375, len = 0.949, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["106512854050219"] = { name = "Dual Chained Cleavers Swing 1", cat = "weapon", hitAt = 0.325, len = 0.833, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["98407683592963"] = { name = "Dual Chained Cleavers Swing 2", cat = "weapon", hitAt = 0.308, len = 0.833, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["107780513052787"] = { name = "Dual Chained Cleavers Swing 3", cat = "weapon", hitAt = 0.267, len = 0.699, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["128960804765215"] = { name = "Dual Katanas Swing 1", cat = "weapon", hitAt = 0.292, len = 0.833, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["79852390175718"] = { name = "Dual Katanas Swing 2", cat = "weapon", hitAt = 0.292, len = 0.833, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["139523947244480"] = { name = "Dual Katanas Swing 3", cat = "weapon", hitAt = 0.275, len = 0.833, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["104501855908218"] = { name = "Enmu Swing 1", cat = "weapon", hitAt = 0.216, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
+	["108085668986090"] = { name = "Enmu Swing 2", cat = "weapon", hitAt = 0.308, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
+	["109389209093322"] = { name = "Enmu Swing 3", cat = "weapon", hitAt = 0.308, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
+	["87278558209945"] = { name = "Enmu TentacleSwing 1", cat = "weapon", hitAt = 0.275, len = 0.666, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
+	["114747878732868"] = { name = "Enmu TentacleSwing 2", cat = "weapon", hitAt = 0.35, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
+	["117323285054877"] = { name = "Enmu TentacleSwing 3", cat = "weapon", hitAt = 0.35, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
+	["136896697359366"] = { name = "Fist Swing 1", cat = "weapon", hitAt = 0.275, len = 0.8, reach = 10.0, width = 6.5, shape = "lane", weaponScale = true },
+	["85951209744804"] = { name = "Fist Swing 2", cat = "weapon", hitAt = 0.275, len = 0.5, reach = 10.0, width = 6.5, shape = "lane", weaponScale = true },
+	["71699905210172"] = { name = "Fist Swing 3", cat = "weapon", hitAt = 0.291, len = 0.5, reach = 10.0, width = 6.5, shape = "lane", weaponScale = true },
+	["85095741237424"] = { name = "Fist Swing 4", cat = "weapon", hitAt = 0.291, len = 0.5, reach = 10.0, width = 6.5, shape = "lane", weaponScale = true },
+	["72073358962771"] = { name = "Gyokko Swing 1", cat = "weapon", hitAt = 0.275, len = 0.583, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["81015250378796"] = { name = "Gyokko Swing 2", cat = "weapon", hitAt = 0.275, len = 0.583, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["96218306799741"] = { name = "Gyokko Swing 3", cat = "weapon", hitAt = 0.308, len = 0.583, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["85491555652322"] = { name = "Hairo Swing 1", cat = "weapon", hitAt = 0.275, len = 0.583, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["74930723516307"] = { name = "Hairo Swing 2", cat = "weapon", hitAt = 0.316, len = 0.5, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["133178078574015"] = { name = "Hairo Swing 3", cat = "weapon", hitAt = 0.275, len = 0.583, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["134929736595308"] = { name = "HairoForm Swing 1", cat = "weapon", hitAt = 0.308, len = 0.616, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["81779390960559"] = { name = "HairoForm Swing 2", cat = "weapon", hitAt = 0.291, len = 0.649, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["134854562885949"] = { name = "HairoForm Swing 3", cat = "weapon", hitAt = 0.366, len = 0.616, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["14876474667"] = { name = "HandDemon Swing 1", cat = "weapon", hitAt = 1.042, len = 1.566, reach = 14.0, width = 8.5, shape = "lane", weaponScale = true },
+	["14876478177"] = { name = "HandDemon SwingHeavy", cat = "weapon", hitAt = 0.658, len = 1.566, reach = 15.5, width = 9.5, shape = "lane", weaponScale = true },
+	["129491950553351"] = { name = "Hantengu Swing 1", cat = "weapon", hitAt = 0.291, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
+	["104266093870045"] = { name = "Hantengu Swing 2", cat = "weapon", hitAt = 0.291, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
+	["73932785329033"] = { name = "Hantengu Swing 3", cat = "weapon", hitAt = 0.275, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
+	["115303424547856"] = { name = "Hiasobi Temari Swing 1", cat = "weapon", hitAt = 0.325, len = 0.6, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["125418011270929"] = { name = "Hiasobi Temari Swing 2", cat = "weapon", hitAt = 0.341, len = 0.683, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["120259486116215"] = { name = "Hiasobi Temari Swing 3", cat = "weapon", hitAt = 0.341, len = 0.649, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["94317075057628"] = { name = "Hiasobi Temari Swing 4", cat = "weapon", hitAt = 0.625, len = 0.966, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["130259369625634"] = { name = "Hiasobi Temari Swing 5", cat = "weapon", hitAt = 0.525, len = 1.083, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["96747725033769"] = { name = "Katana Swing 1", cat = "weapon", hitAt = 0.308, len = 0.816, reach = 10.5, width = 6.8, shape = "lane", weaponScale = true },
+	["126497145789890"] = { name = "Katana Swing 2", cat = "weapon", hitAt = 0.192, len = 0.733, reach = 10.5, width = 6.8, shape = "lane", weaponScale = true },
+	["82783009023595"] = { name = "Katana Swing 3", cat = "weapon", hitAt = 0.308, len = 0.816, reach = 10.5, width = 6.8, shape = "lane", weaponScale = true },
+	["86345034464310"] = { name = "KokushiboFF Swing 1", cat = "weapon", hitAt = 0.424, len = 0.716, reach = 14.5, width = 8.5, shape = "lane", weaponScale = true },
+	["94987219493777"] = { name = "KokushiboFF Swing 2", cat = "weapon", hitAt = 0.258, len = 0.55, reach = 14.5, width = 8.5, shape = "lane", weaponScale = true },
+	["77119445485125"] = { name = "KokushiboFF Swing 3", cat = "weapon", hitAt = 0.341, len = 0.699, reach = 14.5, width = 8.5, shape = "lane", weaponScale = true },
+	["130144241017237"] = { name = "Lightning Swing 1", cat = "weapon", hitAt = 0.316, len = 0.733, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["133137627707113"] = { name = "Lightning Swing 2", cat = "weapon", hitAt = 0.275, len = 0.583, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["78327356937686"] = { name = "Lightning Swing 3", cat = "weapon", hitAt = 0.266, len = 0.866, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["85322541676882"] = { name = "Monster Swing 1", cat = "weapon", hitAt = 0.391, len = 0.833, reach = 13.0, width = 8.0, shape = "lane", weaponScale = true },
+	["73645759634005"] = { name = "Monster Swing 2", cat = "weapon", hitAt = 0.391, len = 0.833, reach = 13.0, width = 8.0, shape = "lane", weaponScale = true },
+	["80171917152178"] = { name = "Muzan BDA Swing 1", cat = "weapon", hitAt = 0.358, len = 0.616, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
+	["85878027087029"] = { name = "Muzan BDA Swing 2", cat = "weapon", hitAt = 0.375, len = 0.649, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
+	["85882075992564"] = { name = "Muzan BDA Swing 3", cat = "weapon", hitAt = 0.525, len = 1.299, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
+	["94965198201580"] = { name = "MuzanFF Swing 1", cat = "weapon", hitAt = 0.411, len = 0.833, reach = 14.0, width = 8.5, shape = "lane", weaponScale = true },
+	["116085977835739"] = { name = "MuzanFF Swing 2", cat = "weapon", hitAt = 0.45, len = 0.666, reach = 14.0, width = 8.5, shape = "lane", weaponScale = true },
+	["125459345265734"] = { name = "MuzanFF Swing 3", cat = "weapon", hitAt = 0.266, len = 0.666, reach = 14.0, width = 8.5, shape = "lane", weaponScale = true },
+	["83483440924341"] = { name = "Naginata Swing 1", cat = "weapon", hitAt = 0.325, len = 0.666, reach = 12.5, width = 7.0, shape = "lane", weaponScale = true },
+	["87449532757549"] = { name = "Naginata Swing 2", cat = "weapon", hitAt = 0.342, len = 0.666, reach = 12.5, width = 7.0, shape = "lane", weaponScale = true },
+	["72560267200339"] = { name = "Naginata Swing 3", cat = "weapon", hitAt = 0.325, len = 0.666, reach = 12.5, width = 7.0, shape = "lane", weaponScale = true },
+	["103392604743092"] = { name = "Obi Swing 1", cat = "weapon", hitAt = 0.275, len = 0.75, reach = 13.5, width = 7.5, shape = "lane", weaponScale = true },
+	["132226941300083"] = { name = "Obi Swing 2", cat = "weapon", hitAt = 0.258, len = 0.75, reach = 13.5, width = 7.5, shape = "lane", weaponScale = true },
+	["101906411866165"] = { name = "Obi Swing 3", cat = "weapon", hitAt = 0.266, len = 0.75, reach = 13.5, width = 7.5, shape = "lane", weaponScale = true },
+	["90341621448829"] = { name = "RockSpike Swing 1", cat = "weapon", hitAt = 0.308, len = 0.833, reach = 12.0, width = 7.5, shape = "lane", weaponScale = true },
+	["99724603421632"] = { name = "RockSpike Swing 2", cat = "weapon", hitAt = 0.308, len = 0.833, reach = 12.0, width = 7.5, shape = "lane", weaponScale = true },
+	["98383348511613"] = { name = "RockSpike Swing 3", cat = "weapon", hitAt = 0.275, len = 0.75, reach = 12.0, width = 7.5, shape = "lane", weaponScale = true },
+	["136415704944403"] = { name = "Sonic Swing 1", cat = "weapon", hitAt = 0.258, len = 0.833, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["114120072757764"] = { name = "Sonic Swing 2", cat = "weapon", hitAt = 0.258, len = 0.833, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["96987598064367"] = { name = "Sonic Swing 3", cat = "weapon", hitAt = 0.233, len = 0.833, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["114088259546637"] = { name = "Speed Augmentation Swing 1", cat = "weapon", hitAt = 0.291, len = 0.616, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["106533517596001"] = { name = "Speed Augmentation Swing 2", cat = "weapon", hitAt = 0.325, len = 0.649, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["128265585313187"] = { name = "Speed Augmentation Swing 3", cat = "weapon", hitAt = 0.325, len = 0.649, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["129454469366608"] = { name = "Speed Augmentation Swing 4", cat = "weapon", hitAt = 0.341, len = 0.649, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
+	["140421139545548"] = { name = "Spider BDA Form Swing 1", cat = "weapon", hitAt = 0.341, len = 0.666, reach = 12.5, width = 8.0, shape = "lane", weaponScale = true },
+	["133729797375435"] = { name = "Spider BDA Form Swing 2", cat = "weapon", hitAt = 0.341, len = 0.666, reach = 12.5, width = 8.0, shape = "lane", weaponScale = true },
+	["97158533614354"] = { name = "Spider BDA Form Swing 3", cat = "weapon", hitAt = 0.441, len = 0.75, reach = 12.5, width = 8.0, shape = "lane", weaponScale = true },
+	["135919343879354"] = { name = "Spider BDA Swing 3", cat = "weapon", hitAt = 0.391, len = 0.666, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["97906627974769"] = { name = "Spider Swing 1", cat = "weapon", hitAt = 0.275, len = 0.583, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["123630253663381"] = { name = "Spider Swing 2", cat = "weapon", hitAt = 0.316, len = 0.5, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["97338764506248"] = { name = "Spider Swing 3", cat = "weapon", hitAt = 0.275, len = 0.583, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["108231766039469"] = { name = "SpiderForm Swing 1", cat = "weapon", hitAt = 0.275, len = 0.583, reach = 12.0, width = 7.5, shape = "lane", weaponScale = true },
+	["89304135158663"] = { name = "SpiderForm Swing 2", cat = "weapon", hitAt = 0.299, len = 0.583, reach = 12.0, width = 7.5, shape = "lane", weaponScale = true },
+	["136126736341263"] = { name = "SpiderForm Swing 3", cat = "weapon", hitAt = 0.333, len = 0.583, reach = 12.0, width = 7.5, shape = "lane", weaponScale = true },
+	["138456227461905"] = { name = "Spike Swing 1", cat = "weapon", hitAt = 0.399, len = 0.833, reach = 12.5, width = 8.0, shape = "lane", weaponScale = true },
+	["107784518416060"] = { name = "Spike Swing 2", cat = "weapon", hitAt = 0.399, len = 0.833, reach = 12.5, width = 8.0, shape = "lane", weaponScale = true },
+	["133158254031903"] = { name = "Spike Swing 3", cat = "weapon", hitAt = 0.4, len = 0.833, reach = 12.5, width = 8.0, shape = "lane", weaponScale = true },
+	["101090686670599"] = { name = "Staff Swing 1", cat = "weapon", hitAt = 0.325, len = 0.833, reach = 12.5, width = 7.0, shape = "lane", weaponScale = true },
+	["80457823911514"] = { name = "Staff Swing 2", cat = "weapon", hitAt = 0.267, len = 0.833, reach = 12.5, width = 7.0, shape = "lane", weaponScale = true },
+	["95017028127543"] = { name = "Staff Swing 3", cat = "weapon", hitAt = 0.258, len = 0.816, reach = 12.5, width = 7.0, shape = "lane", weaponScale = true },
+	["122249028818150"] = { name = "Stinger Katana Swing 1", cat = "weapon", hitAt = 0.275, len = 0.666, reach = 10.5, width = 6.5, shape = "lane", weaponScale = true },
+	["82107891348605"] = { name = "Stinger Katana Swing 2", cat = "weapon", hitAt = 0.275, len = 0.833, reach = 10.5, width = 6.5, shape = "lane", weaponScale = true },
+	["138743272746288"] = { name = "String Swing 1", cat = "weapon", hitAt = 0.275, len = 0.716, reach = 13.0, width = 7.5, shape = "lane", weaponScale = true },
+	["96544456803887"] = { name = "String Swing 2", cat = "weapon", hitAt = 0.275, len = 0.716, reach = 13.0, width = 7.5, shape = "lane", weaponScale = true },
+	["108722662056522"] = { name = "String Swing 3", cat = "weapon", hitAt = 0.266, len = 0.683, reach = 13.0, width = 7.5, shape = "lane", weaponScale = true },
+	["137406664074568"] = { name = "TanjiroFF Swing 1", cat = "weapon", hitAt = 0.691, len = 1.183, reach = 13.0, width = 8.0, shape = "lane", weaponScale = true },
+	["114842685571450"] = { name = "TanjiroFF Swing 2", cat = "weapon", hitAt = 0.758, len = 1.333, reach = 13.0, width = 8.0, shape = "lane", weaponScale = true },
+	["108626880147016"] = { name = "TanjiroFF Swing 3", cat = "weapon", hitAt = 0.708, len = 1.649, reach = 13.0, width = 8.0, shape = "lane", weaponScale = true },
+	["105168905236797"] = { name = "Tanto and Shotgun Swing 1", cat = "weapon", hitAt = 0.275, len = 0.55, reach = 9.5, width = 6.5, shape = "lane", weaponScale = true },
+	["99833867695710"] = { name = "Tanto and Shotgun Swing 2", cat = "weapon", hitAt = 0.25, len = 0.583, reach = 9.5, width = 6.5, shape = "lane", weaponScale = true },
+	["115088385557886"] = { name = "Tanto and Shotgun Swing 3", cat = "weapon", hitAt = 0.292, len = 0.6, reach = 9.5, width = 6.5, shape = "lane", weaponScale = true },
+	["77205070699470"] = { name = "Tanto Swing 1", cat = "weapon", hitAt = 0.292, len = 0.666, reach = 9.0, width = 6.0, shape = "lane", weaponScale = true },
+	["128367306934142"] = { name = "Tanto Swing 2", cat = "weapon", hitAt = 0.308, len = 0.666, reach = 9.0, width = 6.0, shape = "lane", weaponScale = true },
+	["131686287650090"] = { name = "Tanto Swing 3", cat = "weapon", hitAt = 0.342, len = 0.666, reach = 9.0, width = 6.0, shape = "lane", weaponScale = true },
+	["80331022433919"] = { name = "Whip Blade Swing 1", cat = "weapon", hitAt = 0.342, len = 0.866, reach = 16.5, width = 9.0, shape = "lane", weaponScale = true },
+	["115514970039743"] = { name = "Whip Blade Swing 2", cat = "weapon", hitAt = 0.367, len = 0.833, reach = 16.5, width = 9.0, shape = "lane", weaponScale = true },
+	["110942134194602"] = { name = "WindFan Swing 1", cat = "weapon", hitAt = 0.275, len = 0.833, reach = 12.0, width = 8.0, shape = "lane", weaponScale = true },
+	["131714791842980"] = { name = "WindFan Swing 2", cat = "weapon", hitAt = 0.275, len = 0.833, reach = 12.0, width = 8.0, shape = "lane", weaponScale = true },
+	["73069323228951"] = { name = "WindFan Swing 3", cat = "weapon", hitAt = 0.299, len = 0.833, reach = 12.0, width = 8.0, shape = "lane", weaponScale = true },
+	["108653091880837"] = { name = "YoriichiDoll Swing 1", cat = "weapon", hitAt = 0.291, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
+	["133165252633922"] = { name = "YoriichiDoll Swing 2", cat = "weapon", hitAt = 0.291, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
+	["130268732137655"] = { name = "YoriichiDoll Swing 3", cat = "weapon", hitAt = 0.291, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
+	["94743470142079"] = { name = "Zohakuten Swing 1", cat = "weapon", hitAt = 0.316, len = 0.666, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["116348744452098"] = { name = "Zohakuten Swing 2", cat = "weapon", hitAt = 0.316, len = 0.666, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["103483862078181"] = { name = "Zohakuten Swing 3", cat = "weapon", hitAt = 0.275, len = 0.666, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+}
+
+-- Channel B VFX & live-projectile packet catalog (verified from LocalEffectModules/*.luau)
+Catalogs.PACKETS = {
+	-- Live server BasePart projectiles (tracked via RenderStepped velocity + 3D CPA)
+	["Play-Ball-Projectile"]      = { kind = "part_proj", field = "Projectile", radius = 5.5, resp = "parry", cat = "projectiles", label = "Temari Play Ball" },
+	["Sixfold-Temari-Projectile"] = { kind = "part_proj", field = "Projectile", radius = 6.0, resp = "parry", cat = "projectiles", label = "Sixfold Temari" },
+	["Log-Throw-Projectile"]      = { kind = "part_proj", field = "Projectile", radius = 6.5, resp = "parry", cat = "projectiles", label = "Breathless Log Throw" },
+	["Claw-Slash-Upgrade1"]       = { kind = "part_proj", field = "Projectile", state = "Projectile", radius = 6.0, resp = "parry", cat = "projectiles", label = "Flying Claw Slash" },
+	["Flame-Blast"]               = { kind = "part_proj", field = "CosmeticBullet", state = "Shoot", cancelState = "Cancel", radius = 7.0, resp = "parry", cat = "projectiles", label = "Demon Flame Blast" },
+	["Kokushibo-Move"]            = { kind = "part_proj", field = "CosmeticBullet", state = "Shoot", radius = 8.0, resp = "parry", cat = "projectiles", label = "Kokushibo Moon Slash" },
+	-- Tweened Origin->End projectiles with exact travel duration
+	["ArrowBlast"]                = { kind = "tween_proj", stateField = "SkillType", fireState = "Blast", cancelState = "Cancel", idField = "ID", duration = 0.35, radius = 6.5, resp = "parry", cat = "projectiles", label = "Arrow Blast" },
+	["ArrowM1Blast"]              = { kind = "tween_proj", intervalField = "Interval", steps = 10, idField = "ID", radius = 5.5, resp = "parry", cat = "projectiles", label = "Arrow M1 Blast" },
+	["enmuBallThrow"]             = { kind = "tween_proj", startField = "startCF", endField = "targetPos", durField = "travel", defaultDur = 0.70, cancelField = "action", cancelVal = "detonate", idField = "id", radius = 7.5, resp = "parry", cat = "projectiles", label = "Enmu Ball Throw" },
+	-- Timed ground / area AoE hazards (exact server delays verified from LocalEffectModules)
+	["HeelCrush"]                 = { kind = "heel_rings", radius = 8.5, groundOnly = true, resp = "dodge", unparryable = false, cat = "vfx", label = "Heel Crush Rings" },
+	["iceShards"]                 = { kind = "timed_aoe", posField = "startPos", hitAt = 0.52, radius = 12.0, resp = "parry", cat = "vfx", label = "Douma Ice Shards" },
+	["iceBuddha"]                 = { kind = "timed_aoe", cfField = "spawnCF", hitAt = 0.96, radius = 26.0, resp = "parry", cat = "vfx", label = "Douma Ice Buddha" },
+	["Flame-Call"]                = { kind = "timed_aoe", state = "Summon", cfField = "impactCFrame", durField = "impactDelay", hitAt = 1.80, radius = 20.0, resp = "dodge", guardbreak = true, cat = "vfx", label = "Flame Call Dragon" },
+	["Nagi-Guardbreak"]           = { kind = "timed_aoe", cfField = "impactCFrame", hitAt = 0.16, radius = 20.0, resp = "dodge", unparryable = true, cat = "vfx", label = "Nagi Burst" },
+	["Full-AOE-Spin"]             = { kind = "char_aoe", hitAt = 0.28, radius = 18.0, resp = "parry", cat = "vfx", label = "NPC Full AOE Spin" },
+	["Slam-Forward-Backward"]     = { kind = "char_aoe", hitAt = 0.30, radius = 18.0, groundOnly = true, resp = "parry", cat = "vfx", label = "NPC Slam Fwd/Back" },
+	["rockSwipe"]                 = { kind = "timed_aoe", cfField = "spawnCF", hitAt = 0.20, radius = 14.0, groundOnly = true, resp = "parry", cat = "vfx", label = "Rock Swipe" },
+	["rockSwipe2"]                = { kind = "timed_aoe", cfField = "spawnCF", hitAt = 0.22, radius = 16.0, groundOnly = true, resp = "parry", cat = "vfx", label = "Rock Swipe Wave" },
+	["Swamp-Spin"]                = { kind = "char_aoe", state = "Start", cancelState = "End", hitAt = 0.24, radius = 18.0, resp = "parry", cat = "vfx", label = "Swamp Spin" },
+	["Swamp-Undertow"]            = { kind = "char_aoe", state = "Whirlpool", cancelState = "WhirlpoolEnd", hitAt = 0.30, radius = 18.0, resp = "dodge", cat = "vfx", label = "Swamp Undertow" },
+	["Wind-ball"]                 = { kind = "wind_ball", radius = 13.0, resp = "parry", cat = "projectiles", label = "Wind Ball" },
+	-- Enmu Monster Boss VFX exact timings (verified from EnmuBoss.luau)
+	["EnmuBoss"]                  = { kind = "enmu_boss", cat = "boss", label = "Enmu Monster Boss" },
+	-- Counter VFX signals (reinforce COUNTER_STANCES when VFX arrives)
+	["Hatred-Counter"]            = { kind = "counter_fx", state = "Enable", duration = 2.0 },
+	["Muzan-Counter"]             = { kind = "counter_fx", state = "StartUp", duration = 1.6 },
+	["Mist-Counter"]              = { kind = "counter_fx", state = "StartUp", duration = 1.6 },
+	["Dead-Calm-V2"]              = { kind = "counter_fx", duration = 4.0 },
+	-- Real Server Outcome Oracles
+	["Parry-Effect"]              = { kind = "oracle_parry" },
+	["dodgeSmear"]                = { kind = "oracle_dodge" },
+	["SuperFeint"]                = { kind = "feint_cancel" },
+}
+
+DH.Catalogs = Catalogs
+
+-- ============================================================================
+-- FLUFFY (DEMON HUNTER) — 04 PURE 3D HITBOX, TRAJECTORY & 3D VISUALIZER
+-- 100% deterministic math (lane OBB, circle+groundOnly, cone, ray, lockon,
+-- Point-Blank XZ cross-up guard, 3D swept CPA projectile intercept, track time).
+-- ============================================================================
+local DH = rawget(_G, "__DH_AP_NS")
+assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 04_hitbox_trajectory.lua")
+
+local Geometry = {}
+
+local COS_MAX_LANE_ANGLE = math.cos(math.rad(105)) -- reject attackers facing >105 deg away
+
+-- Computes remaining real-time seconds until `targetTime` on an AnimationTrack
+-- Handles speed scaling, reverse speed, and near-zero speed cleanly.
+function Geometry.computeTrackRemainingSec(timePos, targetTime, speed, trackLen)
+	local spd = tonumber(speed) or 1.0
+	if spd < 0.05 then
+		return nil -- paused or reversed
+	end
+	local dtAnim = targetTime - (tonumber(timePos) or 0)
+	if dtAnim < -0.08 then
+		return nil -- already past this hit point
+	end
+	return dtAnim / spd
+end
+
+-- Pure 3D spatial hitbox evaluation
+-- originCF: attacker HRP CFrame (predicted or current)
+-- myPos:    defender HRP Position (predicted or current)
+-- spec:     { reach, width, shape, yTol, coneHalfDeg, groundOnly }
+-- pad:      extra studs from user config
+-- reachMult: weapon scale multiplier (from Info/Weapons.luau)
+-- Returns: inHitbox (bool), dist3D (number), reason (string)
+function Geometry.evalHitbox(spec, originCF, myPos, pad, reachMult)
+	local p = tonumber(pad) or 0
+	local mult = tonumber(reachMult) or 1.0
+	local effReach = (spec.reach or 11.5) * mult
+	local effWidth = (spec.width or 7.5) * (0.5 + 0.5 * mult)
+	local yTol = spec.yTol or 7.5
+	local shape = spec.shape or "lane"
+
+	local originPos = originCF.Position
+	local diff = myPos - originPos
+	local horiz = Vector3.new(diff.X, 0, diff.Z)
+	local horizDist = horiz.Magnitude
+	local dy = diff.Y
+	local dist3D = diff.Magnitude
+
+	-- Ground-only shockwave jump evasion check (Heel Crush, Smash, Dragon Stomp, SpikeSlam, etc.)
+	if spec.groundOnly and dy > 4.2 then
+		return false, dist3D, "jumped_over_ground_aoe"
+	end
+
+	-- Vertical tolerance guard
+	if math.abs(dy) > yTol then
+		return false, dist3D, "vertical_out"
+	end
+
+	-- Point-Blank XZ Cross-Up Guard ("Stay Below" / "Hover Above" / body overlap):
+	-- Two colliding R15/R6 characters stand ~2.4-3.0 studs center-to-center; parry regardless of facing!
+	local pbRadius = 3.2 + 0.25 * p
+	if horizDist <= pbRadius and math.abs(dy) <= yTol then
+		return true, dist3D, "point_blank_xz"
+	end
+
+	if shape == "circle" then
+		if horizDist <= (effReach + p) then
+			return true, dist3D, "circle_in"
+		end
+		return false, dist3D, "circle_out"
+	elseif shape == "lockon" then
+		if dist3D <= (effReach + p) then
+			return true, dist3D, "lockon_in"
+		end
+		return false, dist3D, "lockon_out"
+	end
+
+	-- Directional shapes (lane / cone / ray) compute attacker horizontal forward vector
+	local look = originCF.LookVector
+	local fwd = Vector3.new(look.X, 0, look.Z)
+	if fwd.Magnitude < 0.001 then
+		fwd = Vector3.new(0, 0, -1)
+	else
+		fwd = fwd.Unit
+	end
+	local right = Vector3.new(-fwd.Z, 0, fwd.X) -- Y-up right-hand horizontal perpendicular
+
+	local forwardDist = horiz:Dot(fwd)
+	local lateralDist = math.abs(horiz:Dot(right))
+
+	if shape == "cone" then
+		if horizDist > (effReach + p) then
+			return false, dist3D, "cone_range_out"
+		end
+		local dirToMe = horiz.Unit
+		local cosHalf = math.cos(math.rad(spec.coneHalfDeg or 50))
+		if dirToMe:Dot(fwd) >= cosHalf then
+			return true, dist3D, "cone_in"
+		end
+		return false, dist3D, "cone_angle_out"
+	elseif shape == "ray" then
+		if forwardDist < -1.5 or forwardDist > (effReach + p) then
+			return false, dist3D, "ray_range_out"
+		end
+		local halfW = effWidth * 0.5 + p * 0.45
+		if lateralDist <= halfW then
+			return true, dist3D, "ray_in"
+		end
+		return false, dist3D, "ray_lateral_out"
+	else
+		-- Default "lane" (3D OBB in front of attacker + facing >105 deg rejection!)
+		local dirToMe = horiz.Unit
+		if dirToMe:Dot(fwd) < COS_MAX_LANE_ANGLE then
+			return false, dist3D, "lane_facing_away"
+		end
+		local minBack = -2.0
+		local maxFwd = effReach + p
+		local halfW = effWidth * 0.5 + p * 0.5
+		if forwardDist >= minBack and forwardDist <= maxFwd and lateralDist <= halfW then
+			return true, dist3D, "lane_in"
+		end
+		return false, dist3D, "lane_oob"
+	end
+end
+
+-- Predict attacker & defender positions forward by `dt` seconds (clamped for stability)
+function Geometry.predictPositions(originCF, originVel, myPos, myVel, dt)
+	local cdt = math.clamp(tonumber(dt) or 0, 0, 0.35)
+	local predOriginPos = originCF.Position + Vector3.new(originVel.X, 0, originVel.Z) * cdt
+	local predOriginCF  = CFrame.fromMatrix(predOriginPos, originCF.XVector, originCF.YVector, originCF.ZVector)
+	local predMyPos     = myPos + Vector3.new(myVel.X, math.clamp(myVel.Y, -35, 35) * 0.4, myVel.Z) * cdt
+	return predOriginCF, predMyPos
+end
+
+-- 3D Swept Projectile Closest Point of Approach (CPA) supporting linear AND accelerating/gravity trajectories!
+-- p0: projectile start/current position
+-- v0: projectile velocity (studs/s)
+-- a0: projectile acceleration (e.g. Vector3.new(0, -gravity, 0) or Vector3.zero)
+-- myPos, myVel: defender position & velocity
+-- radius: combined hit radius (projectile radius + character radius ~2.0)
+-- maxT: lookahead window in seconds
+-- Returns: willHit (bool), tEnter (number or nil), closestDist (number)
+function Geometry.computeProjectileIntercept(p0, v0, a0, myPos, myVel, radius, maxT)
+	local horizon = math.clamp(tonumber(maxT) or 2.0, 0.05, 5.0)
+	local r = (tonumber(radius) or 5.0) + 1.8
+	local rSq = r * r
+	local rPos = p0 - myPos
+	local rVel = v0 - myVel
+	local acc = a0 or Vector3.zero
+
+	-- Already inside hit sphere!
+	local curDistSq = rPos.X * rPos.X + rPos.Y * rPos.Y + rPos.Z * rPos.Z
+	if curDistSq <= rSq then
+		return true, 0, math.sqrt(curDistSq)
+	end
+
+	-- Fast analytical quadratic solution when acceleration is zero
+	if acc.Magnitude < 0.01 then
+		local a = rVel:Dot(rVel)
+		if a < 1e-4 then
+			return false, nil, math.sqrt(curDistSq)
+		end
+		local b = 2 * rPos:Dot(rVel)
+		local c = curDistSq - rSq
+		local disc = b * b - 4 * a * c
+		if disc < 0 then
+			local tCpa = math.clamp(-b / (2 * a), 0, horizon)
+			local d = (rPos + rVel * tCpa).Magnitude
+			return false, nil, d
+		end
+		local sqrtD = math.sqrt(disc)
+		local t1 = (-b - sqrtD) / (2 * a)
+		local t2 = (-b + sqrtD) / (2 * a)
+		if t2 < 0 or t1 > horizon then
+			local tCpa = math.clamp(-b / (2 * a), 0, horizon)
+			return false, nil, (rPos + rVel * tCpa).Magnitude
+		end
+		local tEnter = math.max(0, t1)
+		return true, tEnter, r
+	end
+
+	-- Accelerating / parabolic trajectory: coarse 24-step scan + binary refinement
+	local steps = 24
+	local dtStep = horizon / steps
+	local prevT = 0
+	local bestDist = math.sqrt(curDistSq)
+	for i = 1, steps do
+		local t = i * dtStep
+		local dp = rPos + rVel * t + acc * (0.5 * t * t)
+		local d = dp.Magnitude
+		if d < bestDist then bestDist = d end
+		if d <= r then
+			-- Binary search exact entry time in [prevT, t]
+			local lo, hi = prevT, t
+			for _ = 1, 8 do
+				local mid = 0.5 * (lo + hi)
+				local md = (rPos + rVel * mid + acc * (0.5 * mid * mid)).Magnitude
+				if md <= r then hi = mid else lo = mid end
+			end
+			return true, hi, d
+		end
+		prevT = t
+	end
+	return false, nil, bestDist
+end
+
+-- ============================================================================
+-- OPTIONAL LIGHTWEIGHT 3D HITBOX VISUALIZER (Workspace.CurrentCamera, zero Workspace pollution)
+-- ============================================================================
+local visFolder = nil
+local visActive = {}
+
+local function getVisFolder()
+	if visFolder and visFolder.Parent then return visFolder end
+	local cam = DH.Services.Workspace.CurrentCamera
+	if not cam then return nil end
+	local f = Instance.new("Folder")
+	f.Name = "DH_AP_Hitbox3D"
+	f.Parent = cam
+	visFolder = f
+	return f
+end
+
+function Geometry.drawDebugHitbox(spec, originCF, pad, reachMult, color, ttl)
+	if not DH.Cfg.showHitbox3D then return end
+	local folder = getVisFolder()
+	if not folder then return end
+	local p = tonumber(pad) or 0
+	local mult = tonumber(reachMult) or 1.0
+	local effReach = (spec.reach or 11.5) * mult + p
+	local effWidth = (spec.width or 7.5) * (0.5 + 0.5 * mult) + p
+	local yTol = (spec.yTol or 7.5) * 1.2
+
+	local part = Instance.new("Part")
+	part.Name = "HB"
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.CastShadow = false
+	part.Material = Enum.Material.ForceField
+	part.Transparency = 0.72
+	part.Color = color or Color3.fromRGB(255, 80, 80)
+
+	if spec.shape == "circle" or spec.shape == "lockon" then
+		part.Shape = Enum.PartType.Cylinder
+		part.Size = Vector3.new(yTol, effReach * 2, effReach * 2)
+		part.CFrame = CFrame.new(originCF.Position) * CFrame.Angles(0, 0, math.rad(90))
+	else
+		part.Shape = Enum.PartType.Block
+		part.Size = Vector3.new(effWidth, yTol, effReach)
+		local look = originCF.LookVector
+		local flat = Vector3.new(look.X, 0, look.Z)
+		flat = flat.Magnitude > 0.01 and flat.Unit or Vector3.new(0, 0, -1)
+		local baseCF = CFrame.lookAt(originCF.Position, originCF.Position + flat)
+		part.CFrame = baseCF * CFrame.new(0, 0, -effReach * 0.5)
+	end
+	part.Parent = folder
+	visActive[#visActive + 1] = { part = part, expire = os.clock() + (ttl or 0.35) }
+end
+
+function Geometry.pruneDebugHitboxes()
+	local now = os.clock()
+	for i = #visActive, 1, -1 do
+		local entry = visActive[i]
+		if now >= entry.expire or not DH.Cfg.showHitbox3D then
+			if entry.part and entry.part.Parent then
+				pcall(function() entry.part:Destroy() end)
+			end
+			table.remove(visActive, i)
+		end
+	end
+end
+
+DH.regCleanup(function()
+	for _, entry in ipairs(visActive) do
+		if entry.part and entry.part.Parent then pcall(function() entry.part:Destroy() end) end
+	end
+	table.clear(visActive)
+	if visFolder and visFolder.Parent then pcall(function() visFolder:Destroy() end) end
+	visFolder = nil
+end)
+
+DH.Geometry = Geometry
+
+-- ============================================================================
+-- FLUFFY (DEMON HUNTER) — 05 DUAL-CHANNEL AUTO-PARRY ENGINE
+-- Channel A: Multi-Animator AnimationTrack scheduler (T0 anchor, DidLoop, multiHits)
+-- Channel B: VFX & live-projectile 3D swept CPA tracker + Server Outcome Oracles
+-- ============================================================================
+local DH = rawget(_G, "__DH_AP_NS")
+assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 05_parry_engine.lua")
+
+local RunService  = DH.Services.RunService
+local HttpService = DH.Services.HttpService
+local LocalPlayer = DH.Services.LocalPlayer
+local Adapter     = DH.Adapter
+local Catalogs    = DH.Catalogs
+local Geometry    = DH.Geometry
+
+local Engine = {
+	Running           = false,
+	Stats             = {
+		parriesTriggered   = 0,
+		dodgesTriggered    = 0,
+		blocksTriggered    = 0,
+		feintsTriggered    = 0,
+		oracleParrySparks  = 0,
+		oracleBlockSparks  = 0,
+		oracleDodgeSmears  = 0,
+		unhandledHits      = 0,
+		countersSkipped    = 0,
+		nonThreatsSkipped  = 0,
+		lastActionText     = "Idle",
+		lastActionAt       = 0,
+		lastThreatName     = "None",
+	},
+	-- Forensic telemetry ring buffer (256 records) + dedicated miss forensics buffer (64 misses)
+	Telemetry         = { buf = {}, head = 0, count = 0, cap = 256 },
+	MissLog           = {},
+	_recentVfx        = {}, -- recent Channel B packets for miss attribution (last 16)
+	-- Active Channel A & B tracking tables
+	_instUid          = setmetatable({}, { __mode = "k" }),
+	_uidSeq           = 0,
+	_boundModels      = {}, -- uid -> { model, conns, animators = { [animator] = conns } }
+	_activeTracks     = {}, -- trackKey -> threat entry
+	_activePackets    = {}, -- packetId -> channel B threat entry
+	_liveProjs        = {}, -- projPart -> live projectile tracker
+	_windBalls        = {}, -- ownerModel -> { pos, vel, lastAt }
+	_counterUntil     = {}, -- uid -> os.clock() expiry
+	_feintBusy        = false,
+	_blockReleaseAt   = 0,
+	_emaLagDt         = 0.016,
+	_lastDefenseAt    = 0,
+	_lastDefenseKind  = "",
+	_hbConn           = nil,
+}
+
+local function getUid(inst)
+	if not inst then return 0 end
+	local u = Engine._instUid[inst]
+	if not u then
+		Engine._uidSeq += 1
+		u = Engine._uidSeq
+		Engine._instUid[inst] = u
+	end
+	return u
+end
+
+local function extractAnimId(track)
+	if not track then return nil end
+	local anim = track.Animation
+	if not anim then return nil end
+	local raw = tostring(anim.AnimationId or "")
+	return raw:match("(%d+)")
+end
+
+function Engine.recordEvent(ev)
+	local T = Engine.Telemetry
+	T.head = (T.head % T.cap) + 1
+	ev.t = math.floor(os.clock() * 1000) / 1000
+	T.buf[T.head] = ev
+	if T.count < T.cap then T.count += 1 end
+	if DH.Cfg.debugTelemetry then
+		print(("[DH_AP] %s | %s | rem=%.0fms | %s"):format(
+			tostring(ev.kind or "EV"),
+			tostring(ev.name or "?"),
+			tonumber(ev.remMs) or 0,
+			tostring(ev.note or "")
+		))
+	end
+end
+
+function Engine.getRecentEvents(n)
+	local T = Engine.Telemetry
+	local want = math.min(n or 40, T.count)
+	local out = {}
+	for i = 0, want - 1 do
+		local idx = ((T.head - 1 - i) % T.cap) + 1
+		if T.buf[idx] then out[#out + 1] = T.buf[idx] end
+	end
+	return out
+end
+
+function Engine.exportTelemetryJson()
+	return HttpService:JSONEncode({
+		version = DH.Version,
+		placeId = game.PlaceId,
+		placeVersion = game.PlaceVersion,
+		pingMs = math.floor(DH.getPingSec() * 1000),
+		stats = Engine.Stats,
+		misses = Engine.MissLog,
+		events = Engine.getRecentEvents(128),
+	})
+end
+
+function Engine.exportForensicReport()
+	local lines = {
+		("=== Demon Hunter AP v%s Forensic Telemetry (PV%d | Ping %dms) ==="):format(
+			DH.Version, game.PlaceVersion, math.floor(DH.getPingSec() * 1000)
+		),
+		("Stats: Parries=%d | Dodges=%d | Blocks=%d | Feints=%d | Sparks(P/B/D)=%d/%d/%d | Misses=%d"):format(
+			Engine.Stats.parriesTriggered,
+			Engine.Stats.dodgesTriggered,
+			Engine.Stats.blocksTriggered,
+			Engine.Stats.feintsTriggered,
+			Engine.Stats.oracleParrySparks,
+			Engine.Stats.oracleBlockSparks,
+			Engine.Stats.oracleDodgeSmears,
+			#Engine.MissLog
+		),
+	}
+	if #Engine.MissLog == 0 then
+		lines[#lines + 1] = "Misses: None recorded."
+	else
+		lines[#lines + 1] = "--- MISS FORENSICS (newest first) ---"
+		for i = #Engine.MissLog, math.max(1, #Engine.MissLog - 19), -1 do
+			local m = Engine.MissLog[i]
+			lines[#lines + 1] = ("[MISS #%d t=%.2f] flag=%s | ping=%dms | lastDef=%s(%dms ago) | state=%s"):format(
+				i, m.t or 0, tostring(m.flag), m.pingMs or 0, tostring(m.lastDefKind), m.sinceLastDefMs or -1, tostring(m.stateNote)
+			)
+			for _, en in ipairs(m.nearbyAnims or {}) do
+				lines[#lines + 1] = ("   enemy=%s wep=%s dist=%.1f(h=%.1f) ang=%.0fdeg | anim=%s tp=%.3f/%.3f spd=%.2f [%s]"):format(
+					tostring(en.enemy), tostring(en.weapon), en.dist or 0, en.hdist or 0, en.angDeg or 0,
+					tostring(en.animId), en.tp or 0, en.len or 0, en.spd or 1, tostring(en.status)
+				)
+			end
+			if m.recentVfx and #m.recentVfx > 0 then
+				local vnames = {}
+				for _, v in ipairs(m.recentVfx) do
+					vnames[#vnames + 1] = ("%s(%dms ago)"):format(tostring(v.name), v.ageMs or 0)
+				end
+				lines[#lines + 1] = "   recentVFX: " .. table.concat(vnames, ", ")
+			end
+		end
+	end
+	lines[#lines + 1] = "--- RECENT EVENTS (last 20) ---"
+	for _, ev in ipairs(Engine.getRecentEvents(20)) do
+		lines[#lines + 1] = ("t=%.2f | %s | %s | rem=%dms | %s"):format(
+			ev.t or 0, tostring(ev.kind), tostring(ev.name), tonumber(ev.remMs) or 0, tostring(ev.note or "")
+		)
+	end
+	return table.concat(lines, "\n")
+end
+
+local function isCategoryEnabled(cat)
+	local c = DH.Cfg
+	if cat == "weapon"      then return c.catWeapon end
+	if cat == "breathing"   then return c.catBreathing end
+	if cat == "bda"         then return c.catBda end
+	if cat == "boss"        then return c.catBoss end
+	if cat == "npc"         then return c.catNpc end
+	if cat == "vfx"         then return c.catVfx end
+	if cat == "projectiles" then return c.catProjectiles end
+	return true
+end
+
+-- Pure decision function (exposed for offline unit tests!)
+-- Returns: "parry" | "dodge" | "block" | nil
+function Engine.chooseAction(spec, defState, cfg)
+	cfg = cfg or DH.Cfg
+	if not defState or not defState.alive or defState.isStunned then
+		return nil
+	end
+	if defState.isParrying or defState.isDodging then
+		return nil -- already protected by active server frames!
+	end
+
+	local wantDodge = (spec.resp == "dodge")
+		or (cfg.avoidGuardbreak and (spec.unparryable or spec.guardbreak))
+		or (cfg.dodgeGrabs and spec.isGrab)
+
+	if wantDodge then
+		if defState.canDodge then return "dodge" end
+		-- Only fallback to block if the attack is actually blockable and not a guardbreak
+		if cfg.blockFallback and spec.blockable ~= false and (not spec.guardbreak) and defState.canBlock then
+			if (not cfg.avoidGuardbreak) or (defState.posturePct > cfg.lowPosturePct) then
+				return "block"
+			end
+		end
+		return nil
+	end
+
+	-- Standard parryable threat: Parry -> Dodge -> Block
+	if defState.canParry then
+		return "parry"
+	end
+	if defState.canDodge then
+		return "dodge"
+	end
+	if cfg.blockFallback and spec.blockable ~= false and defState.canBlock then
+		if (not cfg.avoidGuardbreak) or (defState.posturePct > cfg.lowPosturePct) then
+			return "block"
+		end
+	end
+	return nil
+end
+
+-- Computes total lead time (seconds before impact when input must be sent)
+-- Real server entities require full 2-way RTT (0.5*RTT anim download + 0.5*RTT input upload).
+-- Local client-side SiL dummies have 0ms anim download delay, so they use silDummyPingScale.
+function Engine.computeLeadSec(actionKind, isSwinging, isLocalDummy)
+	local cfg = DH.Cfg
+	local base = (actionKind == "dodge") and cfg.dodgeLeadBase or cfg.parryLeadBase
+	local rtt = DH.getPingSec()
+	local scale = isLocalDummy and (cfg.silDummyPingScale or 0.62) or (cfg.pingCompScale or 1.00)
+	local pingComp = math.min(rtt * scale, cfg.maxPingComp or 0.45)
+	local lagComp = math.clamp(Engine._emaLagDt * 1.25, 0.01, 0.08)
+	local bias = (tonumber(cfg.leadBiasMs) or 0) / 1000
+	local feintExtra = (isSwinging and cfg.feintOwnSwing) and (DH.Physics.feintBlockGap or 0.14) or 0
+	return math.clamp(base + pingComp + lagComp + bias + feintExtra, 0.05, 0.72)
+end
+
+-- Executes a defensive action (handles 2-layer mid-swing Feint and dynamic block hold)
+local function executeDefense(actionKind, threatName, remSec, threatOrigin, animId)
+	local now = os.clock()
+	local cfg = DH.Cfg
+	local def = Adapter.getDefenseState()
+	if not def.alive or def.isStunned then return false end
+
+	-- 2-layer mid-swing Feint before Block/Dodge
+	if cfg.feintOwnSwing and def.isSwinging and (not Engine._feintBusy) then
+		Engine._feintBusy = true
+		Engine.Stats.feintsTriggered += 1
+		Engine.recordEvent({
+			kind = "FEINT_BEFORE_" .. actionKind:upper(),
+			name = threatName,
+			animId = animId,
+			remMs = math.floor((remSec or 0) * 1000),
+		})
+		Adapter.tapFeintAsync(function(okFeint)
+			Engine._feintBusy = false
+			if not DH.isAlive() or not DH.Cfg.enabled then return end
+			local d2 = Adapter.getDefenseState()
+			if not d2.alive or d2.isStunned then return end
+			if actionKind == "dodge" then
+				if d2.canDodge then
+					Adapter.fireDodge(threatOrigin)
+					Engine.Stats.dodgesTriggered += 1
+					Engine._lastDefenseAt = os.clock()
+					Engine._lastDefenseKind = "dodge"
+				end
+			else
+				if Adapter.pressBlock() then
+					local rtt = DH.getPingSec()
+					local hold = math.clamp(cfg.minHoldSec + rtt * 0.35, cfg.minHoldSec, cfg.maxHoldSec)
+					Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, os.clock() + hold)
+					Engine.Stats.parriesTriggered += 1
+					Engine._lastDefenseAt = os.clock()
+					Engine._lastDefenseKind = "parry"
+				end
+			end
+		end)
+		return true
+	end
+
+	if actionKind == "dodge" then
+		local ok, dir = Adapter.fireDodge(threatOrigin)
+		if ok then
+			Engine.Stats.dodgesTriggered += 1
+			Engine.Stats.lastActionText = ("DODGE (%s) <- %s"):format(tostring(dir or "?"), tostring(threatName))
+			Engine.Stats.lastActionAt = now
+			Engine.Stats.lastThreatName = tostring(threatName)
+			Engine._lastDefenseAt = now
+			Engine._lastDefenseKind = "dodge"
+			Engine.recordEvent({
+				kind = "DODGE",
+				name = threatName,
+				animId = animId,
+				remMs = math.floor((remSec or 0) * 1000),
+				note = "dir=" .. tostring(dir),
+			})
+			return true
+		end
+		return false
+	else
+		local ok = Adapter.pressBlock()
+		if ok then
+			local rtt = DH.getPingSec()
+			local dynHold = math.clamp(cfg.minHoldSec + rtt * 0.35 + math.max(0, remSec or 0), cfg.minHoldSec, cfg.maxHoldSec)
+			Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, now + dynHold)
+			if actionKind == "parry" then
+				Engine.Stats.parriesTriggered += 1
+			else
+				Engine.Stats.blocksTriggered += 1
+			end
+			Engine.Stats.lastActionText = ("%s <- %s"):format(actionKind:upper(), tostring(threatName))
+			Engine.Stats.lastActionAt = now
+			Engine.Stats.lastThreatName = tostring(threatName)
+			Engine._lastDefenseAt = now
+			Engine._lastDefenseKind = actionKind
+			Engine.recordEvent({
+				kind = actionKind:upper(),
+				name = threatName,
+				animId = animId,
+				remMs = math.floor((remSec or 0) * 1000),
+				note = ("hold=%.0fms"):format(dynHold * 1000),
+			})
+			return true
+		end
+		return false
+	end
+end
+
+-- ============================================================================
+-- CHANNEL A: MULTI-ANIMATOR BINDER & ANIMATION TRACK SCHEDULER
+-- ============================================================================
+local function registerTrack(model, uid, track)
+	if not track or not model or not model.Parent then return end
+	if not Adapter.isHostile(model) then return end
+
+	local animId = extractAnimId(track)
+	if not animId or animId == "0" then return end
+
+	-- O(1) Counter Stance check
+	local counterSpec = Catalogs.COUNTER_STANCES[animId]
+	if counterSpec then
+		Engine._counterUntil[uid] = os.clock() + math.max(counterSpec.len or 1.5, 1.2)
+		Engine.Stats.countersSkipped += 1
+		Engine.recordEvent({ kind = "COUNTER_STANCE", name = counterSpec.name, animId = animId, remMs = 0 })
+		return
+	end
+
+	-- O(1) Non-Threat skip
+	if Catalogs.NON_THREATS[animId] then
+		Engine.Stats.nonThreatsSkipped += 1
+		return
+	end
+
+	local spec = Catalogs.ATTACKS[animId]
+	if not spec then return end
+	if not isCategoryEnabled(spec.cat) then return end
+
+	local key = tostring(uid) .. ":" .. tostring(animId) .. ":" .. tostring(track)
+	local now = os.clock()
+	local spd = math.max(track.Speed or 1, 0.05)
+	local tp = track.TimePosition or 0
+	local hits = spec.multiHits or { spec.hitAt }
+
+	local entry = {
+		key       = key,
+		uid       = uid,
+		model     = model,
+		track     = track,
+		animId    = animId,
+		spec      = spec,
+		hits      = hits,
+		fired     = {}, -- [hitIdx] = true
+		t0        = now - (tp / spd),
+		lastSpd   = spd,
+		loopCount = 0,
+		conns     = {},
+	}
+
+	-- Re-anchor cleanly on DidLoop for looping boss/barrage attacks
+	local okLoop, loopSig = pcall(function() return track.DidLoop end)
+	if okLoop and loopSig then
+		entry.conns[#entry.conns + 1] = loopSig:Connect(function()
+			entry.loopCount += 1
+			table.clear(entry.fired)
+			local s = math.max(track.Speed or 1, 0.05)
+			entry.t0 = os.clock() - ((track.TimePosition or 0) / s)
+			entry.lastSpd = s
+		end)
+	end
+
+	local okStop, stopSig = pcall(function() return track.Stopped end)
+	if okStop and stopSig then
+		entry.conns[#entry.conns + 1] = stopSig:Connect(function()
+			for _, c in ipairs(entry.conns) do pcall(function() c:Disconnect() end) end
+			Engine._activeTracks[key] = nil
+		end)
+	end
+
+	Engine._activeTracks[key] = entry
+end
+
+local function bindAnimator(model, uid, animator)
+	local rec = Engine._boundModels[uid]
+	if not rec or not animator or rec.animators[animator] then return end
+	local aconns = {}
+	rec.animators[animator] = aconns
+
+	-- Capture already-playing tracks immediately
+	local okPlay, tracks = pcall(function() return animator:GetPlayingAnimationTracks() end)
+	if okPlay and type(tracks) == "table" then
+		for _, tr in ipairs(tracks) do
+			registerTrack(model, uid, tr)
+		end
+	end
+
+	-- Listen for future animations
+	local okSig, sig = pcall(function() return animator.AnimationPlayed end)
+	if okSig and sig then
+		aconns[#aconns + 1] = sig:Connect(function(tr)
+			if DH.isAlive() and DH.Cfg.enabled then
+				registerTrack(model, uid, tr)
+			end
+		end)
+	end
+end
+
+local function unbindModel(model)
+	local uid = Engine._instUid[model]
+	if not uid then return end
+	local rec = Engine._boundModels[uid]
+	if not rec then return end
+	for _, c in ipairs(rec.conns) do pcall(function() c:Disconnect() end) end
+	for _, aconns in pairs(rec.animators) do
+		for _, c in ipairs(aconns) do pcall(function() c:Disconnect() end) end
+	end
+	Engine._boundModels[uid] = nil
+	Engine._counterUntil[uid] = nil
+	-- Purge active tracks belonging to this model
+	for k, e in pairs(Engine._activeTracks) do
+		if e.uid == uid then
+			for _, c in ipairs(e.conns) do pcall(function() c:Disconnect() end) end
+			Engine._activeTracks[k] = nil
+		end
+	end
+end
+
+local function bindModel(model)
+	if not model or not model:IsA("Model") or model == LocalPlayer.Character then return end
+	local uid = getUid(model)
+	if Engine._boundModels[uid] then return end
+
+	local rec = { model = model, conns = {}, animators = {} }
+	Engine._boundModels[uid] = rec
+
+	-- Scan ALL existing Animators & AnimationControllers (handles multi-animator boss rigs!)
+	for _, desc in ipairs(model:GetDescendants()) do
+		if desc:IsA("Animator") then
+			bindAnimator(model, uid, desc)
+		elseif desc:IsA("AnimationController") then
+			local an = desc:FindFirstChildOfClass("Animator")
+			if an then bindAnimator(model, uid, an) end
+		end
+	end
+
+	-- Catch dynamically spawned Animators / AnimationControllers (e.g. tentacles, dragons, weapon rigs)
+	rec.conns[#rec.conns + 1] = model.DescendantAdded:Connect(function(desc)
+		if not DH.isAlive() then return end
+		if desc:IsA("Animator") then
+			bindAnimator(model, uid, desc)
+		elseif desc:IsA("AnimationController") then
+			task.defer(function()
+				if desc.Parent then
+					local an = desc:FindFirstChildOfClass("Animator")
+					if an then bindAnimator(model, uid, an) end
+				end
+			end)
+		end
+	end)
+
+	rec.conns[#rec.conns + 1] = model.AncestryChanged:Connect(function(_, parent)
+		if not parent then unbindModel(model) end
+	end)
+end
+
+-- ============================================================================
+-- CHANNEL B: VFX PACKETS, LIVE PROJECTILES & REAL SERVER OUTCOME ORACLES
+-- ============================================================================
+local pktSeq = 0
+local function addPacketThreat(id, threat)
+	pktSeq += 1
+	local key = id and tostring(id) or ("pkt_" .. tostring(pktSeq))
+	threat.key = key
+	threat.fired = false
+	Engine._activePackets[key] = threat
+end
+
+local function handleVisualPacket(source, name, data)
+	if not DH.Cfg.enabled then return end
+	local myChar, myHrp = Adapter.getLocalCharacter()
+
+	-- Special remote: UpdateBallPos(owner, pos) for Wind-ball tracking
+	if source == "UpdateBallPos" then
+		local owner, pos = name, data
+		if typeof(owner) == "Instance" and owner ~= myChar and typeof(pos) == "Vector3" then
+			local now = os.clock()
+			local prev = Engine._windBalls[owner]
+			local vel = Vector3.zero
+			if prev and (now - prev.lastAt) > 0.005 and (now - prev.lastAt) < 0.5 then
+				vel = (pos - prev.pos) / (now - prev.lastAt)
+			end
+			Engine._windBalls[owner] = { pos = pos, vel = vel, lastAt = now, owner = owner }
+		end
+		return
+	end
+
+	-- Track recent visual packets for miss forensics (last 16 packets)
+	if source == "Effects" or source == "EffectLocal" then
+		local vname = tostring(name)
+		if vname ~= "Parry-Effect" and vname ~= "dodgeSmear" then
+			Engine._recentVfx[#Engine._recentVfx + 1] = { t = os.clock(), name = vname }
+			if #Engine._recentVfx > 16 then table.remove(Engine._recentVfx, 1) end
+		end
+	end
+
+	local pspec = Catalogs.PACKETS[tostring(name)]
+	if not pspec then return end
+	if type(data) ~= "table" then data = {} end
+
+	-- 1. Real Server Outcome Oracles
+	if pspec.kind == "oracle_parry" then
+		if data.character == myChar then
+			local st = tostring(data.state or "")
+			if st == "Parry" then
+				Engine.Stats.oracleParrySparks += 1
+				Engine.recordEvent({ kind = "ORACLE_PARRY_SPARK", name = Engine.Stats.lastThreatName, remMs = 0 })
+			elseif st == "Block" or st == "BlockWeapon" then
+				Engine.Stats.oracleBlockSparks += 1
+				Engine.recordEvent({ kind = "ORACLE_BLOCK_SPARK", name = Engine.Stats.lastThreatName, remMs = 0, note = st })
+			end
+		end
+		return
+	elseif pspec.kind == "oracle_dodge" then
+		if data.character == myChar then
+			Engine.Stats.oracleDodgeSmears += 1
+			Engine.recordEvent({ kind = "ORACLE_DODGE_SMEAR", name = Engine.Stats.lastThreatName, remMs = 0 })
+		end
+		return
+	elseif pspec.kind == "feint_cancel" then
+		return
+	elseif pspec.kind == "counter_fx" then
+		local ch = data.character
+		if typeof(ch) == "Instance" and ch ~= myChar then
+			if (not pspec.state) or (data.State == pspec.state) then
+				local uid = getUid(ch)
+				Engine._counterUntil[uid] = os.clock() + (pspec.duration or 1.8)
+				Engine.Stats.countersSkipped += 1
+			end
+		end
+		return
+	end
+
+	-- Respect category toggles
+	if pspec.cat and not isCategoryEnabled(pspec.cat) then return end
+
+	local caster = data.character or data.Character or data.owner or data.object
+	if typeof(caster) == "Instance" and caster == myChar then return end
+	if typeof(caster) == "Instance" and caster:IsA("Model") and not Adapter.isHostile(caster) then return end
+
+	local now = os.clock()
+	local stateVal = data.State or data.SkillType or data.action
+
+	-- Cancel support (ArrowBlast Cancel, Flame-Blast Cancel, enmuBallThrow detonate, Swamp End)
+	if pspec.cancelState and stateVal == pspec.cancelState then
+		local cid = pspec.idField and data[pspec.idField]
+		if cid and Engine._activePackets[tostring(cid)] then
+			Engine._activePackets[tostring(cid)] = nil
+		end
+		return
+	end
+	if pspec.cancelField and data[pspec.cancelField] == pspec.cancelVal then
+		local cid = pspec.idField and data[pspec.idField]
+		if cid and Engine._activePackets[tostring(cid)] then
+			Engine._activePackets[tostring(cid)] = nil
+		end
+		return
+	end
+	if pspec.state and stateVal ~= pspec.state then return end
+	if pspec.stateField and pspec.fireState and data[pspec.stateField] ~= pspec.fireState then return end
+
+	-- 2. Live BasePart server projectiles (Play-Ball, Sixfold-Temari, Log-Throw, Claw-Slash-Upgrade1, Flame-Blast, Kokushibo-Move)
+	if pspec.kind == "part_proj" then
+		local part = data[pspec.field]
+		if typeof(part) == "Instance" and part:IsA("ObjectValue") then part = part.Value end
+		if typeof(part) == "Instance" and part:IsA("BasePart") then
+			Engine._liveProjs[part] = {
+				part      = part,
+				lastPos   = part.Position,
+				lastAt    = now,
+				vel       = part.AssemblyLinearVelocity,
+				radius    = pspec.radius or 6.0,
+				resp      = pspec.resp or "parry",
+				label     = pspec.label or tostring(name),
+				fired     = false,
+				bornAt    = now,
+			}
+		end
+		return
+	end
+
+	-- 3. Tweened origin -> end projectiles (ArrowBlast, ArrowM1Blast, enmuBallThrow)
+	if pspec.kind == "tween_proj" then
+		local origCF = data[pspec.startField or "OriginCFrame"]
+		local endVal = data[pspec.endField or "EndCFrame"]
+		if not origCF or not endVal then return end
+		local p0 = typeof(origCF) == "CFrame" and origCF.Position or origCF
+		local p1 = typeof(endVal) == "CFrame" and endVal.Position or endVal
+		if typeof(p0) ~= "Vector3" or typeof(p1) ~= "Vector3" then return end
+
+		local dur = pspec.duration
+		if pspec.durField and tonumber(data[pspec.durField]) then
+			dur = tonumber(data[pspec.durField])
+		elseif pspec.intervalField and tonumber(data[pspec.intervalField]) then
+			dur = tonumber(data[pspec.intervalField]) * (pspec.steps or 10)
+		end
+		dur = math.clamp(dur or pspec.defaultDur or 0.45, 0.08, 3.0)
+		local vel = (p1 - p0) / dur
+		addPacketThreat(pspec.idField and data[pspec.idField], {
+			kind   = "proj_linear",
+			p0     = p0,
+			v0     = vel,
+			tStart = now,
+			tEnd   = now + dur,
+			radius = pspec.radius or 6.0,
+			spec   = { name = pspec.label, resp = pspec.resp or "parry", blockable = true },
+		})
+		return
+	end
+
+	-- 4. HeelCrush multi-ring ground eruptions (verified from LocalEffectModules/HeelCrush.luau)
+	if pspec.kind == "heel_rings" then
+		local positions = data.positions
+		local speed = tonumber(data.speed) or 0.25
+		if type(positions) == "table" then
+			for i, ring in ipairs(positions) do
+				if type(ring) == "table" then
+					local sum = Vector3.zero
+					local cnt = 0
+					for _, cf in ipairs(ring) do
+						local pt = typeof(cf) == "CFrame" and cf.Position or (typeof(cf) == "Vector3" and cf or nil)
+						if pt then sum += pt; cnt += 1 end
+					end
+					if cnt > 0 then
+						addPacketThreat(nil, {
+							kind    = "aoe_point",
+							pos     = sum / cnt,
+							tImpact = now + (i - 1) * speed + 0.14,
+							spec    = {
+								name = ("HeelCrush Ring %d"):format(i),
+								shape = "circle", reach = pspec.radius or 9.0, width = 18.0,
+								groundOnly = true, resp = pspec.resp or "dodge", blockable = true,
+							},
+						})
+					end
+				end
+			end
+		end
+		return
+	end
+
+	-- 5. Timed static-point AoE (iceShards, iceBuddha, Flame-Call, Nagi-Guardbreak, rockSwipe)
+	if pspec.kind == "timed_aoe" then
+		local pos = nil
+		if pspec.posField and typeof(data[pspec.posField]) == "Vector3" then
+			pos = data[pspec.posField]
+		elseif pspec.cfField and typeof(data[pspec.cfField]) == "CFrame" then
+			pos = data[pspec.cfField].Position
+		elseif typeof(caster) == "Instance" then
+			local hrp = caster:FindFirstChild("HumanoidRootPart")
+			if hrp then pos = hrp.Position end
+		end
+		if not pos then return end
+		local delaySec = (pspec.durField and tonumber(data[pspec.durField])) or pspec.hitAt or 0.45
+		addPacketThreat(nil, {
+			kind    = "aoe_point",
+			pos     = pos,
+			tImpact = now + delaySec,
+			spec    = {
+				name = pspec.label,
+				shape = "circle",
+				reach = pspec.radius or 16.0,
+				width = (pspec.radius or 16.0) * 2,
+				groundOnly = pspec.groundOnly == true,
+				unparryable = pspec.unparryable == true,
+				guardbreak = pspec.guardbreak == true,
+				resp = pspec.resp or "parry",
+				blockable = not pspec.guardbreak,
+			},
+		})
+		return
+	end
+
+	-- 6. Character-centered AoE (Full-AOE-Spin, Slam-Forward-Backward, Swamp-Spin, Swamp-Undertow)
+	if pspec.kind == "char_aoe" then
+		if typeof(caster) ~= "Instance" then return end
+		local hrp = caster:FindFirstChild("HumanoidRootPart")
+		if not hrp then return end
+		addPacketThreat(nil, {
+			kind    = "aoe_char",
+			caster  = caster,
+			tImpact = now + (pspec.hitAt or 0.28),
+			spec    = {
+				name = pspec.label,
+				shape = "circle",
+				reach = pspec.radius or 18.0,
+				width = (pspec.radius or 18.0) * 2,
+				groundOnly = pspec.groundOnly == true,
+				resp = pspec.resp or "parry",
+				blockable = true,
+			},
+		})
+		return
+	end
+
+	-- 7. Wind-ball start / detonate
+	if pspec.kind == "wind_ball" then
+		if data.SkillType == "WindBallDetonate" then
+			local pos = typeof(data.pos) == "CFrame" and data.pos.Position or data.pos
+			if typeof(pos) == "Vector3" then
+				addPacketThreat(nil, {
+					kind    = "aoe_point",
+					pos     = pos,
+					tImpact = now + 0.06,
+					spec    = { name = "WindBall Detonate", shape = "circle", reach = pspec.radius or 14.0, width = 28.0, resp = "parry", blockable = true },
+				})
+			end
+			if data.owner then Engine._windBalls[data.owner] = nil end
+		end
+		return
+	end
+
+	-- 8. Enmu Monster Boss exact server VFX timeline (verified from EnmuBoss.luau)
+	if pspec.kind == "enmu_boss" then
+		local act = data.action
+		local pos = typeof(data.position) == "Vector3" and data.position
+			or (typeof(data.object) == "Instance" and data.object.PrimaryPart and data.object.PrimaryPart.Position)
+		if not pos then return end
+		if act == "hand_punches" then
+			addPacketThreat(nil, { kind = "aoe_point", pos = pos, tImpact = now + 1.15, spec = { name = "Enmu Punch R", shape = "circle", reach = 42, width = 42, resp = "parry", blockable = true } })
+			addPacketThreat(nil, { kind = "aoe_point", pos = pos, tImpact = now + 1.60, spec = { name = "Enmu Punch L", shape = "circle", reach = 42, width = 42, resp = "parry", blockable = true } })
+		elseif act == "hand_smacks" then
+			addPacketThreat(nil, { kind = "aoe_point", pos = pos, tImpact = now + 2.25, spec = { name = "Enmu Hand Smacks", shape = "circle", reach = 44, width = 44, resp = "parry", blockable = true } })
+		elseif act == "hand_beam" then
+			addPacketThreat(nil, { kind = "aoe_point", pos = pos, tImpact = now + 1.50, spec = { name = "Enmu Hand Beam", shape = "circle", reach = 52, width = 52, resp = "parry", blockable = true } })
+		elseif act == "hand_spears" then
+			local delayS = (data.step == 1) and 1.65 or 0.40
+			addPacketThreat(nil, { kind = "aoe_point", pos = pos, tImpact = now + delayS, spec = { name = "Enmu Hand Spears", shape = "circle", reach = 18, width = 18, groundOnly = true, resp = "parry", blockable = true } })
+		end
+	end
+end
+
+-- ============================================================================
+-- MAIN HEARTBEAT EVALUATION LOOP (UNIFIED CHANNEL A + CHANNEL B)
+-- ============================================================================
+local function stepEngine(dt)
+	if not DH.isAlive() then return end
+
+	-- Rolling EMA low-FPS absorber
+	local clampedDt = math.clamp(dt or 0.016, 0.004, 0.15)
+	Engine._emaLagDt = Engine._emaLagDt * 0.85 + clampedDt * 0.15
+
+	Geometry.pruneDebugHitboxes()
+
+	local now = os.clock()
+
+	-- Dynamic block release timer
+	if Adapter.blockDesired and Engine._blockReleaseAt > 0 and now >= Engine._blockReleaseAt then
+		Engine._blockReleaseAt = 0
+		Adapter.releaseBlock()
+	end
+
+	if not DH.Cfg.enabled then return end
+
+	local myChar, myHrp, myHum = Adapter.getLocalCharacter()
+	if not myChar then return end
+	local myPos = myHrp.Position
+	local myVel = myHrp.AssemblyLinearVelocity
+	local defState = Adapter.getDefenseState()
+	local cfg = DH.Cfg
+
+	local bestCandidate = nil -- { rem, actionKind, name, originPos, animId, spec, originCF, reachMult, onFire }
+
+	-- ------------------------------------------------------------------------
+	-- 1. EVALUATE CHANNEL A (Active AnimationTracks)
+	-- ------------------------------------------------------------------------
+	for key, entry in pairs(Engine._activeTracks) do
+		local model = entry.model
+		local track = entry.track
+		if (not model) or (not model.Parent) or (not track) or (not track.IsPlaying) then
+			for _, c in ipairs(entry.conns) do pcall(function() c:Disconnect() end) end
+			Engine._activeTracks[key] = nil
+		else
+			local hrp = model:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				local distNow = (hrp.Position - myPos).Magnitude
+				if distNow <= cfg.maxTrackDist then
+					local spd = track.Speed or 1.0
+					local tp = track.TimePosition or 0
+					local trLen = track.Length or 0
+					-- Re-anchor T0 if track is still streaming (Length==0), speed changed, or TimePosition jumped (>140ms)
+					local estTp = (now - entry.t0) * math.max(spd, 0.05)
+					if trLen <= 0 then
+						entry.t0 = now
+						entry.lastSpd = math.max(spd, 0.05)
+					elseif spd >= 0.05 and (math.abs(spd - entry.lastSpd) > 0.04 or math.abs(estTp - tp) > 0.14) then
+						entry.t0 = now - (tp / spd)
+						entry.lastSpd = spd
+					end
+
+					if trLen > 0 then
+						local spec = entry.spec
+						local reachMult = spec.weaponScale and Adapter.resolveWeaponReachMult(model) or 1.0
+						local originVel = hrp.AssemblyLinearVelocity
+
+						for hitIdx, hitAt in ipairs(entry.hits) do
+							if not entry.fired[hitIdx] then
+								local rem = Geometry.computeTrackRemainingSec(tp, hitAt, spd, spec.len)
+								if rem ~= nil then
+									-- Also cross-check against T0 anchor to eliminate replication jitter
+									local remT0 = (entry.t0 + (hitAt / math.max(spd, 0.05))) - now
+									rem = math.min(rem, remT0 + 0.02)
+
+									local actionKind = Engine.chooseAction(spec, defState, cfg)
+									local isDummy = DH.SiLMode and (model:GetAttribute("__DH_SIL_DUMMY") == true)
+									local lead = Engine.computeLeadSec(actionKind or "parry", defState.isSwinging, isDummy)
+
+									if rem <= lead and rem >= -0.06 then
+										-- Predict positions at impact if enabled
+										local evalCF, evalMyPos = hrp.CFrame, myPos
+										if cfg.useVelPrediction and rem > 0 then
+											evalCF, evalMyPos = Geometry.predictPositions(hrp.CFrame, originVel, myPos, myVel, rem)
+										end
+										local inHb, _, reason = Geometry.evalHitbox(spec, evalCF, evalMyPos, cfg.rangePad, reachMult)
+										if inHb then
+											Geometry.drawDebugHitbox(spec, evalCF, cfg.rangePad, reachMult,
+												(actionKind == "dodge") and Color3.fromRGB(255, 190, 40) or Color3.fromRGB(255, 70, 70), 0.30)
+											if actionKind and ((not bestCandidate) or rem < bestCandidate.rem) then
+												bestCandidate = {
+													rem        = rem,
+													actionKind = actionKind,
+													name       = spec.name,
+													originPos  = evalCF.Position,
+													animId     = entry.animId,
+													onFire     = function() entry.fired[hitIdx] = true end,
+												}
+											elseif (not actionKind) and Adapter.blockDesired and spec.blockable ~= false and (not spec.guardbreak) then
+												-- Extend active hold for rapid multi-hit / 2v1 follow-up!
+												Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, now + 0.24)
+												entry.fired[hitIdx] = true
+											end
+										end
+									elseif rem < -0.06 then
+										entry.fired[hitIdx] = true
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- ------------------------------------------------------------------------
+	-- 2. EVALUATE CHANNEL B — LIVE BASEPART PROJECTILES
+	-- ------------------------------------------------------------------------
+	for part, p in pairs(Engine._liveProjs) do
+		local dead = (not part) or (not part.Parent)
+			or part:GetAttribute("RayHit") or part:GetAttribute("RayTerminated")
+			or ((now - p.bornAt) > 6.0)
+		if dead then
+			Engine._liveProjs[part] = nil
+		else
+			local curPos = part.Position
+			local dtP = now - p.lastAt
+			if dtP > 0.004 then
+				local instVel = (curPos - p.lastPos) / dtP
+				if instVel.Magnitude > 1.0 then
+					p.vel = (p.vel.Magnitude > 1.0) and p.vel:Lerp(instVel, 0.55) or instVel
+				elseif part.AssemblyLinearVelocity.Magnitude > 1.0 then
+					p.vel = part.AssemblyLinearVelocity
+				end
+				p.lastPos = curPos
+				p.lastAt = now
+			end
+			if (not p.fired) and p.vel.Magnitude > 4.0 then
+				local willHit, tEnter = Geometry.computeProjectileIntercept(curPos, p.vel, Vector3.zero, myPos, myVel, p.radius, 1.5)
+				if willHit and tEnter ~= nil then
+					local pspec = { name = p.label, resp = p.resp, blockable = true }
+					local actionKind = Engine.chooseAction(pspec, defState, cfg)
+					local lead = Engine.computeLeadSec(actionKind or "parry")
+					if tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
+						bestCandidate = {
+							rem        = tEnter,
+							actionKind = actionKind,
+							name       = p.label,
+							originPos  = curPos,
+							animId     = "PROJ",
+							onFire     = function() p.fired = true end,
+						}
+					end
+				end
+			end
+		end
+	end
+
+	-- ------------------------------------------------------------------------
+	-- 3. EVALUATE CHANNEL B — WIND BALLS & TIMED VFX / TWEEN PROJECTILES
+	-- ------------------------------------------------------------------------
+	for owner, wb in pairs(Engine._windBalls) do
+		if (now - wb.lastAt) > 1.2 or not owner.Parent then
+			Engine._windBalls[owner] = nil
+		elseif wb.vel.Magnitude > 3.0 then
+			local willHit, tEnter = Geometry.computeProjectileIntercept(wb.pos, wb.vel, Vector3.zero, myPos, myVel, 12.0, 1.0)
+			if willHit and tEnter ~= nil then
+				local pspec = { name = "Wind Ball", resp = "parry", blockable = true }
+				local actionKind = Engine.chooseAction(pspec, defState, cfg)
+				local lead = Engine.computeLeadSec(actionKind or "parry")
+				if tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
+					bestCandidate = {
+						rem        = tEnter,
+						actionKind = actionKind,
+						name       = "Wind Ball",
+						originPos  = wb.pos,
+						animId     = "VFX:Wind-ball",
+						onFire     = function() wb.lastAt = 0 end,
+					}
+				end
+			end
+		end
+	end
+
+	for key, pkt in pairs(Engine._activePackets) do
+		if pkt.fired then
+			Engine._activePackets[key] = nil
+		elseif pkt.kind == "proj_linear" then
+			if now > pkt.tEnd + 0.1 then
+				Engine._activePackets[key] = nil
+			else
+				local elapsed = math.max(0, now - pkt.tStart)
+				local curP = pkt.p0 + pkt.v0 * elapsed
+				local remFlight = math.max(0.05, pkt.tEnd - now)
+				local willHit, tEnter = Geometry.computeProjectileIntercept(curP, pkt.v0, Vector3.zero, myPos, myVel, pkt.radius, remFlight)
+				if willHit and tEnter ~= nil then
+					local actionKind = Engine.chooseAction(pkt.spec, defState, cfg)
+					local lead = Engine.computeLeadSec(actionKind or "parry")
+					if tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
+						bestCandidate = {
+							rem        = tEnter,
+							actionKind = actionKind,
+							name       = pkt.spec.name,
+							originPos  = curP,
+							animId     = "VFX:" .. tostring(pkt.spec.name),
+							onFire     = function() pkt.fired = true end,
+						}
+					end
+				end
+			end
+		elseif pkt.kind == "aoe_point" or pkt.kind == "aoe_char" then
+			local rem = pkt.tImpact - now
+			if rem < -0.10 then
+				Engine._activePackets[key] = nil
+			else
+				local originCF = nil
+				if pkt.kind == "aoe_point" then
+					originCF = CFrame.new(pkt.pos)
+				elseif pkt.caster and pkt.caster.Parent then
+					local chrp = pkt.caster:FindFirstChild("HumanoidRootPart")
+					if chrp then originCF = chrp.CFrame end
+				end
+				if originCF then
+					local actionKind = Engine.chooseAction(pkt.spec, defState, cfg)
+					local lead = Engine.computeLeadSec(actionKind or "parry")
+					if rem <= lead then
+						local inHb = Geometry.evalHitbox(pkt.spec, originCF, myPos, cfg.rangePad, 1.0)
+						if inHb then
+							Geometry.drawDebugHitbox(pkt.spec, originCF, cfg.rangePad, 1.0, Color3.fromRGB(80, 210, 255), 0.30)
+							if actionKind and ((not bestCandidate) or rem < bestCandidate.rem) then
+								bestCandidate = {
+									rem        = rem,
+									actionKind = actionKind,
+									name       = pkt.spec.name,
+									originPos  = originCF.Position,
+									animId     = "VFX:" .. tostring(pkt.spec.name),
+									onFire     = function() pkt.fired = true end,
+								}
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- ------------------------------------------------------------------------
+	-- 4. FIRE EARLIEST URGENT DEFENSE ACTION
+	-- ------------------------------------------------------------------------
+	if bestCandidate then
+		if executeDefense(bestCandidate.actionKind, bestCandidate.name, bestCandidate.rem, bestCandidate.originPos, bestCandidate.animId) then
+			if bestCandidate.onFire then bestCandidate.onFire() end
+		end
+	end
+end
+
+-- ============================================================================
+-- ENGINE START / STOP & LIVE SiL API
+-- ============================================================================
+function Engine.start()
+	if Engine.Running then return end
+	Engine.Running = true
+
+	-- Captures full forensic snapshot whenever LocalPlayer takes a Hit / Stun / Guardbreak
+	local function captureMissForensics(flagName)
+		local now = os.clock()
+		local sinceDefMs = Engine._lastDefenseAt > 0 and math.floor((now - Engine._lastDefenseAt) * 1000) or -1
+		local def = Adapter.getDefenseState()
+		local myChar, myHrp = Adapter.getLocalCharacter()
+		local nearby = {}
+
+		if myHrp then
+			local myPos = myHrp.Position
+			local live = Adapter.getEntityFolder()
+			if live then
+				for _, m in ipairs(live:GetChildren()) do
+					if m:IsA("Model") and m ~= myChar then
+						local hrp = m:FindFirstChild("HumanoidRootPart")
+						if hrp then
+							local delta = myPos - hrp.Position
+							local dist = delta.Magnitude
+							if dist <= 48 then
+								local horiz = Vector3.new(delta.X, 0, delta.Z)
+								local hdist = horiz.Magnitude
+								local look = hrp.CFrame.LookVector
+								local fwd = Vector3.new(look.X, 0, look.Z)
+								local angDeg = 0
+								if hdist > 0.05 and fwd.Magnitude > 0.05 then
+									angDeg = math.deg(math.acos(math.clamp(horiz.Unit:Dot(fwd.Unit), -1, 1)))
+								end
+								local wep = Adapter.resolveWeaponStyle(m)
+								for _, desc in ipairs(m:GetDescendants()) do
+									if desc:IsA("Animator") then
+										local okT, trs = pcall(function() return desc:GetPlayingAnimationTracks() end)
+										if okT and type(trs) == "table" then
+											for _, tr in ipairs(trs) do
+												local aid = extractAnimId(tr)
+												if aid and aid ~= "0" then
+													local status = "UNKNOWN"
+													local sp = Catalogs.ATTACKS[aid]
+													if sp then
+														status = ("ATTACK:%s(hit=%.3f,r=%.1f,%s)"):format(sp.name, sp.hitAt, sp.reach, sp.shape)
+													elseif Catalogs.COUNTER_STANCES[aid] then
+														status = "COUNTER:" .. Catalogs.COUNTER_STANCES[aid].name
+													elseif Catalogs.NON_THREATS[aid] then
+														status = "NON_THREAT"
+													end
+													if status ~= "NON_THREAT" or dist <= 18 then
+														nearby[#nearby + 1] = {
+															enemy  = m.Name,
+															weapon = wep,
+															dist   = math.floor(dist * 10) / 10,
+															hdist  = math.floor(hdist * 10) / 10,
+															angDeg = math.floor(angDeg),
+															animId = aid,
+															tp     = math.floor((tr.TimePosition or 0) * 1000) / 1000,
+															len    = math.floor((tr.Length or 0) * 1000) / 1000,
+															spd    = math.floor((tr.Speed or 1) * 100) / 100,
+															status = status,
+														}
+													end
+												end
+											end
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		local vfxSnap = {}
+		for i = #Engine._recentVfx, 1, -1 do
+			local rv = Engine._recentVfx[i]
+			local ageMs = math.floor((now - rv.t) * 1000)
+			if ageMs <= 2500 and #vfxSnap < 6 then
+				vfxSnap[#vfxSnap + 1] = { name = rv.name, ageMs = ageMs }
+			end
+		end
+
+		local stateNote = ("P=%s B=%s D=%s Sw=%s Post=%.0f%%"):format(
+			tostring(def.isParrying), tostring(def.isBlocking), tostring(def.isDodging),
+			tostring(def.isSwinging), (def.posturePct or 0) * 100
+		)
+		local rec = {
+			t              = math.floor(now * 100) / 100,
+			flag           = tostring(flagName),
+			pingMs         = math.floor(DH.getPingSec() * 1000),
+			sinceLastDefMs = sinceDefMs,
+			lastDefKind    = tostring(Engine._lastDefenseKind or "none"),
+			lastThreatName = tostring(Engine.Stats.lastThreatName or "None"),
+			stateNote      = stateNote,
+			nearbyAnims    = nearby,
+			recentVfx      = vfxSnap,
+		}
+		Engine.MissLog[#Engine.MissLog + 1] = rec
+		if #Engine.MissLog > 64 then table.remove(Engine.MissLog, 1) end
+
+		if DH.Cfg.debugTelemetry then
+			local topAnim = nearby[1] and ("%s(%s tp=%.2f/%.2f dist=%.1f)"):format(
+				nearby[1].animId, nearby[1].status, nearby[1].tp, nearby[1].len, nearby[1].dist
+			) or "none"
+			warn(("[DH_AP MISS] %s | ping=%dms | lastDef=%s(%dms ago) | %s | top=%s"):format(
+				rec.flag, rec.pingMs, rec.lastDefKind, rec.sinceLastDefMs, stateNote, topAnim
+			))
+		end
+	end
+
+	-- Bind Real Server Oracle
+	Adapter.bindServerOracle(function(kind, name, extra)
+		if kind == "DAMAGE_FLAG" then
+			local sinceDef = os.clock() - Engine._lastDefenseAt
+			Engine.Stats.unhandledHits += 1
+			Engine.recordEvent({ kind = "UNHANDLED_HIT", name = tostring(name), remMs = math.floor(sinceDef * 1000) })
+			captureMissForensics(name)
+		else
+			Engine.recordEvent({ kind = "ORACLE_" .. tostring(kind), name = tostring(name), remMs = 0, note = tostring(extra or "") })
+		end
+	end)
+
+	-- Bind Channel B Visual Packets
+	Adapter.bindVisualPackets(handleVisualPacket)
+
+	-- Bind all existing & future models in Workspace.Live
+	local liveFolder = Adapter.getEntityFolder()
+	if liveFolder then
+		for _, ch in ipairs(liveFolder:GetChildren()) do
+			bindModel(ch)
+		end
+		DH.regConn(liveFolder.ChildAdded:Connect(function(ch)
+			if DH.isAlive() then bindModel(ch) end
+		end))
+		DH.regConn(liveFolder.ChildRemoved:Connect(function(ch)
+			unbindModel(ch)
+		end))
+	end
+
+	Engine._hbConn = DH.regConn(RunService.Heartbeat:Connect(stepEngine))
+
+	DH.regCleanup(function()
+		Engine.Running = false
+		for _, rec in pairs(Engine._boundModels) do
+			for _, c in ipairs(rec.conns) do pcall(function() c:Disconnect() end) end
+			for _, aconns in pairs(rec.animators) do
+				for _, c in ipairs(aconns) do pcall(function() c:Disconnect() end) end
+			end
+		end
+		table.clear(Engine._boundModels)
+		for _, e in pairs(Engine._activeTracks) do
+			for _, c in ipairs(e.conns) do pcall(function() c:Disconnect() end) end
+		end
+		table.clear(Engine._activeTracks)
+		table.clear(Engine._activePackets)
+		table.clear(Engine._liveProjs)
+		table.clear(Engine._windBalls)
+	end)
+end
+
+-- Public helper for Live SiL Harness: inject a Channel B packet directly or bind a dummy rig
+function Engine.injectPacket(source, name, data)
+	handleVisualPacket(source or "Effects", name, data)
+end
+
+function Engine.bindDummy(model)
+	bindModel(model)
+end
+
+function Engine.unbindDummy(model)
+	unbindModel(model)
+end
+
+function Engine.resetStats()
+	for k, v in pairs(Engine.Stats) do
+		if type(v) == "number" then Engine.Stats[k] = 0 end
+	end
+	table.clear(Engine.MissLog)
+	table.clear(Engine._recentVfx)
+	Engine.Stats.lastActionText = "Idle"
+	Engine.Stats.lastThreatName = "None"
+	table.clear(Engine.Telemetry.buf)
+	Engine.Telemetry.head = 0
+	Engine.Telemetry.count = 0
+end
+
+DH.Engine = Engine
+
+-- ============================================================================
+-- FLUFFY (DEMON HUNTER) — 05B CLEAN DRAWING ESP (PLAYERS, COMBAT NPCS & BOSSES)
+-- Renders crisp 2D boxes, dynamic health bars, Race/Breath/BDA/Level tags,
+-- live Parry/Block/Stun state tags, and distance using native Drawing API.
+-- Automatically filters out static/non-target display NPCs verified on Tokyo PV1876.
+-- ============================================================================
+local DH = rawget(_G, "__DH_AP_NS")
+assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 05b_esp.lua")
+
+local Players     = DH.Services.Players
+local RunService  = DH.Services.RunService
+local Workspace   = DH.Services.Workspace
+local LocalPlayer = DH.Services.LocalPlayer
+local Cfg         = DH.Cfg
+
+local HAS_DRAWING = (type(Drawing) == "table" or type(Drawing) == "userdata")
+	and pcall(function() return Drawing.new end)
+	and type(Drawing.new) == "function"
+
+local COLOR_STAFF       = Color3.fromRGB(255, 75, 255)
+local COLOR_PLR_DEMON   = Color3.fromRGB(255, 80, 80)
+local COLOR_PLR_HUMAN   = Color3.fromRGB(85, 200, 255)
+local COLOR_BOSS        = Color3.fromRGB(255, 205, 65)
+local COLOR_NPC_DEMON   = Color3.fromRGB(255, 135, 65)
+local COLOR_NPC_HUMAN   = Color3.fromRGB(125, 235, 165)
+local COLOR_BLACK       = Color3.fromRGB(0, 0, 0)
+local COLOR_SUBTEXT     = Color3.fromRGB(220, 226, 240)
+
+local ESP = {
+	Running     = false,
+	Supported   = HAS_DRAWING,
+	_entries    = {}, -- [model] = { boxOut, box, hpBg, hpFill, topTxt, botTxt, meta }
+	_metaTick   = 0,
+	ActiveCount = 0,
+	VisibleCount = 0,
+}
+
+local function makeDrawing(kind, props)
+	local ok, obj = pcall(Drawing.new, kind)
+	if not ok or not obj then return nil end
+	for k, v in pairs(props) do
+		pcall(function() obj[k] = v end)
+	end
+	return obj
+end
+
+local function safeRemove(d)
+	if d then pcall(function() d:Remove() end) end
+end
+
+local function lerpHpColor(frac)
+	local f = math.clamp(frac or 0, 0, 1)
+	if f >= 0.5 then
+		local t = (f - 0.5) * 2
+		return Color3.fromRGB(math.floor(255 * (1 - t) + 75 * t), 235, math.floor(65 * (1 - t) + 100 * t))
+	else
+		local t = f * 2
+		return Color3.fromRGB(255, math.floor(65 * (1 - t) + 220 * t), 65)
+	end
+end
+
+-- Pure entity classification using verified Demon Hunter attributes (Tokyo PV1876)
+-- Returns nil if model should be skipped (local player, static display NPC, SiL dummy, dead)
+function ESP.classifyModel(model)
+	if not model or not model:IsA("Model") or not model.Parent then return nil end
+	if model == LocalPlayer.Character then return nil end
+	if model:GetAttribute("__DH_SIL_DUMMY") == true then return nil end
+
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	local hrp = model:FindFirstChild("HumanoidRootPart")
+	if not hum or not hrp or hum.Health <= 0 then return nil end
+
+	local plr = Players:GetPlayerFromCharacter(model)
+	if plr then
+		local race = tostring(model:GetAttribute("Race") or "")
+		local breath = tostring(model:GetAttribute("Breath") or "")
+		local bdaObj = model:FindFirstChild("StyleBDALoaded")
+		local bda = (bdaObj and bdaObj:IsA("StringValue") and bdaObj.Value ~= "") and bdaObj.Value
+			or tostring(model:GetAttribute("StyleBDA") or "")
+		local lvl = tonumber(model:GetAttribute("trueLVL"))
+		local staffRole = DH.StaffUserIds and DH.StaffUserIds[plr.UserId]
+
+		local style = (race == "Demon") and (bda ~= "" and bda or "Demon")
+			or (breath ~= "" and breath or (race ~= "" and race or "Player"))
+		local tagParts = {}
+		if staffRole then tagParts[#tagParts + 1] = "STAFF:" .. tostring(staffRole) end
+		if lvl and lvl > 0 then tagParts[#tagParts + 1] = "Lv." .. math.floor(lvl) end
+		if style ~= "" then tagParts[#tagParts + 1] = style end
+
+		local color = staffRole and COLOR_STAFF
+			or ((race == "Demon") and COLOR_PLR_DEMON or COLOR_PLR_HUMAN)
+
+		return {
+			kind     = "player",
+			isBoss   = false,
+			name     = (plr.DisplayName and plr.DisplayName ~= "") and plr.DisplayName or plr.Name,
+			tag      = #tagParts > 0 and ("[" .. table.concat(tagParts, " | ") .. "]") or "",
+			color    = color,
+			maxDist  = Cfg.espPlayerMaxDist or 1200,
+			hum      = hum,
+			hrp      = hrp,
+			head     = model:FindFirstChild("Head"),
+		}
+	end
+
+	-- Filter out static quest/shop/decoration NPCs
+	if model:GetAttribute("NoTarget") == true
+		or model:GetAttribute("StaticDisplayNPC") == true
+		or model:GetAttribute("STATIC_NPC") == true then
+		return nil
+	end
+
+	local race = tostring(model:GetAttribute("Race") or "")
+	local npcName = model:GetAttribute("NPCName")
+	local title = model:GetAttribute("HumanoidTitle")
+	local breath = tostring(model:GetAttribute("Breath") or "")
+	local bdaObj = model:FindFirstChild("StyleBDALoaded")
+	local bda = (bdaObj and bdaObj:IsA("StringValue") and bdaObj.Value ~= "") and bdaObj.Value
+		or tostring(model:GetAttribute("StyleBDA") or "")
+	local isBoss = (model:GetAttribute("Boss") == true)
+		or (model:GetAttribute("IsBoss") == true)
+		or (model:GetAttribute("RaidBoss") == true)
+		or (hum.MaxHealth >= 400)
+
+	local labelName = (type(npcName) == "string" and npcName ~= "") and npcName
+		or ((type(title) == "string" and title ~= "") and title or model.Name)
+
+	local tagParts = {}
+	if isBoss then tagParts[#tagParts + 1] = "BOSS" end
+	if bda ~= "" then tagParts[#tagParts + 1] = bda
+	elseif breath ~= "" then tagParts[#tagParts + 1] = breath
+	elseif race ~= "" then tagParts[#tagParts + 1] = race end
+
+	local color = isBoss and COLOR_BOSS
+		or ((race == "Demon") and COLOR_NPC_DEMON or COLOR_NPC_HUMAN)
+
+	return {
+		kind     = "npc",
+		isBoss   = isBoss,
+		name     = labelName,
+		tag      = #tagParts > 0 and ("[" .. table.concat(tagParts, " | ") .. "]") or "",
+		color    = color,
+		maxDist  = isBoss and (Cfg.espPlayerMaxDist or 1200) or (Cfg.espNpcMaxDist or 450),
+		hum      = hum,
+		hrp      = hrp,
+		head     = model:FindFirstChild("Head"),
+	}
+end
+
+-- Pure 2D screen-space bounding box projection (handles behind-camera rejection & resize/clamping)
+-- Returns: visible (bool), x, y, w, h, depth
+function ESP.projectBox(cam, hrpPos, headPos)
+	if not cam or not hrpPos then return false, 0, 0, 0, 0, 0 end
+	local topWorld = (headPos and (headPos + Vector3.new(0, 1.25, 0))) or (hrpPos + Vector3.new(0, 2.85, 0))
+	local botWorld = hrpPos - Vector3.new(0, 3.15, 0)
+
+	local topV, topOn = cam:WorldToViewportPoint(topWorld)
+	local botV, botOn = cam:WorldToViewportPoint(botWorld)
+	if (topV.Z <= 0.5) or (botV.Z <= 0.5) or (not topOn and not botOn) then
+		return false, 0, 0, 0, 0, 0
+	end
+
+	local h = math.clamp(math.abs(botV.Y - topV.Y), 14, 420)
+	local w = math.clamp(h * 0.56, 9, 250)
+	local cx = (topV.X + botV.X) * 0.5
+	local yTop = math.min(topV.Y, botV.Y)
+	return true, math.floor(cx - w * 0.5), math.floor(yTop), math.floor(w), math.floor(h), topV.Z
+end
+
+local function setEntryVisible(entry, vis)
+	if entry.boxOut then entry.boxOut.Visible = vis end
+	if entry.box then entry.box.Visible = vis end
+	if entry.hpBg then entry.hpBg.Visible = vis end
+	if entry.hpFill then entry.hpFill.Visible = vis end
+	if entry.topTxt then entry.topTxt.Visible = vis end
+	if entry.botTxt then entry.botTxt.Visible = vis end
+end
+
+local function createEntry(model, meta)
+	if not HAS_DRAWING then return nil end
+	local entry = {
+		meta   = meta,
+		boxOut = makeDrawing("Square", { Visible = false, Filled = false, Thickness = 3, Color = COLOR_BLACK, Transparency = 0.75 }),
+		box    = makeDrawing("Square", { Visible = false, Filled = false, Thickness = 1.2, Color = meta.color, Transparency = 0.95 }),
+		hpBg   = makeDrawing("Square", { Visible = false, Filled = true, Thickness = 1, Color = COLOR_BLACK, Transparency = 0.7 }),
+		hpFill = makeDrawing("Square", { Visible = false, Filled = true, Thickness = 1, Color = Color3.fromRGB(80, 235, 100), Transparency = 0.95 }),
+		topTxt = makeDrawing("Text",   { Visible = false, Size = 13, Center = true, Outline = true, OutlineColor = COLOR_BLACK, Color = meta.color, Font = 2 }),
+		botTxt = makeDrawing("Text",   { Visible = false, Size = 12, Center = true, Outline = true, OutlineColor = COLOR_BLACK, Color = COLOR_SUBTEXT, Font = 2 }),
+	}
+	ESP._entries[model] = entry
+	return entry
+end
+
+local function destroyEntry(model)
+	local entry = ESP._entries[model]
+	if not entry then return end
+	ESP._entries[model] = nil
+	safeRemove(entry.boxOut)
+	safeRemove(entry.box)
+	safeRemove(entry.hpBg)
+	safeRemove(entry.hpFill)
+	safeRemove(entry.topTxt)
+	safeRemove(entry.botTxt)
+end
+
+local function refreshEntries()
+	local seen = {}
+	local function consider(m)
+		if m and m:IsA("Model") and not seen[m] then
+			local meta = ESP.classifyModel(m)
+			if meta then
+				seen[m] = true
+				local existing = ESP._entries[m]
+				if existing then
+					existing.meta = meta
+				else
+					createEntry(m, meta)
+				end
+			end
+		end
+	end
+
+	local live = Workspace:FindFirstChild("Live")
+	if live then
+		for _, m in ipairs(live:GetChildren()) do
+			consider(m)
+		end
+	end
+	-- Fallback scan across Players so Player ESP works even in sub-places/arenas outside Workspace.Live
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer and plr.Character then
+			consider(plr.Character)
+		end
+	end
+
+	for m in pairs(ESP._entries) do
+		if not seen[m] then
+			destroyEntry(m)
+		end
+	end
+end
+
+local function stepESP()
+	if not DH.isAlive() or not HAS_DRAWING then return end
+
+	local wantPlayers = Cfg.espPlayers == true
+	local wantNpcs    = Cfg.espNpcs == true
+	if (not wantPlayers) and (not wantNpcs) then
+		ESP.VisibleCount = 0
+		for _, entry in pairs(ESP._entries) do
+			setEntryVisible(entry, false)
+		end
+		return
+	end
+
+	local now = os.clock()
+	if (now - ESP._metaTick) >= 0.65 then
+		ESP._metaTick = now
+		refreshEntries()
+	end
+
+	local cam = Workspace.CurrentCamera
+	local myChar = LocalPlayer.Character
+	local myHrp = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	if not cam or not myHrp then
+		ESP.VisibleCount = 0
+		for _, entry in pairs(ESP._entries) do setEntryVisible(entry, false) end
+		return
+	end
+	local myPos = myHrp.Position
+
+	local activeN, visN = 0, 0
+	for model, entry in pairs(ESP._entries) do
+		local meta = entry.meta
+		local hrp = meta and meta.hrp
+		local hum = meta and meta.hum
+		if (not model.Parent) or (not hrp) or (not hrp.Parent) or (not hum) or hum.Health <= 0 then
+			destroyEntry(model)
+		else
+			activeN += 1
+			local enabledKind = (meta.kind == "player" and wantPlayers) or (meta.kind == "npc" and wantNpcs)
+			local dist = (hrp.Position - myPos).Magnitude
+			if (not enabledKind) or dist > (meta.maxDist or 600) then
+				setEntryVisible(entry, false)
+			else
+				local headPos = (meta.head and meta.head.Parent) and meta.head.Position or nil
+				local okVis, x, y, w, h = ESP.projectBox(cam, hrp.Position, headPos)
+				if not okVis then
+					setEntryVisible(entry, false)
+				else
+					visN += 1
+					local col = meta.color
+					local hp = math.max(0, hum.Health)
+					local maxHp = math.max(1, hum.MaxHealth)
+					local hpFrac = math.clamp(hp / maxHp, 0, 1)
+
+					-- 2D Box + outline
+					if entry.boxOut then
+						entry.boxOut.Position = Vector2.new(x, y)
+						entry.boxOut.Size = Vector2.new(w, h)
+						entry.boxOut.Visible = true
+					end
+					if entry.box then
+						entry.box.Position = Vector2.new(x, y)
+						entry.box.Size = Vector2.new(w, h)
+						entry.box.Color = col
+						entry.box.Visible = true
+					end
+
+					-- Left-side vertical Health Bar
+					local barW = 3
+					local barX = x - barW - 3
+					local fillH = math.max(1, math.floor(h * hpFrac))
+					if entry.hpBg then
+						entry.hpBg.Position = Vector2.new(barX - 1, y - 1)
+						entry.hpBg.Size = Vector2.new(barW + 2, h + 2)
+						entry.hpBg.Visible = true
+					end
+					if entry.hpFill then
+						entry.hpFill.Position = Vector2.new(barX, y + (h - fillH))
+						entry.hpFill.Size = Vector2.new(barW, fillH)
+						entry.hpFill.Color = lerpHpColor(hpFrac)
+						entry.hpFill.Visible = true
+					end
+
+					-- Live combat state tag (Parry / Block / Guardbreak / Stun)
+					local stateTag = ""
+					if model:FindFirstChild("Parry") or model:FindFirstChild("PingParry") then
+						stateTag = " [PARRY]"
+					elseif model:FindFirstChild("Guardbreak") then
+						stateTag = " [GB]"
+					elseif model:FindFirstChild("Blocking") then
+						stateTag = " [BLK]"
+					elseif model:FindFirstChild("Stun") then
+						stateTag = " [STUN]"
+					end
+
+					local cx = x + math.floor(w * 0.5)
+					if entry.topTxt then
+						local topStr = meta.tag ~= "" and (meta.name .. " " .. meta.tag .. stateTag) or (meta.name .. stateTag)
+						entry.topTxt.Text = topStr
+						entry.topTxt.Color = col
+						entry.topTxt.Position = Vector2.new(cx, y - 16)
+						entry.topTxt.Visible = true
+					end
+					if entry.botTxt then
+						entry.botTxt.Text = ("%d/%d HP | %dm"):format(math.floor(hp + 0.5), math.floor(maxHp + 0.5), math.floor(dist + 0.5))
+						entry.botTxt.Position = Vector2.new(cx, y + h + 2)
+						entry.botTxt.Visible = true
+					end
+				end
+			end
+		end
+	end
+
+	ESP.ActiveCount = activeN
+	ESP.VisibleCount = visN
+end
+
+function ESP.start()
+	if ESP.Running or not HAS_DRAWING then return end
+	ESP.Running = true
+
+	refreshEntries()
+	local live = Workspace:FindFirstChild("Live")
+	if live then
+		DH.regConn(live.ChildAdded:Connect(function(ch)
+			if DH.isAlive() and ch:IsA("Model") then
+				task.delay(0.15, function()
+					if DH.isAlive() and ch.Parent and not ESP._entries[ch] then
+						local meta = ESP.classifyModel(ch)
+						if meta then createEntry(ch, meta) end
+					end
+				end)
+			end
+		end))
+		DH.regConn(live.ChildRemoved:Connect(function(ch)
+			destroyEntry(ch)
+		end))
+	end
+
+	DH.regConn(RunService.RenderStepped:Connect(stepESP))
+	DH.regCleanup(function()
+		ESP.Running = false
+		ESP.ActiveCount = 0
+		ESP.VisibleCount = 0
+		local models = {}
+		for m in pairs(ESP._entries) do models[#models + 1] = m end
+		for _, m in ipairs(models) do destroyEntry(m) end
+	end)
+end
+
+DH.ESP = ESP
+
+-- ============================================================================
+-- FLUFFY (DEMON HUNTER) — 06 MINIMAL UI, TELEMETRY LOGGER & LIFECYCLE
+-- Everything (491 attacks, 29 VFX/projectiles, Auto-Feint, GB/Grab Dodge,
+-- Weapon Reach Scaling, Velocity Prediction, Staff Guard, Anti-AFK) runs
+-- built-in automatically; UI exposes only Auto-Parry, Hitbox Visualizer,
+-- and Forensic Telemetry Logger.
+-- ============================================================================
+local DH = rawget(_G, "__DH_AP_NS")
+assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 06_ui_lifecycle.lua")
+
+local Players     = DH.Services.Players
+local RunService  = DH.Services.RunService
+local CoreGui     = DH.Services.CoreGui
+local VirtualUser = DH.Services.VirtualUser
+local LocalPlayer = DH.Services.LocalPlayer
+local Cfg         = DH.Cfg
+local Engine      = DH.Engine
+local Catalogs    = DH.Catalogs
+
+-- Count catalog totals once for UI summary
+local nAttacks, nCounters, nNonThreats, nPackets = 0, 0, 0, 0
+for _ in pairs(Catalogs.ATTACKS) do nAttacks += 1 end
+for _ in pairs(Catalogs.COUNTER_STANCES) do nCounters += 1 end
+for _ in pairs(Catalogs.NON_THREATS) do nNonThreats += 1 end
+for _ in pairs(Catalogs.PACKETS) do nPackets += 1 end
+
+-- ============================================================================
+-- BUILT-IN STAFF GUARD (verified UserIds from ReplicatedStorage/Info/Perms.luau)
+-- ============================================================================
+local function checkStaffPlayer(plr)
+	if not Cfg.staffGuardEnabled or not plr or plr == LocalPlayer then return end
+	local role = DH.StaffUserIds[plr.UserId]
+	if not role then return end
+	DH.notify("Staff Guard Alert", ("%s (%s) detected in server!"):format(plr.Name, role), 8)
+	if Cfg.staffGuardAction == "DisableAP" then
+		Cfg.enabled = false
+		DH.notify("Staff Guard", "Auto-Parry paused automatically.", 5)
+	end
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+	checkStaffPlayer(plr)
+end
+DH.regConn(Players.PlayerAdded:Connect(function(plr)
+	if DH.isAlive() then checkStaffPlayer(plr) end
+end))
+
+-- ============================================================================
+-- BUILT-IN ANTI-AFK
+-- ============================================================================
+DH.regConn(LocalPlayer.Idled:Connect(function()
+	if DH.isAlive() and Cfg.antiAfk then
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new())
+		end)
+	end
+end))
+
+-- ============================================================================
+-- FLOATING COMPACT TELEMETRY HUD (toggled with Telemetry Logger)
+-- ============================================================================
+local hudGui, hudLabel
+do
+	local parentGui = CoreGui
+	if type(gethui) == "function" then
+		local ok, h = pcall(gethui)
+		if ok and h then parentGui = h end
+	elseif LocalPlayer:FindFirstChild("PlayerGui") then
+		parentGui = LocalPlayer:FindFirstChild("PlayerGui")
+	end
+
+	hudGui = Instance.new("ScreenGui")
+	hudGui.Name = "DH_AP_Hud"
+	hudGui.ResetOnSpawn = false
+	hudGui.IgnoreGuiInset = true
+	hudGui:SetAttribute("FluffyOwner", "DemonHunter")
+
+	local pill = Instance.new("Frame")
+	pill.Name = "StatusPill"
+	pill.Size = UDim2.fromOffset(440, 30)
+	pill.Position = UDim2.new(0.5, -220, 0, 52)
+	pill.BackgroundColor3 = Color3.fromRGB(16, 18, 26)
+	pill.BackgroundTransparency = 0.16
+	pill.BorderSizePixel = 0
+	pill.Parent = hudGui
+	Instance.new("UICorner", pill).CornerRadius = UDim.new(0, 8)
+	local stroke = Instance.new("UIStroke", pill)
+	stroke.Color = Color3.fromRGB(95, 165, 255)
+	stroke.Thickness = 1.2
+
+	hudLabel = Instance.new("TextLabel")
+	hudLabel.Size = UDim2.fromScale(1, 1)
+	hudLabel.BackgroundTransparency = 1
+	hudLabel.Font = Enum.Font.GothamMedium
+	hudLabel.TextSize = 12
+	hudLabel.TextColor3 = Color3.fromRGB(235, 240, 255)
+	hudLabel.Text = "Demon Hunter AP v" .. DH.Version .. " | Ready"
+	hudLabel.Parent = pill
+
+	hudGui.Enabled = Cfg.showParryHud
+	hudGui.Parent = parentGui
+
+	DH.regCleanup(function()
+		if hudGui and hudGui.Parent then pcall(function() hudGui:Destroy() end) end
+	end)
+
+	local lastHudTick = 0
+	DH.regConn(RunService.Heartbeat:Connect(function()
+		if not DH.isAlive() or not hudGui then return end
+		hudGui.Enabled = Cfg.showParryHud == true
+		if not hudGui.Enabled then return end
+		local now = os.clock()
+		if now - lastHudTick < 0.12 then return end
+		lastHudTick = now
+		local st = Engine.Stats
+		local pingMs = math.floor(DH.getPingSec() * 1000)
+		local missN = #Engine.MissLog
+		hudLabel.Text = ("DH AP %s | P:%d D:%d | Spark:%d/%d | Miss:%d | %dms | %s"):format(
+			Cfg.enabled and "ON" or "OFF",
+			st.parriesTriggered,
+			st.dodgesTriggered,
+			st.oracleParrySparks,
+			st.oracleDodgeSmears,
+			missN,
+			pingMs,
+			tostring(st.lastActionText):sub(1, 22)
+		)
+	end))
+end
+
+-- ============================================================================
+-- MINIMALIST BEVERLYLIB (OBSIDIAN) WINDOW (Auto-Parry + Hitbox + Logger)
+-- ============================================================================
+local function initUI()
+	local base = "https://raw.githubusercontent.com/bevankeren/BeverlyLIB/refs/heads/main/"
+	local okGet, libSrc = pcall(function() return game:HttpGet(base .. "Library.lua?v=b2dc65c") end)
+	if not okGet or type(libSrc) ~= "string" or #libSrc < 200 then
+		warn("[DH_AP] Could not fetch BeverlyLIB; running headless with HUD.")
+		return
+	end
+	local fn = loadstring(libSrc)
+	if type(fn) ~= "function" then return end
+	local okRun, Library = pcall(fn)
+	if not okRun or type(Library) ~= "table" then return end
+	DH.Library = Library
+
+	local Window = Library:CreateWindow({
+		Title       = "Fluffy",
+		Version     = "Demon Hunter",
+		Badge       = "v" .. DH.Version,
+		TabLayout   = "Top",
+		ShowProfile = true,
+		Username    = true,
+		Footer      = ("Tokyo PV%d | %d Attacks | %d VFX"):format(game.PlaceVersion, nAttacks, nPackets),
+	})
+	DH.Window = Window
+
+	local tabAP   = Window:AddTab("Auto-Parry", "shield")
+	local leftAP  = tabAP:AddLeftGroupbox("Controls")
+	local rightAP = tabAP:AddRightGroupbox("Telemetry & Miss Logger")
+
+	leftAP:AddToggle("DH_Enabled", {
+		Text = "Auto-Parry",
+		Default = Cfg.enabled,
+		Callback = function(v) Cfg.enabled = v end,
+	})
+	leftAP:AddToggle("DH_Hitbox3D", {
+		Text = "Hitbox Visualizer (3D)",
+		Default = Cfg.showHitbox3D,
+		Callback = function(v) Cfg.showHitbox3D = v end,
+	})
+	leftAP:AddToggle("DH_EspPlayers", {
+		Text = "Player ESP",
+		Default = Cfg.espPlayers,
+		Callback = function(v) Cfg.espPlayers = v end,
+	})
+	leftAP:AddToggle("DH_EspNpcs", {
+		Text = "NPC / Boss ESP",
+		Default = Cfg.espNpcs,
+		Callback = function(v) Cfg.espNpcs = v end,
+	})
+	leftAP:AddToggle("DH_TelemetryLogger", {
+		Text = "Telemetry Logger & HUD",
+		Default = Cfg.showParryHud,
+		Callback = function(v)
+			Cfg.showParryHud = v
+			Cfg.debugTelemetry = v
+		end,
+	})
+	leftAP:AddLabel(
+		("Built-In Coverage:\n%d Moves | %d Counters | %d VFX/Proj\nAuto-Feint, GB/Grab Dodge & Ping Comp ON"):format(
+			nAttacks, nCounters, nPackets
+		),
+		true
+	)
+
+	rightAP:AddButton({
+		Text = "Copy Miss & Telemetry Log",
+		Func = function()
+			local reportText = Engine.exportForensicReport()
+			local jsonText = Engine.exportTelemetryJson()
+			local copied, saved = false, false
+			if type(setclipboard) == "function" then
+				copied = pcall(setclipboard, reportText)
+			end
+			if type(writefile) == "function" then
+				saved = pcall(writefile, "dh_ap_telemetry.json", jsonText)
+			end
+			local note = (copied and "Copied report to clipboard" or "Saved log")
+				.. (saved and " + dh_ap_telemetry.json" or "")
+			DH.notify("Forensic Log Ready", note, 4)
+		end,
+	})
+	rightAP:AddButton({
+		Text = "Clear Telemetry Log",
+		Func = function()
+			Engine.resetStats()
+			DH.notify("Telemetry Cleared", "Stats & miss log reset.", 3)
+		end,
+	})
+	rightAP:AddButton({
+		Text = "Unload Script",
+		Func = function()
+			if type(DH.Unload) == "function" then DH.Unload() end
+		end,
+	})
+
+	DH.regCleanup(function()
+		pcall(function() Library:Unload() end)
+	end)
+end
+
+-- ============================================================================
+-- UNLOAD HANDLER & PUBLIC API EXPORT
+-- ============================================================================
+function DH.Unload()
+	if DH.Unloaded then return end
+	DH.Unloading = true
+	DH.Unloaded = true
+	for _, th in ipairs(DH.Threads) do pcall(task.cancel, th) end
+	for _, fn in ipairs(DH.Cleanups) do pcall(fn) end
+	for _, conn in ipairs(DH.Connections) do pcall(function() conn:Disconnect() end) end
+	table.clear(DH.Threads)
+	table.clear(DH.Cleanups)
+	table.clear(DH.Connections)
+end
+
+-- Expose clean SiL & debug handle on _G.DH_AP
+_G.DH_AP = {
+	Version    = DH.Version,
+	Config     = DH.Cfg,
+	Physics    = DH.Physics,
+	Adapter    = DH.Adapter,
+	Catalogs   = DH.Catalogs,
+	Geometry   = DH.Geometry,
+	Engine     = DH.Engine,
+	ESP        = DH.ESP,
+	Stats      = DH.Engine.Stats,
+	Unload     = DH.Unload,
+	SetSiLMode = function(enabled, stationaryDodge)
+		DH.SiLMode = enabled == true
+		DH.SiLStationaryDodge = stationaryDodge == true
+	end,
+	Counts     = {
+		attacks    = nAttacks,
+		counters   = nCounters,
+		nonThreats = nNonThreats,
+		packets    = nPackets,
+	},
+}
+
+-- Start engine & ESP immediately, then load UI asynchronously so Auto-Parry is active on frame 1!
+Engine.start()
+if DH.ESP then DH.ESP.start() end
+task.spawn(initUI)
+DH.notify("Demon Hunter AP v" .. DH.Version, ("Loaded (%d Attacks, %d VFX)"):format(nAttacks, nPackets), 4)

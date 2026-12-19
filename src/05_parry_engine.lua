@@ -1,0 +1,1195 @@
+-- ============================================================================
+-- FLUFFY (DEMON HUNTER) — 05 DUAL-CHANNEL AUTO-PARRY ENGINE
+-- Channel A: Multi-Animator AnimationTrack scheduler (T0 anchor, DidLoop, multiHits)
+-- Channel B: VFX & live-projectile 3D swept CPA tracker + Server Outcome Oracles
+-- ============================================================================
+local DH = rawget(_G, "__DH_AP_NS")
+assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 05_parry_engine.lua")
+
+local RunService  = DH.Services.RunService
+local HttpService = DH.Services.HttpService
+local LocalPlayer = DH.Services.LocalPlayer
+local Adapter     = DH.Adapter
+local Catalogs    = DH.Catalogs
+local Geometry    = DH.Geometry
+
+local Engine = {
+	Running           = false,
+	Stats             = {
+		parriesTriggered   = 0,
+		dodgesTriggered    = 0,
+		blocksTriggered    = 0,
+		feintsTriggered    = 0,
+		oracleParrySparks  = 0,
+		oracleBlockSparks  = 0,
+		oracleDodgeSmears  = 0,
+		unhandledHits      = 0,
+		countersSkipped    = 0,
+		nonThreatsSkipped  = 0,
+		lastActionText     = "Idle",
+		lastActionAt       = 0,
+		lastThreatName     = "None",
+	},
+	-- Forensic telemetry ring buffer (256 records) + dedicated miss forensics buffer (64 misses)
+	Telemetry         = { buf = {}, head = 0, count = 0, cap = 256 },
+	MissLog           = {},
+	_recentVfx        = {}, -- recent Channel B packets for miss attribution (last 16)
+	-- Active Channel A & B tracking tables
+	_instUid          = setmetatable({}, { __mode = "k" }),
+	_uidSeq           = 0,
+	_boundModels      = {}, -- uid -> { model, conns, animators = { [animator] = conns } }
+	_activeTracks     = {}, -- trackKey -> threat entry
+	_activePackets    = {}, -- packetId -> channel B threat entry
+	_liveProjs        = {}, -- projPart -> live projectile tracker
+	_windBalls        = {}, -- ownerModel -> { pos, vel, lastAt }
+	_counterUntil     = {}, -- uid -> os.clock() expiry
+	_feintBusy        = false,
+	_blockReleaseAt   = 0,
+	_emaLagDt         = 0.016,
+	_lastDefenseAt    = 0,
+	_lastDefenseKind  = "",
+	_hbConn           = nil,
+}
+
+local function getUid(inst)
+	if not inst then return 0 end
+	local u = Engine._instUid[inst]
+	if not u then
+		Engine._uidSeq += 1
+		u = Engine._uidSeq
+		Engine._instUid[inst] = u
+	end
+	return u
+end
+
+local function extractAnimId(track)
+	if not track then return nil end
+	local anim = track.Animation
+	if not anim then return nil end
+	local raw = tostring(anim.AnimationId or "")
+	return raw:match("(%d+)")
+end
+
+function Engine.recordEvent(ev)
+	local T = Engine.Telemetry
+	T.head = (T.head % T.cap) + 1
+	ev.t = math.floor(os.clock() * 1000) / 1000
+	T.buf[T.head] = ev
+	if T.count < T.cap then T.count += 1 end
+	if DH.Cfg.debugTelemetry then
+		print(("[DH_AP] %s | %s | rem=%.0fms | %s"):format(
+			tostring(ev.kind or "EV"),
+			tostring(ev.name or "?"),
+			tonumber(ev.remMs) or 0,
+			tostring(ev.note or "")
+		))
+	end
+end
+
+function Engine.getRecentEvents(n)
+	local T = Engine.Telemetry
+	local want = math.min(n or 40, T.count)
+	local out = {}
+	for i = 0, want - 1 do
+		local idx = ((T.head - 1 - i) % T.cap) + 1
+		if T.buf[idx] then out[#out + 1] = T.buf[idx] end
+	end
+	return out
+end
+
+function Engine.exportTelemetryJson()
+	return HttpService:JSONEncode({
+		version = DH.Version,
+		placeId = game.PlaceId,
+		placeVersion = game.PlaceVersion,
+		pingMs = math.floor(DH.getPingSec() * 1000),
+		stats = Engine.Stats,
+		misses = Engine.MissLog,
+		events = Engine.getRecentEvents(128),
+	})
+end
+
+function Engine.exportForensicReport()
+	local lines = {
+		("=== Demon Hunter AP v%s Forensic Telemetry (PV%d | Ping %dms) ==="):format(
+			DH.Version, game.PlaceVersion, math.floor(DH.getPingSec() * 1000)
+		),
+		("Stats: Parries=%d | Dodges=%d | Blocks=%d | Feints=%d | Sparks(P/B/D)=%d/%d/%d | Misses=%d"):format(
+			Engine.Stats.parriesTriggered,
+			Engine.Stats.dodgesTriggered,
+			Engine.Stats.blocksTriggered,
+			Engine.Stats.feintsTriggered,
+			Engine.Stats.oracleParrySparks,
+			Engine.Stats.oracleBlockSparks,
+			Engine.Stats.oracleDodgeSmears,
+			#Engine.MissLog
+		),
+	}
+	if #Engine.MissLog == 0 then
+		lines[#lines + 1] = "Misses: None recorded."
+	else
+		lines[#lines + 1] = "--- MISS FORENSICS (newest first) ---"
+		for i = #Engine.MissLog, math.max(1, #Engine.MissLog - 19), -1 do
+			local m = Engine.MissLog[i]
+			lines[#lines + 1] = ("[MISS #%d t=%.2f] flag=%s | ping=%dms | lastDef=%s(%dms ago) | state=%s"):format(
+				i, m.t or 0, tostring(m.flag), m.pingMs or 0, tostring(m.lastDefKind), m.sinceLastDefMs or -1, tostring(m.stateNote)
+			)
+			for _, en in ipairs(m.nearbyAnims or {}) do
+				lines[#lines + 1] = ("   enemy=%s wep=%s dist=%.1f(h=%.1f) ang=%.0fdeg | anim=%s tp=%.3f/%.3f spd=%.2f [%s]"):format(
+					tostring(en.enemy), tostring(en.weapon), en.dist or 0, en.hdist or 0, en.angDeg or 0,
+					tostring(en.animId), en.tp or 0, en.len or 0, en.spd or 1, tostring(en.status)
+				)
+			end
+			if m.recentVfx and #m.recentVfx > 0 then
+				local vnames = {}
+				for _, v in ipairs(m.recentVfx) do
+					vnames[#vnames + 1] = ("%s(%dms ago)"):format(tostring(v.name), v.ageMs or 0)
+				end
+				lines[#lines + 1] = "   recentVFX: " .. table.concat(vnames, ", ")
+			end
+		end
+	end
+	lines[#lines + 1] = "--- RECENT EVENTS (last 20) ---"
+	for _, ev in ipairs(Engine.getRecentEvents(20)) do
+		lines[#lines + 1] = ("t=%.2f | %s | %s | rem=%dms | %s"):format(
+			ev.t or 0, tostring(ev.kind), tostring(ev.name), tonumber(ev.remMs) or 0, tostring(ev.note or "")
+		)
+	end
+	return table.concat(lines, "\n")
+end
+
+local function isCategoryEnabled(cat)
+	local c = DH.Cfg
+	if cat == "weapon"      then return c.catWeapon end
+	if cat == "breathing"   then return c.catBreathing end
+	if cat == "bda"         then return c.catBda end
+	if cat == "boss"        then return c.catBoss end
+	if cat == "npc"         then return c.catNpc end
+	if cat == "vfx"         then return c.catVfx end
+	if cat == "projectiles" then return c.catProjectiles end
+	return true
+end
+
+-- Pure decision function (exposed for offline unit tests!)
+-- Returns: "parry" | "dodge" | "block" | nil
+function Engine.chooseAction(spec, defState, cfg)
+	cfg = cfg or DH.Cfg
+	if not defState or not defState.alive or defState.isStunned then
+		return nil
+	end
+	if defState.isParrying or defState.isDodging then
+		return nil -- already protected by active server frames!
+	end
+
+	local wantDodge = (spec.resp == "dodge")
+		or (cfg.avoidGuardbreak and (spec.unparryable or spec.guardbreak))
+		or (cfg.dodgeGrabs and spec.isGrab)
+
+	if wantDodge then
+		if defState.canDodge then return "dodge" end
+		-- Only fallback to block if the attack is actually blockable and not a guardbreak
+		if cfg.blockFallback and spec.blockable ~= false and (not spec.guardbreak) and defState.canBlock then
+			if (not cfg.avoidGuardbreak) or (defState.posturePct > cfg.lowPosturePct) then
+				return "block"
+			end
+		end
+		return nil
+	end
+
+	-- Standard parryable threat: Parry -> Dodge -> Block
+	if defState.canParry then
+		return "parry"
+	end
+	if defState.canDodge then
+		return "dodge"
+	end
+	if cfg.blockFallback and spec.blockable ~= false and defState.canBlock then
+		if (not cfg.avoidGuardbreak) or (defState.posturePct > cfg.lowPosturePct) then
+			return "block"
+		end
+	end
+	return nil
+end
+
+-- Computes total lead time (seconds before impact when input must be sent)
+-- Real server entities require full 2-way RTT (0.5*RTT anim download + 0.5*RTT input upload).
+-- Local client-side SiL dummies have 0ms anim download delay, so they use silDummyPingScale.
+function Engine.computeLeadSec(actionKind, isSwinging, isLocalDummy)
+	local cfg = DH.Cfg
+	local base = (actionKind == "dodge") and cfg.dodgeLeadBase or cfg.parryLeadBase
+	local rtt = DH.getPingSec()
+	local scale = isLocalDummy and (cfg.silDummyPingScale or 0.62) or (cfg.pingCompScale or 1.00)
+	local pingComp = math.min(rtt * scale, cfg.maxPingComp or 0.45)
+	local lagComp = math.clamp(Engine._emaLagDt * 1.25, 0.01, 0.08)
+	local bias = (tonumber(cfg.leadBiasMs) or 0) / 1000
+	local feintExtra = (isSwinging and cfg.feintOwnSwing) and (DH.Physics.feintBlockGap or 0.14) or 0
+	return math.clamp(base + pingComp + lagComp + bias + feintExtra, 0.05, 0.72)
+end
+
+-- Executes a defensive action (handles 2-layer mid-swing Feint and dynamic block hold)
+local function executeDefense(actionKind, threatName, remSec, threatOrigin, animId)
+	local now = os.clock()
+	local cfg = DH.Cfg
+	local def = Adapter.getDefenseState()
+	if not def.alive or def.isStunned then return false end
+
+	-- 2-layer mid-swing Feint before Block/Dodge
+	if cfg.feintOwnSwing and def.isSwinging and (not Engine._feintBusy) then
+		Engine._feintBusy = true
+		Engine.Stats.feintsTriggered += 1
+		Engine.recordEvent({
+			kind = "FEINT_BEFORE_" .. actionKind:upper(),
+			name = threatName,
+			animId = animId,
+			remMs = math.floor((remSec or 0) * 1000),
+		})
+		Adapter.tapFeintAsync(function(okFeint)
+			Engine._feintBusy = false
+			if not DH.isAlive() or not DH.Cfg.enabled then return end
+			local d2 = Adapter.getDefenseState()
+			if not d2.alive or d2.isStunned then return end
+			if actionKind == "dodge" then
+				if d2.canDodge then
+					Adapter.fireDodge(threatOrigin)
+					Engine.Stats.dodgesTriggered += 1
+					Engine._lastDefenseAt = os.clock()
+					Engine._lastDefenseKind = "dodge"
+				end
+			else
+				if Adapter.pressBlock() then
+					local rtt = DH.getPingSec()
+					local hold = math.clamp(cfg.minHoldSec + rtt * 0.35, cfg.minHoldSec, cfg.maxHoldSec)
+					Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, os.clock() + hold)
+					Engine.Stats.parriesTriggered += 1
+					Engine._lastDefenseAt = os.clock()
+					Engine._lastDefenseKind = "parry"
+				end
+			end
+		end)
+		return true
+	end
+
+	if actionKind == "dodge" then
+		local ok, dir = Adapter.fireDodge(threatOrigin)
+		if ok then
+			Engine.Stats.dodgesTriggered += 1
+			Engine.Stats.lastActionText = ("DODGE (%s) <- %s"):format(tostring(dir or "?"), tostring(threatName))
+			Engine.Stats.lastActionAt = now
+			Engine.Stats.lastThreatName = tostring(threatName)
+			Engine._lastDefenseAt = now
+			Engine._lastDefenseKind = "dodge"
+			Engine.recordEvent({
+				kind = "DODGE",
+				name = threatName,
+				animId = animId,
+				remMs = math.floor((remSec or 0) * 1000),
+				note = "dir=" .. tostring(dir),
+			})
+			return true
+		end
+		return false
+	else
+		local ok = Adapter.pressBlock()
+		if ok then
+			local rtt = DH.getPingSec()
+			local dynHold = math.clamp(cfg.minHoldSec + rtt * 0.35 + math.max(0, remSec or 0), cfg.minHoldSec, cfg.maxHoldSec)
+			Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, now + dynHold)
+			if actionKind == "parry" then
+				Engine.Stats.parriesTriggered += 1
+			else
+				Engine.Stats.blocksTriggered += 1
+			end
+			Engine.Stats.lastActionText = ("%s <- %s"):format(actionKind:upper(), tostring(threatName))
+			Engine.Stats.lastActionAt = now
+			Engine.Stats.lastThreatName = tostring(threatName)
+			Engine._lastDefenseAt = now
+			Engine._lastDefenseKind = actionKind
+			Engine.recordEvent({
+				kind = actionKind:upper(),
+				name = threatName,
+				animId = animId,
+				remMs = math.floor((remSec or 0) * 1000),
+				note = ("hold=%.0fms"):format(dynHold * 1000),
+			})
+			return true
+		end
+		return false
+	end
+end
+
+-- ============================================================================
+-- CHANNEL A: MULTI-ANIMATOR BINDER & ANIMATION TRACK SCHEDULER
+-- ============================================================================
+local function registerTrack(model, uid, track)
+	if not track or not model or not model.Parent then return end
+	if not Adapter.isHostile(model) then return end
+
+	local animId = extractAnimId(track)
+	if not animId or animId == "0" then return end
+
+	-- O(1) Counter Stance check
+	local counterSpec = Catalogs.COUNTER_STANCES[animId]
+	if counterSpec then
+		Engine._counterUntil[uid] = os.clock() + math.max(counterSpec.len or 1.5, 1.2)
+		Engine.Stats.countersSkipped += 1
+		Engine.recordEvent({ kind = "COUNTER_STANCE", name = counterSpec.name, animId = animId, remMs = 0 })
+		return
+	end
+
+	-- O(1) Non-Threat skip
+	if Catalogs.NON_THREATS[animId] then
+		Engine.Stats.nonThreatsSkipped += 1
+		return
+	end
+
+	local spec = Catalogs.ATTACKS[animId]
+	if not spec then return end
+	if not isCategoryEnabled(spec.cat) then return end
+
+	local key = tostring(uid) .. ":" .. tostring(animId) .. ":" .. tostring(track)
+	local now = os.clock()
+	local spd = math.max(track.Speed or 1, 0.05)
+	local tp = track.TimePosition or 0
+	local hits = spec.multiHits or { spec.hitAt }
+
+	local entry = {
+		key       = key,
+		uid       = uid,
+		model     = model,
+		track     = track,
+		animId    = animId,
+		spec      = spec,
+		hits      = hits,
+		fired     = {}, -- [hitIdx] = true
+		t0        = now - (tp / spd),
+		lastSpd   = spd,
+		loopCount = 0,
+		conns     = {},
+	}
+
+	-- Re-anchor cleanly on DidLoop for looping boss/barrage attacks
+	local okLoop, loopSig = pcall(function() return track.DidLoop end)
+	if okLoop and loopSig then
+		entry.conns[#entry.conns + 1] = loopSig:Connect(function()
+			entry.loopCount += 1
+			table.clear(entry.fired)
+			local s = math.max(track.Speed or 1, 0.05)
+			entry.t0 = os.clock() - ((track.TimePosition or 0) / s)
+			entry.lastSpd = s
+		end)
+	end
+
+	local okStop, stopSig = pcall(function() return track.Stopped end)
+	if okStop and stopSig then
+		entry.conns[#entry.conns + 1] = stopSig:Connect(function()
+			for _, c in ipairs(entry.conns) do pcall(function() c:Disconnect() end) end
+			Engine._activeTracks[key] = nil
+		end)
+	end
+
+	Engine._activeTracks[key] = entry
+end
+
+local function bindAnimator(model, uid, animator)
+	local rec = Engine._boundModels[uid]
+	if not rec or not animator or rec.animators[animator] then return end
+	local aconns = {}
+	rec.animators[animator] = aconns
+
+	-- Capture already-playing tracks immediately
+	local okPlay, tracks = pcall(function() return animator:GetPlayingAnimationTracks() end)
+	if okPlay and type(tracks) == "table" then
+		for _, tr in ipairs(tracks) do
+			registerTrack(model, uid, tr)
+		end
+	end
+
+	-- Listen for future animations
+	local okSig, sig = pcall(function() return animator.AnimationPlayed end)
+	if okSig and sig then
+		aconns[#aconns + 1] = sig:Connect(function(tr)
+			if DH.isAlive() and DH.Cfg.enabled then
+				registerTrack(model, uid, tr)
+			end
+		end)
+	end
+end
+
+local function unbindModel(model)
+	local uid = Engine._instUid[model]
+	if not uid then return end
+	local rec = Engine._boundModels[uid]
+	if not rec then return end
+	for _, c in ipairs(rec.conns) do pcall(function() c:Disconnect() end) end
+	for _, aconns in pairs(rec.animators) do
+		for _, c in ipairs(aconns) do pcall(function() c:Disconnect() end) end
+	end
+	Engine._boundModels[uid] = nil
+	Engine._counterUntil[uid] = nil
+	-- Purge active tracks belonging to this model
+	for k, e in pairs(Engine._activeTracks) do
+		if e.uid == uid then
+			for _, c in ipairs(e.conns) do pcall(function() c:Disconnect() end) end
+			Engine._activeTracks[k] = nil
+		end
+	end
+end
+
+local function bindModel(model)
+	if not model or not model:IsA("Model") or model == LocalPlayer.Character then return end
+	local uid = getUid(model)
+	if Engine._boundModels[uid] then return end
+
+	local rec = { model = model, conns = {}, animators = {} }
+	Engine._boundModels[uid] = rec
+
+	-- Scan ALL existing Animators & AnimationControllers (handles multi-animator boss rigs!)
+	for _, desc in ipairs(model:GetDescendants()) do
+		if desc:IsA("Animator") then
+			bindAnimator(model, uid, desc)
+		elseif desc:IsA("AnimationController") then
+			local an = desc:FindFirstChildOfClass("Animator")
+			if an then bindAnimator(model, uid, an) end
+		end
+	end
+
+	-- Catch dynamically spawned Animators / AnimationControllers (e.g. tentacles, dragons, weapon rigs)
+	rec.conns[#rec.conns + 1] = model.DescendantAdded:Connect(function(desc)
+		if not DH.isAlive() then return end
+		if desc:IsA("Animator") then
+			bindAnimator(model, uid, desc)
+		elseif desc:IsA("AnimationController") then
+			task.defer(function()
+				if desc.Parent then
+					local an = desc:FindFirstChildOfClass("Animator")
+					if an then bindAnimator(model, uid, an) end
+				end
+			end)
+		end
+	end)
+
+	rec.conns[#rec.conns + 1] = model.AncestryChanged:Connect(function(_, parent)
+		if not parent then unbindModel(model) end
+	end)
+end
+
+-- ============================================================================
+-- CHANNEL B: VFX PACKETS, LIVE PROJECTILES & REAL SERVER OUTCOME ORACLES
+-- ============================================================================
+local pktSeq = 0
+local function addPacketThreat(id, threat)
+	pktSeq += 1
+	local key = id and tostring(id) or ("pkt_" .. tostring(pktSeq))
+	threat.key = key
+	threat.fired = false
+	Engine._activePackets[key] = threat
+end
+
+local function handleVisualPacket(source, name, data)
+	if not DH.Cfg.enabled then return end
+	local myChar, myHrp = Adapter.getLocalCharacter()
+
+	-- Special remote: UpdateBallPos(owner, pos) for Wind-ball tracking
+	if source == "UpdateBallPos" then
+		local owner, pos = name, data
+		if typeof(owner) == "Instance" and owner ~= myChar and typeof(pos) == "Vector3" then
+			local now = os.clock()
+			local prev = Engine._windBalls[owner]
+			local vel = Vector3.zero
+			if prev and (now - prev.lastAt) > 0.005 and (now - prev.lastAt) < 0.5 then
+				vel = (pos - prev.pos) / (now - prev.lastAt)
+			end
+			Engine._windBalls[owner] = { pos = pos, vel = vel, lastAt = now, owner = owner }
+		end
+		return
+	end
+
+	-- Track recent visual packets for miss forensics (last 16 packets)
+	if source == "Effects" or source == "EffectLocal" then
+		local vname = tostring(name)
+		if vname ~= "Parry-Effect" and vname ~= "dodgeSmear" then
+			Engine._recentVfx[#Engine._recentVfx + 1] = { t = os.clock(), name = vname }
+			if #Engine._recentVfx > 16 then table.remove(Engine._recentVfx, 1) end
+		end
+	end
+
+	local pspec = Catalogs.PACKETS[tostring(name)]
+	if not pspec then return end
+	if type(data) ~= "table" then data = {} end
+
+	-- 1. Real Server Outcome Oracles
+	if pspec.kind == "oracle_parry" then
+		if data.character == myChar then
+			local st = tostring(data.state or "")
+			if st == "Parry" then
+				Engine.Stats.oracleParrySparks += 1
+				Engine.recordEvent({ kind = "ORACLE_PARRY_SPARK", name = Engine.Stats.lastThreatName, remMs = 0 })
+			elseif st == "Block" or st == "BlockWeapon" then
+				Engine.Stats.oracleBlockSparks += 1
+				Engine.recordEvent({ kind = "ORACLE_BLOCK_SPARK", name = Engine.Stats.lastThreatName, remMs = 0, note = st })
+			end
+		end
+		return
+	elseif pspec.kind == "oracle_dodge" then
+		if data.character == myChar then
+			Engine.Stats.oracleDodgeSmears += 1
+			Engine.recordEvent({ kind = "ORACLE_DODGE_SMEAR", name = Engine.Stats.lastThreatName, remMs = 0 })
+		end
+		return
+	elseif pspec.kind == "feint_cancel" then
+		return
+	elseif pspec.kind == "counter_fx" then
+		local ch = data.character
+		if typeof(ch) == "Instance" and ch ~= myChar then
+			if (not pspec.state) or (data.State == pspec.state) then
+				local uid = getUid(ch)
+				Engine._counterUntil[uid] = os.clock() + (pspec.duration or 1.8)
+				Engine.Stats.countersSkipped += 1
+			end
+		end
+		return
+	end
+
+	-- Respect category toggles
+	if pspec.cat and not isCategoryEnabled(pspec.cat) then return end
+
+	local caster = data.character or data.Character or data.owner or data.object
+	if typeof(caster) == "Instance" and caster == myChar then return end
+	if typeof(caster) == "Instance" and caster:IsA("Model") and not Adapter.isHostile(caster) then return end
+
+	local now = os.clock()
+	local stateVal = data.State or data.SkillType or data.action
+
+	-- Cancel support (ArrowBlast Cancel, Flame-Blast Cancel, enmuBallThrow detonate, Swamp End)
+	if pspec.cancelState and stateVal == pspec.cancelState then
+		local cid = pspec.idField and data[pspec.idField]
+		if cid and Engine._activePackets[tostring(cid)] then
+			Engine._activePackets[tostring(cid)] = nil
+		end
+		return
+	end
+	if pspec.cancelField and data[pspec.cancelField] == pspec.cancelVal then
+		local cid = pspec.idField and data[pspec.idField]
+		if cid and Engine._activePackets[tostring(cid)] then
+			Engine._activePackets[tostring(cid)] = nil
+		end
+		return
+	end
+	if pspec.state and stateVal ~= pspec.state then return end
+	if pspec.stateField and pspec.fireState and data[pspec.stateField] ~= pspec.fireState then return end
+
+	-- 2. Live BasePart server projectiles (Play-Ball, Sixfold-Temari, Log-Throw, Claw-Slash-Upgrade1, Flame-Blast, Kokushibo-Move)
+	if pspec.kind == "part_proj" then
+		local part = data[pspec.field]
+		if typeof(part) == "Instance" and part:IsA("ObjectValue") then part = part.Value end
+		if typeof(part) == "Instance" and part:IsA("BasePart") then
+			Engine._liveProjs[part] = {
+				part      = part,
+				lastPos   = part.Position,
+				lastAt    = now,
+				vel       = part.AssemblyLinearVelocity,
+				radius    = pspec.radius or 6.0,
+				resp      = pspec.resp or "parry",
+				label     = pspec.label or tostring(name),
+				fired     = false,
+				bornAt    = now,
+			}
+		end
+		return
+	end
+
+	-- 3. Tweened origin -> end projectiles (ArrowBlast, ArrowM1Blast, enmuBallThrow)
+	if pspec.kind == "tween_proj" then
+		local origCF = data[pspec.startField or "OriginCFrame"]
+		local endVal = data[pspec.endField or "EndCFrame"]
+		if not origCF or not endVal then return end
+		local p0 = typeof(origCF) == "CFrame" and origCF.Position or origCF
+		local p1 = typeof(endVal) == "CFrame" and endVal.Position or endVal
+		if typeof(p0) ~= "Vector3" or typeof(p1) ~= "Vector3" then return end
+
+		local dur = pspec.duration
+		if pspec.durField and tonumber(data[pspec.durField]) then
+			dur = tonumber(data[pspec.durField])
+		elseif pspec.intervalField and tonumber(data[pspec.intervalField]) then
+			dur = tonumber(data[pspec.intervalField]) * (pspec.steps or 10)
+		end
+		dur = math.clamp(dur or pspec.defaultDur or 0.45, 0.08, 3.0)
+		local vel = (p1 - p0) / dur
+		addPacketThreat(pspec.idField and data[pspec.idField], {
+			kind   = "proj_linear",
+			p0     = p0,
+			v0     = vel,
+			tStart = now,
+			tEnd   = now + dur,
+			radius = pspec.radius or 6.0,
+			spec   = { name = pspec.label, resp = pspec.resp or "parry", blockable = true },
+		})
+		return
+	end
+
+	-- 4. HeelCrush multi-ring ground eruptions (verified from LocalEffectModules/HeelCrush.luau)
+	if pspec.kind == "heel_rings" then
+		local positions = data.positions
+		local speed = tonumber(data.speed) or 0.25
+		if type(positions) == "table" then
+			for i, ring in ipairs(positions) do
+				if type(ring) == "table" then
+					local sum = Vector3.zero
+					local cnt = 0
+					for _, cf in ipairs(ring) do
+						local pt = typeof(cf) == "CFrame" and cf.Position or (typeof(cf) == "Vector3" and cf or nil)
+						if pt then sum += pt; cnt += 1 end
+					end
+					if cnt > 0 then
+						addPacketThreat(nil, {
+							kind    = "aoe_point",
+							pos     = sum / cnt,
+							tImpact = now + (i - 1) * speed + 0.14,
+							spec    = {
+								name = ("HeelCrush Ring %d"):format(i),
+								shape = "circle", reach = pspec.radius or 9.0, width = 18.0,
+								groundOnly = true, resp = pspec.resp or "dodge", blockable = true,
+							},
+						})
+					end
+				end
+			end
+		end
+		return
+	end
+
+	-- 5. Timed static-point AoE (iceShards, iceBuddha, Flame-Call, Nagi-Guardbreak, rockSwipe)
+	if pspec.kind == "timed_aoe" then
+		local pos = nil
+		if pspec.posField and typeof(data[pspec.posField]) == "Vector3" then
+			pos = data[pspec.posField]
+		elseif pspec.cfField and typeof(data[pspec.cfField]) == "CFrame" then
+			pos = data[pspec.cfField].Position
+		elseif typeof(caster) == "Instance" then
+			local hrp = caster:FindFirstChild("HumanoidRootPart")
+			if hrp then pos = hrp.Position end
+		end
+		if not pos then return end
+		local delaySec = (pspec.durField and tonumber(data[pspec.durField])) or pspec.hitAt or 0.45
+		addPacketThreat(nil, {
+			kind    = "aoe_point",
+			pos     = pos,
+			tImpact = now + delaySec,
+			spec    = {
+				name = pspec.label,
+				shape = "circle",
+				reach = pspec.radius or 16.0,
+				width = (pspec.radius or 16.0) * 2,
+				groundOnly = pspec.groundOnly == true,
+				unparryable = pspec.unparryable == true,
+				guardbreak = pspec.guardbreak == true,
+				resp = pspec.resp or "parry",
+				blockable = not pspec.guardbreak,
+			},
+		})
+		return
+	end
+
+	-- 6. Character-centered AoE (Full-AOE-Spin, Slam-Forward-Backward, Swamp-Spin, Swamp-Undertow)
+	if pspec.kind == "char_aoe" then
+		if typeof(caster) ~= "Instance" then return end
+		local hrp = caster:FindFirstChild("HumanoidRootPart")
+		if not hrp then return end
+		addPacketThreat(nil, {
+			kind    = "aoe_char",
+			caster  = caster,
+			tImpact = now + (pspec.hitAt or 0.28),
+			spec    = {
+				name = pspec.label,
+				shape = "circle",
+				reach = pspec.radius or 18.0,
+				width = (pspec.radius or 18.0) * 2,
+				groundOnly = pspec.groundOnly == true,
+				resp = pspec.resp or "parry",
+				blockable = true,
+			},
+		})
+		return
+	end
+
+	-- 7. Wind-ball start / detonate
+	if pspec.kind == "wind_ball" then
+		if data.SkillType == "WindBallDetonate" then
+			local pos = typeof(data.pos) == "CFrame" and data.pos.Position or data.pos
+			if typeof(pos) == "Vector3" then
+				addPacketThreat(nil, {
+					kind    = "aoe_point",
+					pos     = pos,
+					tImpact = now + 0.06,
+					spec    = { name = "WindBall Detonate", shape = "circle", reach = pspec.radius or 14.0, width = 28.0, resp = "parry", blockable = true },
+				})
+			end
+			if data.owner then Engine._windBalls[data.owner] = nil end
+		end
+		return
+	end
+
+	-- 8. Enmu Monster Boss exact server VFX timeline (verified from EnmuBoss.luau)
+	if pspec.kind == "enmu_boss" then
+		local act = data.action
+		local pos = typeof(data.position) == "Vector3" and data.position
+			or (typeof(data.object) == "Instance" and data.object.PrimaryPart and data.object.PrimaryPart.Position)
+		if not pos then return end
+		if act == "hand_punches" then
+			addPacketThreat(nil, { kind = "aoe_point", pos = pos, tImpact = now + 1.15, spec = { name = "Enmu Punch R", shape = "circle", reach = 42, width = 42, resp = "parry", blockable = true } })
+			addPacketThreat(nil, { kind = "aoe_point", pos = pos, tImpact = now + 1.60, spec = { name = "Enmu Punch L", shape = "circle", reach = 42, width = 42, resp = "parry", blockable = true } })
+		elseif act == "hand_smacks" then
+			addPacketThreat(nil, { kind = "aoe_point", pos = pos, tImpact = now + 2.25, spec = { name = "Enmu Hand Smacks", shape = "circle", reach = 44, width = 44, resp = "parry", blockable = true } })
+		elseif act == "hand_beam" then
+			addPacketThreat(nil, { kind = "aoe_point", pos = pos, tImpact = now + 1.50, spec = { name = "Enmu Hand Beam", shape = "circle", reach = 52, width = 52, resp = "parry", blockable = true } })
+		elseif act == "hand_spears" then
+			local delayS = (data.step == 1) and 1.65 or 0.40
+			addPacketThreat(nil, { kind = "aoe_point", pos = pos, tImpact = now + delayS, spec = { name = "Enmu Hand Spears", shape = "circle", reach = 18, width = 18, groundOnly = true, resp = "parry", blockable = true } })
+		end
+	end
+end
+
+-- ============================================================================
+-- MAIN HEARTBEAT EVALUATION LOOP (UNIFIED CHANNEL A + CHANNEL B)
+-- ============================================================================
+local function stepEngine(dt)
+	if not DH.isAlive() then return end
+
+	-- Rolling EMA low-FPS absorber
+	local clampedDt = math.clamp(dt or 0.016, 0.004, 0.15)
+	Engine._emaLagDt = Engine._emaLagDt * 0.85 + clampedDt * 0.15
+
+	Geometry.pruneDebugHitboxes()
+
+	local now = os.clock()
+
+	-- Dynamic block release timer
+	if Adapter.blockDesired and Engine._blockReleaseAt > 0 and now >= Engine._blockReleaseAt then
+		Engine._blockReleaseAt = 0
+		Adapter.releaseBlock()
+	end
+
+	if not DH.Cfg.enabled then return end
+
+	local myChar, myHrp, myHum = Adapter.getLocalCharacter()
+	if not myChar then return end
+	local myPos = myHrp.Position
+	local myVel = myHrp.AssemblyLinearVelocity
+	local defState = Adapter.getDefenseState()
+	local cfg = DH.Cfg
+
+	local bestCandidate = nil -- { rem, actionKind, name, originPos, animId, spec, originCF, reachMult, onFire }
+
+	-- ------------------------------------------------------------------------
+	-- 1. EVALUATE CHANNEL A (Active AnimationTracks)
+	-- ------------------------------------------------------------------------
+	for key, entry in pairs(Engine._activeTracks) do
+		local model = entry.model
+		local track = entry.track
+		if (not model) or (not model.Parent) or (not track) or (not track.IsPlaying) then
+			for _, c in ipairs(entry.conns) do pcall(function() c:Disconnect() end) end
+			Engine._activeTracks[key] = nil
+		else
+			local hrp = model:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				local distNow = (hrp.Position - myPos).Magnitude
+				if distNow <= cfg.maxTrackDist then
+					local spd = track.Speed or 1.0
+					local tp = track.TimePosition or 0
+					local trLen = track.Length or 0
+					-- Re-anchor T0 if track is still streaming (Length==0), speed changed, or TimePosition jumped (>140ms)
+					local estTp = (now - entry.t0) * math.max(spd, 0.05)
+					if trLen <= 0 then
+						entry.t0 = now
+						entry.lastSpd = math.max(spd, 0.05)
+					elseif spd >= 0.05 and (math.abs(spd - entry.lastSpd) > 0.04 or math.abs(estTp - tp) > 0.14) then
+						entry.t0 = now - (tp / spd)
+						entry.lastSpd = spd
+					end
+
+					if trLen > 0 then
+						local spec = entry.spec
+						local reachMult = spec.weaponScale and Adapter.resolveWeaponReachMult(model) or 1.0
+						local originVel = hrp.AssemblyLinearVelocity
+
+						for hitIdx, hitAt in ipairs(entry.hits) do
+							if not entry.fired[hitIdx] then
+								local rem = Geometry.computeTrackRemainingSec(tp, hitAt, spd, spec.len)
+								if rem ~= nil then
+									-- Also cross-check against T0 anchor to eliminate replication jitter
+									local remT0 = (entry.t0 + (hitAt / math.max(spd, 0.05))) - now
+									rem = math.min(rem, remT0 + 0.02)
+
+									local actionKind = Engine.chooseAction(spec, defState, cfg)
+									local isDummy = DH.SiLMode and (model:GetAttribute("__DH_SIL_DUMMY") == true)
+									local lead = Engine.computeLeadSec(actionKind or "parry", defState.isSwinging, isDummy)
+
+									if rem <= lead and rem >= -0.06 then
+										-- Predict positions at impact if enabled
+										local evalCF, evalMyPos = hrp.CFrame, myPos
+										if cfg.useVelPrediction and rem > 0 then
+											evalCF, evalMyPos = Geometry.predictPositions(hrp.CFrame, originVel, myPos, myVel, rem)
+										end
+										local inHb, _, reason = Geometry.evalHitbox(spec, evalCF, evalMyPos, cfg.rangePad, reachMult)
+										if inHb then
+											Geometry.drawDebugHitbox(spec, evalCF, cfg.rangePad, reachMult,
+												(actionKind == "dodge") and Color3.fromRGB(255, 190, 40) or Color3.fromRGB(255, 70, 70), 0.30)
+											if actionKind and ((not bestCandidate) or rem < bestCandidate.rem) then
+												bestCandidate = {
+													rem        = rem,
+													actionKind = actionKind,
+													name       = spec.name,
+													originPos  = evalCF.Position,
+													animId     = entry.animId,
+													onFire     = function() entry.fired[hitIdx] = true end,
+												}
+											elseif (not actionKind) and Adapter.blockDesired and spec.blockable ~= false and (not spec.guardbreak) then
+												-- Extend active hold for rapid multi-hit / 2v1 follow-up!
+												Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, now + 0.24)
+												entry.fired[hitIdx] = true
+											end
+										end
+									elseif rem < -0.06 then
+										entry.fired[hitIdx] = true
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- ------------------------------------------------------------------------
+	-- 2. EVALUATE CHANNEL B — LIVE BASEPART PROJECTILES
+	-- ------------------------------------------------------------------------
+	for part, p in pairs(Engine._liveProjs) do
+		local dead = (not part) or (not part.Parent)
+			or part:GetAttribute("RayHit") or part:GetAttribute("RayTerminated")
+			or ((now - p.bornAt) > 6.0)
+		if dead then
+			Engine._liveProjs[part] = nil
+		else
+			local curPos = part.Position
+			local dtP = now - p.lastAt
+			if dtP > 0.004 then
+				local instVel = (curPos - p.lastPos) / dtP
+				if instVel.Magnitude > 1.0 then
+					p.vel = (p.vel.Magnitude > 1.0) and p.vel:Lerp(instVel, 0.55) or instVel
+				elseif part.AssemblyLinearVelocity.Magnitude > 1.0 then
+					p.vel = part.AssemblyLinearVelocity
+				end
+				p.lastPos = curPos
+				p.lastAt = now
+			end
+			if (not p.fired) and p.vel.Magnitude > 4.0 then
+				local willHit, tEnter = Geometry.computeProjectileIntercept(curPos, p.vel, Vector3.zero, myPos, myVel, p.radius, 1.5)
+				if willHit and tEnter ~= nil then
+					local pspec = { name = p.label, resp = p.resp, blockable = true }
+					local actionKind = Engine.chooseAction(pspec, defState, cfg)
+					local lead = Engine.computeLeadSec(actionKind or "parry")
+					if tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
+						bestCandidate = {
+							rem        = tEnter,
+							actionKind = actionKind,
+							name       = p.label,
+							originPos  = curPos,
+							animId     = "PROJ",
+							onFire     = function() p.fired = true end,
+						}
+					end
+				end
+			end
+		end
+	end
+
+	-- ------------------------------------------------------------------------
+	-- 3. EVALUATE CHANNEL B — WIND BALLS & TIMED VFX / TWEEN PROJECTILES
+	-- ------------------------------------------------------------------------
+	for owner, wb in pairs(Engine._windBalls) do
+		if (now - wb.lastAt) > 1.2 or not owner.Parent then
+			Engine._windBalls[owner] = nil
+		elseif wb.vel.Magnitude > 3.0 then
+			local willHit, tEnter = Geometry.computeProjectileIntercept(wb.pos, wb.vel, Vector3.zero, myPos, myVel, 12.0, 1.0)
+			if willHit and tEnter ~= nil then
+				local pspec = { name = "Wind Ball", resp = "parry", blockable = true }
+				local actionKind = Engine.chooseAction(pspec, defState, cfg)
+				local lead = Engine.computeLeadSec(actionKind or "parry")
+				if tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
+					bestCandidate = {
+						rem        = tEnter,
+						actionKind = actionKind,
+						name       = "Wind Ball",
+						originPos  = wb.pos,
+						animId     = "VFX:Wind-ball",
+						onFire     = function() wb.lastAt = 0 end,
+					}
+				end
+			end
+		end
+	end
+
+	for key, pkt in pairs(Engine._activePackets) do
+		if pkt.fired then
+			Engine._activePackets[key] = nil
+		elseif pkt.kind == "proj_linear" then
+			if now > pkt.tEnd + 0.1 then
+				Engine._activePackets[key] = nil
+			else
+				local elapsed = math.max(0, now - pkt.tStart)
+				local curP = pkt.p0 + pkt.v0 * elapsed
+				local remFlight = math.max(0.05, pkt.tEnd - now)
+				local willHit, tEnter = Geometry.computeProjectileIntercept(curP, pkt.v0, Vector3.zero, myPos, myVel, pkt.radius, remFlight)
+				if willHit and tEnter ~= nil then
+					local actionKind = Engine.chooseAction(pkt.spec, defState, cfg)
+					local lead = Engine.computeLeadSec(actionKind or "parry")
+					if tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
+						bestCandidate = {
+							rem        = tEnter,
+							actionKind = actionKind,
+							name       = pkt.spec.name,
+							originPos  = curP,
+							animId     = "VFX:" .. tostring(pkt.spec.name),
+							onFire     = function() pkt.fired = true end,
+						}
+					end
+				end
+			end
+		elseif pkt.kind == "aoe_point" or pkt.kind == "aoe_char" then
+			local rem = pkt.tImpact - now
+			if rem < -0.10 then
+				Engine._activePackets[key] = nil
+			else
+				local originCF = nil
+				if pkt.kind == "aoe_point" then
+					originCF = CFrame.new(pkt.pos)
+				elseif pkt.caster and pkt.caster.Parent then
+					local chrp = pkt.caster:FindFirstChild("HumanoidRootPart")
+					if chrp then originCF = chrp.CFrame end
+				end
+				if originCF then
+					local actionKind = Engine.chooseAction(pkt.spec, defState, cfg)
+					local lead = Engine.computeLeadSec(actionKind or "parry")
+					if rem <= lead then
+						local inHb = Geometry.evalHitbox(pkt.spec, originCF, myPos, cfg.rangePad, 1.0)
+						if inHb then
+							Geometry.drawDebugHitbox(pkt.spec, originCF, cfg.rangePad, 1.0, Color3.fromRGB(80, 210, 255), 0.30)
+							if actionKind and ((not bestCandidate) or rem < bestCandidate.rem) then
+								bestCandidate = {
+									rem        = rem,
+									actionKind = actionKind,
+									name       = pkt.spec.name,
+									originPos  = originCF.Position,
+									animId     = "VFX:" .. tostring(pkt.spec.name),
+									onFire     = function() pkt.fired = true end,
+								}
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- ------------------------------------------------------------------------
+	-- 4. FIRE EARLIEST URGENT DEFENSE ACTION
+	-- ------------------------------------------------------------------------
+	if bestCandidate then
+		if executeDefense(bestCandidate.actionKind, bestCandidate.name, bestCandidate.rem, bestCandidate.originPos, bestCandidate.animId) then
+			if bestCandidate.onFire then bestCandidate.onFire() end
+		end
+	end
+end
+
+-- ============================================================================
+-- ENGINE START / STOP & LIVE SiL API
+-- ============================================================================
+function Engine.start()
+	if Engine.Running then return end
+	Engine.Running = true
+
+	-- Captures full forensic snapshot whenever LocalPlayer takes a Hit / Stun / Guardbreak
+	local function captureMissForensics(flagName)
+		local now = os.clock()
+		local sinceDefMs = Engine._lastDefenseAt > 0 and math.floor((now - Engine._lastDefenseAt) * 1000) or -1
+		local def = Adapter.getDefenseState()
+		local myChar, myHrp = Adapter.getLocalCharacter()
+		local nearby = {}
+
+		if myHrp then
+			local myPos = myHrp.Position
+			local live = Adapter.getEntityFolder()
+			if live then
+				for _, m in ipairs(live:GetChildren()) do
+					if m:IsA("Model") and m ~= myChar then
+						local hrp = m:FindFirstChild("HumanoidRootPart")
+						if hrp then
+							local delta = myPos - hrp.Position
+							local dist = delta.Magnitude
+							if dist <= 48 then
+								local horiz = Vector3.new(delta.X, 0, delta.Z)
+								local hdist = horiz.Magnitude
+								local look = hrp.CFrame.LookVector
+								local fwd = Vector3.new(look.X, 0, look.Z)
+								local angDeg = 0
+								if hdist > 0.05 and fwd.Magnitude > 0.05 then
+									angDeg = math.deg(math.acos(math.clamp(horiz.Unit:Dot(fwd.Unit), -1, 1)))
+								end
+								local wep = Adapter.resolveWeaponStyle(m)
+								for _, desc in ipairs(m:GetDescendants()) do
+									if desc:IsA("Animator") then
+										local okT, trs = pcall(function() return desc:GetPlayingAnimationTracks() end)
+										if okT and type(trs) == "table" then
+											for _, tr in ipairs(trs) do
+												local aid = extractAnimId(tr)
+												if aid and aid ~= "0" then
+													local status = "UNKNOWN"
+													local sp = Catalogs.ATTACKS[aid]
+													if sp then
+														status = ("ATTACK:%s(hit=%.3f,r=%.1f,%s)"):format(sp.name, sp.hitAt, sp.reach, sp.shape)
+													elseif Catalogs.COUNTER_STANCES[aid] then
+														status = "COUNTER:" .. Catalogs.COUNTER_STANCES[aid].name
+													elseif Catalogs.NON_THREATS[aid] then
+														status = "NON_THREAT"
+													end
+													if status ~= "NON_THREAT" or dist <= 18 then
+														nearby[#nearby + 1] = {
+															enemy  = m.Name,
+															weapon = wep,
+															dist   = math.floor(dist * 10) / 10,
+															hdist  = math.floor(hdist * 10) / 10,
+															angDeg = math.floor(angDeg),
+															animId = aid,
+															tp     = math.floor((tr.TimePosition or 0) * 1000) / 1000,
+															len    = math.floor((tr.Length or 0) * 1000) / 1000,
+															spd    = math.floor((tr.Speed or 1) * 100) / 100,
+															status = status,
+														}
+													end
+												end
+											end
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		local vfxSnap = {}
+		for i = #Engine._recentVfx, 1, -1 do
+			local rv = Engine._recentVfx[i]
+			local ageMs = math.floor((now - rv.t) * 1000)
+			if ageMs <= 2500 and #vfxSnap < 6 then
+				vfxSnap[#vfxSnap + 1] = { name = rv.name, ageMs = ageMs }
+			end
+		end
+
+		local stateNote = ("P=%s B=%s D=%s Sw=%s Post=%.0f%%"):format(
+			tostring(def.isParrying), tostring(def.isBlocking), tostring(def.isDodging),
+			tostring(def.isSwinging), (def.posturePct or 0) * 100
+		)
+		local rec = {
+			t              = math.floor(now * 100) / 100,
+			flag           = tostring(flagName),
+			pingMs         = math.floor(DH.getPingSec() * 1000),
+			sinceLastDefMs = sinceDefMs,
+			lastDefKind    = tostring(Engine._lastDefenseKind or "none"),
+			lastThreatName = tostring(Engine.Stats.lastThreatName or "None"),
+			stateNote      = stateNote,
+			nearbyAnims    = nearby,
+			recentVfx      = vfxSnap,
+		}
+		Engine.MissLog[#Engine.MissLog + 1] = rec
+		if #Engine.MissLog > 64 then table.remove(Engine.MissLog, 1) end
+
+		if DH.Cfg.debugTelemetry then
+			local topAnim = nearby[1] and ("%s(%s tp=%.2f/%.2f dist=%.1f)"):format(
+				nearby[1].animId, nearby[1].status, nearby[1].tp, nearby[1].len, nearby[1].dist
+			) or "none"
+			warn(("[DH_AP MISS] %s | ping=%dms | lastDef=%s(%dms ago) | %s | top=%s"):format(
+				rec.flag, rec.pingMs, rec.lastDefKind, rec.sinceLastDefMs, stateNote, topAnim
+			))
+		end
+	end
+
+	-- Bind Real Server Oracle
+	Adapter.bindServerOracle(function(kind, name, extra)
+		if kind == "DAMAGE_FLAG" then
+			local sinceDef = os.clock() - Engine._lastDefenseAt
+			Engine.Stats.unhandledHits += 1
+			Engine.recordEvent({ kind = "UNHANDLED_HIT", name = tostring(name), remMs = math.floor(sinceDef * 1000) })
+			captureMissForensics(name)
+		else
+			Engine.recordEvent({ kind = "ORACLE_" .. tostring(kind), name = tostring(name), remMs = 0, note = tostring(extra or "") })
+		end
+	end)
+
+	-- Bind Channel B Visual Packets
+	Adapter.bindVisualPackets(handleVisualPacket)
+
+	-- Bind all existing & future models in Workspace.Live
+	local liveFolder = Adapter.getEntityFolder()
+	if liveFolder then
+		for _, ch in ipairs(liveFolder:GetChildren()) do
+			bindModel(ch)
+		end
+		DH.regConn(liveFolder.ChildAdded:Connect(function(ch)
+			if DH.isAlive() then bindModel(ch) end
+		end))
+		DH.regConn(liveFolder.ChildRemoved:Connect(function(ch)
+			unbindModel(ch)
+		end))
+	end
+
+	Engine._hbConn = DH.regConn(RunService.Heartbeat:Connect(stepEngine))
+
+	DH.regCleanup(function()
+		Engine.Running = false
+		for _, rec in pairs(Engine._boundModels) do
+			for _, c in ipairs(rec.conns) do pcall(function() c:Disconnect() end) end
+			for _, aconns in pairs(rec.animators) do
+				for _, c in ipairs(aconns) do pcall(function() c:Disconnect() end) end
+			end
+		end
+		table.clear(Engine._boundModels)
+		for _, e in pairs(Engine._activeTracks) do
+			for _, c in ipairs(e.conns) do pcall(function() c:Disconnect() end) end
+		end
+		table.clear(Engine._activeTracks)
+		table.clear(Engine._activePackets)
+		table.clear(Engine._liveProjs)
+		table.clear(Engine._windBalls)
+	end)
+end
+
+-- Public helper for Live SiL Harness: inject a Channel B packet directly or bind a dummy rig
+function Engine.injectPacket(source, name, data)
+	handleVisualPacket(source or "Effects", name, data)
+end
+
+function Engine.bindDummy(model)
+	bindModel(model)
+end
+
+function Engine.unbindDummy(model)
+	unbindModel(model)
+end
+
+function Engine.resetStats()
+	for k, v in pairs(Engine.Stats) do
+		if type(v) == "number" then Engine.Stats[k] = 0 end
+	end
+	table.clear(Engine.MissLog)
+	table.clear(Engine._recentVfx)
+	Engine.Stats.lastActionText = "Idle"
+	Engine.Stats.lastThreatName = "None"
+	table.clear(Engine.Telemetry.buf)
+	Engine.Telemetry.head = 0
+	Engine.Telemetry.count = 0
+end
+
+DH.Engine = Engine

@@ -1,0 +1,632 @@
+-- ============================================================================
+-- FLUFFY (DEMON HUNTER) — 02 GAME ADAPTER (SERVER STATE, INPUTS & ORACLES)
+-- Decouples Demon Hunter remotes/character flags from the universal parry engine.
+-- Every remote name and character flag verified on Tokyo PlaceVersion 1869.
+-- ============================================================================
+local DH = rawget(_G, "__DH_AP_NS")
+assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 02_game_adapter.lua")
+
+local Players           = DH.Services.Players
+local Workspace         = DH.Services.Workspace
+local ReplicatedStorage = DH.Services.ReplicatedStorage
+local LocalPlayer       = DH.Services.LocalPlayer
+
+local EVENTS       = ReplicatedStorage:WaitForChild("EVENTS", 10)
+local BlockRemote  = EVENTS and EVENTS:FindFirstChild("Block")
+local FeintRemote  = EVENTS and EVENTS:FindFirstChild("Feint")
+local PlayerEvents = EVENTS and EVENTS:FindFirstChild("playerEvents")
+local DashRemote   = PlayerEvents and PlayerEvents:FindFirstChild("dash")
+local EffectsRem   = EVENTS and EVENTS:FindFirstChild("Effects")
+local EffectLocal  = EVENTS and EVENTS:FindFirstChild("EffectLocal")
+local UpdateBall   = EVENTS and EVENTS:FindFirstChild("UpdateBallPos")
+local FruitFXRem   = EVENTS and EVENTS:FindFirstChild("FruitFX")
+
+local Adapter = {
+	blockDesired           = false,
+	lastBlockSendAt        = 0,
+	lastBlockPressSendAt   = 0,
+	lastBlockReleaseSendAt = 0,
+	lastParryStartAt       = 0,
+	lastParryEndAt         = 0,
+	lastBlockReleaseAt     = 0,
+	lastDodgeSendAt        = 0,
+	lastFeintSendAt        = 0,
+	lastM1FireAt           = 0,
+	lastLocalAttackAt      = 0,
+	serverParryActive      = false,
+	serverBlockActive      = false,
+	serverDodgeActive      = false,
+	_pressInFlight         = false,
+	_releaseInFlight       = false,
+	_oracleCb              = nil,
+	_charConns             = {},
+	_boundChar             = nil,
+	_watchdogRunning       = false,
+}
+
+function Adapter.getLocalCharacter()
+	local char = LocalPlayer.Character
+	if not char or not char.Parent then return nil, nil, nil end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hum or hum.Health <= 0 then return nil, nil, nil end
+	return char, hrp, hum
+end
+
+function Adapter.getEntityFolder()
+	return Workspace:FindFirstChild("Live")
+end
+
+-- Mirrors ReplicatedStorage/Info/Combat.luau:GetStyleNameFromCharacter + Weapons.luau
+function Adapter.resolveWeaponStyle(model)
+	if not model or not model.Parent then return "Katana" end
+	-- Check ForceCombatStyle overrides first
+	local hi, lo = nil, nil
+	for _, ch in ipairs(model:GetChildren()) do
+		if ch.Name == "ForceCombatStyle" and ch:IsA("StringValue") then
+			if ch:GetAttribute("LowPriority") then
+				lo = lo or ch.Value
+			elseif not hi then
+				hi = ch.Value
+			end
+		end
+	end
+	if hi or lo then return hi or lo end
+
+	local race = model:GetAttribute("Race")
+	local isHuman = (race == "Human")
+	local hybrid = (not isHuman) and (model:GetAttribute("Hybrid") == true)
+	local breath = model:GetAttribute("Breath")
+	local variant = model:GetAttribute("WeaponVariantEnabled") and model:GetAttribute("WeaponVariant")
+
+	if model:GetAttribute("Heavenly") then return "Fist" end
+
+	if isHuman or hybrid then
+		if (hybrid and model:GetAttribute("DemonFinalSelection") ~= true)
+			or (not hybrid and model:GetAttribute("FinalSelection") ~= true) then
+			return "Bokken"
+		end
+		if breath == "Stone" then return "Axe and Flail" end
+		if breath == "Love" then return "Whip Blade" end
+		if breath == "Breathless" then return "Tanto and Shotgun" end
+		if type(variant) == "string" and variant ~= "" then return variant end
+		if breath == "Beast" then return "Dual Katanas" end
+		if breath == "Sound" then return "Dual Chained Cleavers" end
+		if breath == "Insect" then return "Stinger Katana" end
+		return "Katana"
+	end
+
+	local bda = model:FindFirstChild("StyleBDALoaded")
+	if bda and bda:IsA("StringValue") and bda.Value ~= "" then
+		if bda.Value == "Hairo" and model:FindFirstChild("HairoForm") then
+			return "HairoForm"
+		end
+		return bda.Value
+	end
+	return "Fist"
+end
+
+function Adapter.resolveWeaponReachMult(model)
+	if not DH.Cfg.useWeaponScale then return 1.0 end
+	local style = Adapter.resolveWeaponStyle(model)
+	local tbl = DH.Catalogs and DH.Catalogs.WEAPON_REACH_MULT
+	return (tbl and tbl[style]) or 1.0
+end
+
+-- Mirrors Info/Combat.luau:ValidateTarget + SharedFunctions/CanBeHit + PvPShieldBlocks
+function Adapter.isHostile(model)
+	local myChar = LocalPlayer.Character
+	if not model or not myChar or model == myChar or not model.Parent then return false end
+	if not model:IsA("Model") then return false end
+
+	-- Allow Live SiL test dummy when explicitly flagged & SiLMode is active
+	if DH.SiLMode and model:GetAttribute("__DH_SIL_DUMMY") == true then
+		return true
+	end
+
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	local hrp = model:FindFirstChild("HumanoidRootPart")
+	if not hum or not hrp or hum.Health <= 0 then return false end
+
+	-- Non-combat / protected attributes from CanBeHit.luau
+	if model:GetAttribute("NoTarget") or model:GetAttribute("STATIC_NPC") or model:FindFirstChild("Forcefield") then
+		return false
+	end
+
+	-- Gauntlet arena isolation (Combat.luau:152-161)
+	local myArena = myChar:GetAttribute("GauntletArena")
+	local thArena = model:GetAttribute("GauntletArena")
+	if (myArena or thArena) and myArena ~= thArena then
+		return false
+	end
+
+	-- Friendly NPC check (Combat.luau:163-172)
+	local friendlyRace = model:GetAttribute("FriendlyToRace")
+	local myRace = myChar:GetAttribute("Race")
+	if friendlyRace and myRace and friendlyRace == myRace then
+		return false
+	end
+
+	-- PvP shield check between players (PvPShieldBlocks.luau)
+	local otherPlr = Players:GetPlayerFromCharacter(model)
+	if otherPlr then
+		if not Workspace:GetAttribute("PvPShieldDisabled") then
+			local myShield = LocalPlayer:GetAttribute("PvPShield") == true and not LocalPlayer:GetAttribute("PvPShieldPaused")
+			local otShield = otherPlr:GetAttribute("PvPShield") == true and not otherPlr:GetAttribute("PvPShieldPaused")
+			if (myShield or otShield) and not myChar:GetAttribute("battling") and not myArena then
+				return false
+			end
+		end
+		if DH.Cfg.ignoreSameRace and myRace and model:GetAttribute("Race") == myRace then
+			return false
+		end
+	end
+
+	return true
+end
+
+-- Reads REAL live server-replicated defense state from LocalPlayer.Character
+function Adapter.getDefenseState()
+	local now = os.clock()
+	local char, hrp, hum = Adapter.getLocalCharacter()
+	if not char then
+		return {
+			alive = false, canParry = false, canDodge = false, canBlock = false,
+			isParrying = false, isBlocking = false, isDodging = false,
+			isStunned = true, isSwinging = false, canFeintNow = false,
+			posture = 0, postureMax = 150, posturePct = 0,
+		}
+	end
+
+	local isParrying  = char:FindFirstChild("Parry") ~= nil
+	local isPingParry = char:FindFirstChild("PingParry") ~= nil
+	local isBlocking  = char:FindFirstChild("Blocking") ~= nil
+	local isDodging   = (char:FindFirstChild("Dodge") ~= nil) or (char:FindFirstChild("BigDodge") ~= nil)
+	local hasNLCD     = char:FindFirstChild("NLCDSABL") ~= nil
+
+	-- Stun / lock states verified from SharedFunctions/IsNotStunned.luau & LaunchGuard.luau
+	local isStunned = (char:FindFirstChild("Stun") ~= nil)
+		or (char:FindFirstChild("Ragdoll") ~= nil)
+		or (char:FindFirstChild("Grabbed") ~= nil)
+		or (char:FindFirstChild("PauseCharacter") ~= nil)
+		or (char:FindFirstChild("Disabled") ~= nil)
+		or (char:FindFirstChild("Guardbreak") ~= nil)
+		or hum.Sit
+
+	-- Swinging state: Layer 1 (_G.MySwingingState BoolValue + feintTrigger/feintMove) + Layer 2 (recent local M1)
+	local states = char:FindFirstChild("States")
+	local swingBool = nil
+	if _G.MySwingingState and states then
+		local sv = states:FindFirstChild(_G.MySwingingState)
+		if sv and sv:IsA("BoolValue") then swingBool = sv.Value end
+	end
+	local hasFeintTrig = (char:FindFirstChild("feintTrigger") ~= nil) or (char:FindFirstChild("feintMove") ~= nil)
+	local hasFeintCD   = char:FindFirstChild("FeintCD") ~= nil
+	local isSwinging   = (swingBool == true)
+		or hasFeintTrig
+		or ((now - Adapter.lastM1FireAt) < 0.35)
+		or ((now - Adapter.lastLocalAttackAt) < 0.45)
+	local canFeintNow  = hasFeintTrig and (not hasFeintCD)
+
+	-- Posture DoubleConstrainedValue (0..150; full=150, drains toward 0 on hits)
+	local postObj = char:FindFirstChild("Posture")
+	local posture = postObj and postObj.Value or 150
+	local postureMax = (postObj and postObj.MaxValue and postObj.MaxValue > 0) and postObj.MaxValue or 150
+	local posturePct = math.clamp(posture / postureMax, 0, 1)
+
+	local phys = DH.Physics
+	local inFlightWin = DH.getPingSec() * 1.45 + 0.16
+	local pressInFlight   = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
+	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
+	if Adapter._pressInFlight and not pressInFlight then Adapter._pressInFlight = false end
+	if Adapter._releaseInFlight and not releaseInFlight then Adapter._releaseInFlight = false end
+
+	local parryReady = (not isStunned)
+		and (not isBlocking)
+		and (not hasNLCD)
+		and (not pressInFlight)
+		and (not releaseInFlight)
+		and ((now - Adapter.lastParryStartAt) >= phys.parryCooldown)
+		and ((now - Adapter.lastBlockReleaseAt) >= phys.nlcdPostRelease)
+
+	local blockReady = (not isStunned)
+		and (not isBlocking)
+		and (not hasNLCD)
+		and (not pressInFlight)
+		and (not releaseInFlight)
+
+	-- Dash check mirroring MovementController/CanDash.luau (note: Blocking is allowed!)
+	local noDash = (char:FindFirstChild("isDashing") ~= nil and char:FindFirstChild("dashcdreset") == nil)
+		or (char:FindFirstChild("NoDash") ~= nil)
+		or (char:FindFirstChild("Floating") ~= nil)
+		or (char:FindFirstChild("MovementImpaired") ~= nil)
+		or (char:FindFirstChild("Bogged") ~= nil)
+	local dodgeReady = (not isStunned)
+		and (not isDodging)
+		and (not noDash)
+		and ((now - Adapter.lastDodgeSendAt) >= phys.dodgeCooldown)
+
+	return {
+		alive        = true,
+		char         = char,
+		hrp          = hrp,
+		hum          = hum,
+		isParrying   = isParrying or isPingParry,
+		isCoreParry  = isParrying,
+		isBlocking   = isBlocking,
+		isDodging    = isDodging,
+		isStunned    = isStunned,
+		isUsingSkill = char:FindFirstChild("UsingSkill") ~= nil,
+		isSwinging   = isSwinging,
+		canFeintNow  = canFeintNow,
+		posture      = posture,
+		postureMax   = postureMax,
+		posturePct   = posturePct,
+		canParry     = parryReady,
+		canBlock     = blockReady,
+		canDodge     = dodgeReady,
+	}
+end
+
+-- Toggle-safe Block/Parry PRESS (never double-fires into an unintended release)
+function Adapter.pressBlock()
+	if not BlockRemote then return false end
+	local char = LocalPlayer.Character
+	if not char then return false end
+	local now = os.clock()
+	local inFlightWin = DH.getPingSec() * 1.45 + 0.16
+	local pressInFlight = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
+	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
+
+	-- Already pressing (in-flight) -> do not double-toggle
+	if pressInFlight then
+		Adapter.blockDesired = true
+		return true
+	end
+	-- Already blocking on server and NOT releasing -> stay blocking
+	if char:FindFirstChild("Blocking") and not releaseInFlight then
+		Adapter.blockDesired = true
+		return true
+	end
+	Adapter.blockDesired = true
+	Adapter._pressInFlight = true
+	Adapter._releaseInFlight = false
+	Adapter.lastBlockPressSendAt = now
+	Adapter.lastBlockSendAt = now
+	Adapter.lastParryStartAt = now
+	BlockRemote:FireServer()
+	return true
+end
+
+-- Toggle-safe Block RELEASE with in-flight guard & anti-stuck watchdog
+function Adapter.releaseBlock()
+	if not BlockRemote then return false end
+	Adapter.blockDesired = false
+	local char = LocalPlayer.Character
+	if not char then return false end
+	local now = os.clock()
+	local inFlightWin = DH.getPingSec() * 1.45 + 0.16
+	local pressInFlight = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
+	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
+
+	-- Guard against sending a second toggle while our release is already in flight over RTT!
+	if releaseInFlight then
+		return true
+	end
+
+	if char:FindFirstChild("Blocking") then
+		Adapter._releaseInFlight = true
+		Adapter._pressInFlight = false
+		Adapter.lastBlockReleaseAt = now
+		Adapter.lastBlockReleaseSendAt = now
+		Adapter.lastBlockSendAt = now
+		BlockRemote:FireServer()
+	elseif pressInFlight then
+		-- Press is still in-flight to server! Schedule a single watchdog release once Blocking lands.
+		if not Adapter._watchdogRunning then
+			Adapter._watchdogRunning = true
+			task.spawn(function()
+				local deadline = os.clock() + DH.getPingSec() * 1.6 + 0.28
+				while DH.isAlive() and (not Adapter.blockDesired) and os.clock() < deadline do
+					local c = LocalPlayer.Character
+					if c and c:FindFirstChild("Blocking") and (not Adapter._releaseInFlight) then
+						local tNow = os.clock()
+						Adapter._releaseInFlight = true
+						Adapter._pressInFlight = false
+						Adapter.lastBlockReleaseAt = tNow
+						Adapter.lastBlockReleaseSendAt = tNow
+						Adapter.lastBlockSendAt = tNow
+						BlockRemote:FireServer()
+						break
+					end
+					task.wait(0.025)
+				end
+				Adapter._watchdogRunning = false
+			end)
+		end
+	end
+	return true
+end
+
+-- 4-way raycast safe dodge direction solver (avoids walls, SnakeSuper barriers, and cliffs)
+function Adapter.solveRollDirection(hrp, threatOrigin)
+	local cf = hrp.CFrame
+	local dirs = {
+		{ name = "Right", vec = cf.RightVector },
+		{ name = "Left",  vec = -cf.RightVector },
+		{ name = "Back",  vec = -cf.LookVector },
+		{ name = "Front", vec = cf.LookVector },
+	}
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.RespectCanCollide = true
+	local excl = {}
+	for _, n in ipairs({ "Live", "Thrown", "Heads" }) do
+		local f = Workspace:FindFirstChild(n)
+		if f then excl[#excl + 1] = f end
+	end
+	rp.FilterDescendantsInstances = excl
+
+	-- Compute horizontal vector away from threat
+	local away = Vector3.zero
+	if threatOrigin then
+		local d = hrp.Position - threatOrigin
+		d = Vector3.new(d.X, 0, d.Z)
+		if d.Magnitude > 0.1 then away = d.Unit end
+	end
+
+	local bestName, bestScore = "Right", -1e9
+	local probeDist = 14.0
+	for _, entry in ipairs(dirs) do
+		local hvec = Vector3.new(entry.vec.X, 0, entry.vec.Z)
+		if hvec.Magnitude > 0.01 then
+			hvec = hvec.Unit
+			local wallHit = Workspace:Raycast(hrp.Position, hvec * probeDist, rp)
+			local clearDist = wallHit and wallHit.Distance or probeDist
+			-- Check ground at destination to avoid rolling off cliffs (skip check in Sky-Arena if needed)
+			local dest = hrp.Position + hvec * math.min(clearDist - 1.0, 10.0)
+			local groundHit = Workspace:Raycast(dest + Vector3.new(0, 2, 0), Vector3.new(0, -18, 0), rp)
+			local groundBonus = groundHit and 4.0 or -3.0
+			-- Prefer lateral or away from threat; penalize rolling directly into attacker
+			local alignScore = 0
+			if away.Magnitude > 0.1 then
+				local dot = hvec:Dot(away)
+				if dot > 0.25 then alignScore = 5.0
+				elseif dot > -0.35 then alignScore = 6.5 -- perpendicular strafe is strongest!
+				else alignScore = -4.0 end
+			end
+			local score = clearDist + groundBonus + alignScore
+			if score > bestScore then
+				bestScore = score
+				bestName = entry.name
+			end
+		end
+	end
+	return bestName
+end
+
+-- Fires real server Dash/Dodge remote + gentle physical BodyVelocity (never violates LaunchGuard 600 cap)
+function Adapter.fireDodge(threatOrigin, forcedDir)
+	if not DashRemote then return false, nil end
+	local char, hrp, hum = Adapter.getLocalCharacter()
+	if not char then return false, nil end
+
+	local phys = DH.Physics
+	local dirName = forcedDir or Adapter.solveRollDirection(hrp, threatOrigin)
+	local dashLen = phys.dashLength
+	local wasBlocking = (char:FindFirstChild("Blocking") ~= nil) or Adapter.blockDesired
+
+	Adapter.lastDodgeSendAt = os.clock()
+	DashRemote:FireServer(dirName, dashLen)
+
+	-- Apply matching physical dash impulse (capped well below LaunchGuard 600 limit)
+	-- Skip physical BodyVelocity in SiL mode if caller requests stationary oracle testing
+	if not (DH.SiLMode and DH.SiLStationaryDodge) then
+		local dirVec = ({
+			Front = hrp.CFrame.LookVector,
+			Back  = -hrp.CFrame.LookVector,
+			Left  = -hrp.CFrame.RightVector,
+			Right = hrp.CFrame.RightVector,
+		})[dirName] or hrp.CFrame.RightVector
+		local flat = Vector3.new(dirVec.X, 0, dirVec.Z)
+		if flat.Magnitude > 0.01 then flat = flat.Unit end
+
+		local oldBv = hrp:FindFirstChild("dashvelocity")
+		if oldBv then pcall(function() oldBv:Destroy() end) end
+
+		local bv = Instance.new("BodyVelocity")
+		bv.Name = "dashvelocity"
+		bv.MaxForce = Vector3.new(60000, 0, 60000)
+		bv.Velocity = flat * math.min(phys.dashSpeed, phys.maxSafeVelocity)
+		bv.Parent = hrp
+		game:GetService("Debris"):AddItem(bv, dashLen)
+	end
+
+	-- Verified in Tahap 1: dashDuringBlock keeps Blocking true, so cleanly release Block afterward
+	if wasBlocking then
+		task.delay(0.08, function()
+			if DH.isAlive() and not Adapter.blockDesired then
+				Adapter.releaseBlock()
+			end
+		end)
+	end
+
+	return true, dirName
+end
+
+-- 2-layer verified Mid-Swing Feint (mirrors PlayerControls:Feint(true) + ChildAdded retry for both low & high RTT)
+function Adapter.tapFeintAsync(onReadyAfterFeint)
+	if not FeintRemote then
+		if onReadyAfterFeint then onReadyAfterFeint(false) end
+		return
+	end
+	local char = LocalPlayer.Character
+	if not char or char:FindFirstChild("FeintCD") then
+		if onReadyAfterFeint then onReadyAfterFeint(false) end
+		return
+	end
+	task.spawn(function()
+		local phys = DH.Physics
+		-- Fire immediately so on 200-350ms RTT the packet lands inside server's ~216ms feintTrigger window!
+		Adapter.lastFeintSendAt = os.clock()
+		FeintRemote:FireServer()
+		-- On low ping (<150ms), if feintTrigger appears shortly after and FeintCD hasn't fired, send a follow-up tap
+		local t0 = os.clock()
+		local retrySent = false
+		local waitTotal = phys.feintBlockGap or 0.14
+		while DH.isAlive() and (os.clock() - t0) < waitTotal do
+			local c = LocalPlayer.Character
+			if c and (not retrySent) and (not c:FindFirstChild("FeintCD")) and (not c:FindFirstChild("Feinting")) then
+				if (c:FindFirstChild("feintTrigger") or c:FindFirstChild("feintMove")) and (os.clock() - t0) >= 0.04 then
+					retrySent = true
+					Adapter.lastFeintSendAt = os.clock()
+					FeintRemote:FireServer()
+				end
+			end
+			task.wait(0.015)
+		end
+		if DH.isAlive() and onReadyAfterFeint then
+			onReadyAfterFeint(true)
+		end
+	end)
+end
+
+-- Real Server-Oracle binding on LocalPlayer.Character (ChildAdded / ChildRemoved)
+local function bindCharacterOracle(char)
+	for _, c in ipairs(Adapter._charConns) do pcall(function() c:Disconnect() end) end
+	table.clear(Adapter._charConns)
+	Adapter._boundChar = char
+	Adapter.blockDesired = false
+	Adapter._pressInFlight = false
+	Adapter._releaseInFlight = false
+	Adapter.serverParryActive = false
+	Adapter.serverBlockActive = false
+	Adapter.serverDodgeActive = false
+	if not char then return end
+
+	local function emit(kind, name, extra)
+		if Adapter._oracleCb then
+			pcall(Adapter._oracleCb, kind, name, extra)
+		end
+	end
+
+	table.insert(Adapter._charConns, char.ChildAdded:Connect(function(ch)
+		local n = ch.Name
+		if n == "Parry" or n == "PingParry" then
+			Adapter.serverParryActive = true
+			emit("PARRY_ON", n)
+		elseif n == "Blocking" then
+			Adapter.serverBlockActive = true
+			Adapter._pressInFlight = false
+			emit("BLOCK_ON", n)
+			if (not Adapter.blockDesired) and (not Adapter._releaseInFlight) then
+				task.defer(Adapter.releaseBlock)
+			end
+		elseif n == "Dodge" or n == "BigDodge" then
+			Adapter.serverDodgeActive = true
+			emit("DODGE_ON", n, ch:IsA("StringValue") and ch.Value or nil)
+		elseif n == "Hit" or n == "Stun" or n == "Guardbreak" then
+			emit("DAMAGE_FLAG", n)
+		elseif n:sub(1, 12) == "AnimationFX_" then
+			Adapter.lastLocalAttackAt = os.clock()
+		end
+	end))
+
+	table.insert(Adapter._charConns, char.ChildRemoved:Connect(function(ch)
+		local n = ch.Name
+		if n == "Parry" then
+			Adapter.lastParryEndAt = os.clock()
+			if not char:FindFirstChild("PingParry") then Adapter.serverParryActive = false end
+			emit("PARRY_OFF", n)
+		elseif n == "PingParry" then
+			if not char:FindFirstChild("Parry") then Adapter.serverParryActive = false end
+			emit("PARRY_OFF", n)
+		elseif n == "Blocking" then
+			Adapter.serverBlockActive = false
+			Adapter._releaseInFlight = false
+			Adapter.lastBlockReleaseAt = os.clock()
+			if not Adapter._pressInFlight then
+				Adapter.blockDesired = false
+			end
+			emit("BLOCK_OFF", n)
+		elseif n == "Dodge" or n == "BigDodge" then
+			if not char:FindFirstChild("Dodge") and not char:FindFirstChild("BigDodge") then
+				Adapter.serverDodgeActive = false
+			end
+			emit("DODGE_OFF", n)
+		end
+	end))
+
+	-- Also watch local player's own Animator so ANY M1/skill swing (PC, mobile, controller, scripted)
+	-- is detected immediately before feintTrigger even replicates from server
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local localAn = hum and hum:FindFirstChildOfClass("Animator")
+	if localAn then
+		table.insert(Adapter._charConns, localAn.AnimationPlayed:Connect(function(tr)
+			local anim = tr and tr.Animation
+			local id = anim and tostring(anim.AnimationId or ""):match("(%d+)")
+			if id and DH.Catalogs and DH.Catalogs.ATTACKS and DH.Catalogs.ATTACKS[id] then
+				Adapter.lastLocalAttackAt = os.clock()
+			end
+		end))
+	end
+
+	-- Also track local player's M1 clicks so Layer-2 feint detection is zero-latency
+	local states = char:FindFirstChild("States")
+	local m1State = states and states:FindFirstChild("M1")
+	if m1State and m1State:IsA("BoolValue") then
+		table.insert(Adapter._charConns, m1State.Changed:Connect(function(v)
+			if v == true then Adapter.lastM1FireAt = os.clock() end
+		end))
+	end
+end
+
+function Adapter.bindServerOracle(cb)
+	Adapter._oracleCb = cb
+	if LocalPlayer.Character then
+		bindCharacterOracle(LocalPlayer.Character)
+	end
+	DH.regConn(LocalPlayer.CharacterAdded:Connect(function(c)
+		task.defer(bindCharacterOracle, c)
+	end))
+	DH.regConn(DH.Services.UserInputService.InputBegan:Connect(function(input, gp)
+		if not gp and input.UserInputType == Enum.UserInputType.MouseButton1 then
+			Adapter.lastM1FireAt = os.clock()
+		end
+	end))
+	DH.regCleanup(function()
+		for _, c in ipairs(Adapter._charConns) do pcall(function() c:Disconnect() end) end
+		table.clear(Adapter._charConns)
+		-- Ensure we never leave the player stuck holding Block on unload
+		local c = LocalPlayer.Character
+		if c and c:FindFirstChild("Blocking") and BlockRemote then
+			pcall(function() BlockRemote:FireServer() end)
+		end
+	end)
+end
+
+-- Channel B VFX / Network Packet binding
+function Adapter.bindVisualPackets(onPacket)
+	if EffectsRem and EffectsRem:IsA("RemoteEvent") then
+		DH.regConn(EffectsRem.OnClientEvent:Connect(function(name, data)
+			if DH.isAlive() then pcall(onPacket, "Effects", name, data) end
+		end))
+	end
+	if EffectLocal and EffectLocal:IsA("BindableEvent") then
+		DH.regConn(EffectLocal.Event:Connect(function(name, data)
+			if DH.isAlive() then pcall(onPacket, "EffectLocal", name, data) end
+		end))
+	end
+	if UpdateBall and UpdateBall:IsA("RemoteEvent") then
+		DH.regConn(UpdateBall.OnClientEvent:Connect(function(owner, pos)
+			if DH.isAlive() then pcall(onPacket, "UpdateBallPos", owner, pos) end
+		end))
+	end
+	if FruitFXRem and FruitFXRem:IsA("RemoteEvent") then
+		DH.regConn(FruitFXRem.OnClientEvent:Connect(function(kind, a, b)
+			if DH.isAlive() then pcall(onPacket, "FruitFX", kind, { a = a, b = b }) end
+		end))
+	end
+end
+
+DH.Adapter = Adapter

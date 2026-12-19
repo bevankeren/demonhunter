@@ -1,0 +1,4 @@
+*.log
+*.tmp
+dh_ap_*.json
+dh_sil_*.json
