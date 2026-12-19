@@ -74,7 +74,7 @@ do
 end
 
 local DH = {
-	Version        = "2.0",
+	Version        = "2.1",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
@@ -5709,6 +5709,7 @@ do
 	local Workspace         = DH.Services.Workspace
 	local ReplicatedStorage = DH.Services.ReplicatedStorage
 	local CollectionService = game:GetService("CollectionService")
+	local PathfindingSvc    = game:GetService("PathfindingService")
 	local VirtualInputMgr   = nil
 	pcall(function() VirtualInputMgr = game:GetService("VirtualInputManager") end)
 
@@ -5801,6 +5802,20 @@ do
 		["FirstPrey"]       = true,
 	}
 
+	local PROP_MISSION_GAMEMODES = {
+		["Gore Nest"]         = true,
+		["Pipe"]              = true,
+		["Supply Cache"]      = true,
+		["Mysterious Weapon"] = true,
+	}
+
+	local PROP_TARGET_TYPES = {
+		["Totem"]       = true,
+		["Pipe"]        = true,
+		["SupplyCache"] = true,
+		["Weapon"]      = true,
+	}
+
 	local AutoMission = {
 		Running          = false,
 		StatusText       = "Off",
@@ -5842,6 +5857,23 @@ do
 		_clickFirstAt    = setmetatable({}, { __mode = "k" }),
 		_itemCooldown    = setmetatable({}, { __mode = "k" }),
 		_lastCamClickAt  = 0,
+		-- Throttled world-scan cache (prevents 60Hz QueryDescendants FPS drops!)
+		_lastScanAt      = 0,
+		_cachedMarkers   = {},
+		_cachedPropModel = nil,
+		_cachedPropPart  = nil,
+		_cachedClickItem = nil,
+		_cachedClickCD   = nil,
+		_cachedClickPart = nil,
+		_cachedPrompt    = nil,
+		_cachedPromptPos = nil,
+		_cachedCart      = nil,
+		_cachedCartPart  = nil,
+		-- Escort PathfindingService navmesh state (prevents leading VIP into walls/roofs!)
+		_escortWaypoints = nil,
+		_escortWpIdx     = 1,
+		_escortPathAt    = 0,
+		_escortComputing = false,
 		-- Area surface touch & dialogue state
 		_markerIdx       = 1,
 		_surfaceUntil    = 0,
@@ -5931,11 +5963,13 @@ do
 		if snap.eyeFlying then return "eye_fly" end
 		if snap.hasDialogue then return "dialogue_advance" end
 		if snap.payloadThreat then return "payload_drop_and_kill" end
+		if snap.escortThreat then return "escort_kill" end
 		if snap.hasKillListTarget then return "kill_list" end
 		if snap.hasEnemyMarkerTarget then return "kill_marker" end
 		if snap.hasPropTarget then return "prop_destroy" end
 		if snap.hasClickTarget then return "click_gather" end
 		if snap.hasPayloadCart then return "payload_pull" end
+		if snap.hasEscortVip then return "escort_follow" end
 		if snap.hasPromptTarget then return "prompt_interact" end
 		if snap.hasAreaSurface then return "area_surface" end
 		if snap.hasMarker then return "goto_marker" end
@@ -6068,7 +6102,7 @@ do
 	end
 
 	local function getMissionMeta(missions)
-		local title, desc, timerVal = "", "", nil
+		local title, desc, timerTag = "", "", ""
 		if #missions > 0 and SharedFunctions and SharedFunctions.Converter then
 			local ok, tbl = pcall(function() return SharedFunctions.Converter:ToTable(missions[1]) end)
 			if ok and type(tbl) == "table" then
@@ -6076,13 +6110,18 @@ do
 				title = tostring((isDemon and tbl.demonname) or tbl.name or "")
 				desc  = tostring((isDemon and tbl.demondescription) or tbl.description or "")
 				if typeof(tbl.timer) == "Instance" and tbl.timer:IsA("ValueBase") then
-					timerVal = tonumber(tbl.timer.Value)
+					local rem = tonumber(tbl.timer.Value)
+					if rem then timerTag = (" [%s left]"):format(formatMMSS(rem)) end
 				elseif type(tbl.timer) == "number" then
-					timerVal = tbl.timer
+					-- Plain number is Unix start timestamp (MissionInfo.luau:272)
+					local elapsed = math.max(0, Workspace:GetServerTimeNow() - tbl.timer)
+					if elapsed < 86400 then
+						timerTag = (" [%s]"):format(formatMMSS(elapsed))
+					end
 				end
 			end
 		end
-		return title, desc, timerVal
+		return title, desc, timerTag
 	end
 
 	-- Collects all alive NPC targets listed directly in ReplicatedStorage.State.missions[*].objectives[*].List
@@ -6165,11 +6204,24 @@ do
 		end
 
 		-- 2. WorldMarkers CollectionService tags (verified from WorldMarkers.luau:243-245)
+		local propsFolder = Workspace:FindFirstChild("Props")
 		local tags = (myRace == "Demon") and { "stalkerOnly", "marker" } or { "slayerOnly", "marker" }
 		for _, tag in ipairs(tags) do
 			for _, gui in ipairs(CollectionService:GetTagged(tag)) do
 				if gui:IsA("BillboardGui") and gui:IsDescendantOf(Workspace) and gui.PlayerToHideFrom ~= LocalPlayer then
 					local par = gui.Parent
+					-- Skip dead demon/slayer corpses moved into Workspace.Props (verified live in Tokyo Escort!)
+					if propsFolder and par and par:IsDescendantOf(propsFolder) then
+						local parentModel = par:FindFirstAncestorOfClass("Model")
+						local propHp = parentModel and tonumber(parentModel:GetAttribute("PropHealth"))
+						if not (propHp and propHp > 0) then
+							continue
+						end
+					end
+					-- Skip disabled enemy/save marks left behind after death
+					if (gui.Name == "demonMark" or gui.Name == "slayernpcMark") and gui.Enabled == false then
+						continue
+					end
 					local adr = gui.Adornee or par
 					local mt = par and par:FindFirstChild("MarkerTarget")
 					local target = (mt and mt:IsA("ObjectValue") and mt.Value and mt.Value:IsDescendantOf(Workspace)) and mt.Value or nil
@@ -6189,7 +6241,9 @@ do
 						end
 					end
 					local kind = gui:GetAttribute("MarkerKind")
-					if not kind then
+					if gui.Name == "saveMark" then
+						kind = "Escort"
+					elseif not kind then
 						if gui.Name == "demonMark" or gui.Name == "slayernpcMark" then
 							kind = "Enemy"
 						else
@@ -6202,6 +6256,22 @@ do
 		end
 
 		return list
+	end
+
+	-- Finds active Villager Escort VIP NPC (verified live: attribute EscortStalkActive on Workspace.Live NPC!)
+	local function findEscortVip(myChar)
+		local live = Workspace:FindFirstChild("Live")
+		if not live then return nil, nil end
+		for _, m in ipairs(live:GetChildren()) do
+			if m ~= myChar and m:IsA("Model") and m:GetAttribute("EscortStalkActive") ~= nil then
+				local hum = m:FindFirstChildOfClass("Humanoid")
+				local nhrp = m:FindFirstChild("HumanoidRootPart")
+				if hum and nhrp and hum.Health > 0 then
+					return m, nhrp
+				end
+			end
+		end
+		return nil, nil
 	end
 
 	-- Finds a live hostile NPC pointed to by an Enemy marker (or directly near an Enemy marker)
@@ -6236,28 +6306,30 @@ do
 		return best
 	end
 
-	-- Finds destructible mission props (Gore Nest Totems or Props near Objective markers with PropHealth > 0)
-	local function findDestructiblePropTarget(markers, myPos)
+	-- Finds strictly whitelisted destructible mission props (Gore Nest Totems / Pipe / Supply Cache ONLY —
+	-- NEVER decorative map props like Bucket, Barrel, Crate, Fence, Chair!)
+	local function findDestructiblePropTarget(gamemode, markers, myPos)
 		local props = Workspace:FindFirstChild("Props")
 		if not props then return nil, nil end
+		local allowGamemode = PROP_MISSION_GAMEMODES[gamemode] == true
 		local bestModel, bestPart, bestDist = nil, nil, 1e9
 		for _, m in ipairs(props:GetChildren()) do
 			if m:IsA("Model") then
 				local hp = tonumber(m:GetAttribute("PropHealth"))
 				local pType = tostring(m:GetAttribute("PropType") or "")
 				if hp and hp > 0 then
-					local part = m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart", true)
-					if part then
-						local isMatch = (pType == "Totem")
-						if not isMatch then
-							for _, mk in ipairs(markers) do
-								if (part.Position - mk.pos).Magnitude < 30 then
-									isMatch = true
-									break
-								end
-							end
-						end
-						if isMatch then
+					local nLow = m.Name:lower()
+					local isMissionProp = (PROP_TARGET_TYPES[pType] == true)
+						or (allowGamemode and (
+							nLow:find("totem", 1, true) ~= nil
+							or nLow:find("nest", 1, true) ~= nil
+							or nLow:find("pipe", 1, true) ~= nil
+							or nLow:find("cache", 1, true) ~= nil
+							or nLow:find("weapon", 1, true) ~= nil
+						))
+					if isMissionProp then
+						local part = m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart", true)
+						if part then
 							local d = (part.Position - myPos).Magnitude
 							if d < bestDist then
 								bestDist = d
@@ -6273,7 +6345,11 @@ do
 	end
 
 	-- Finds mission ClickDetector collectibles (Workspace.Thrown.BlueFlower / SpiderLily / near Objective markers)
-	local function findClickGatherTarget(markers, myPos, now)
+	local function findClickGatherTarget(gamemode, markers, myPos, now)
+		-- Fast exit: combat / escort / payload missions never use ClickDetector flowers (avoids costly QueryDescendants!)
+		if gamemode == "Escort" or gamemode == "Payload" or COMBAT_GAMEMODES[gamemode] then
+			return nil, nil, nil
+		end
 		local bestItem, bestCD, bestPart, bestDist = nil, nil, nil, 1e9
 		local thrown = Workspace:FindFirstChild("Thrown")
 
@@ -6290,7 +6366,7 @@ do
 			local nLow = obj.Name:lower()
 			local nearObjective = false
 			for _, mk in ipairs(markers) do
-				if (part.Position - mk.pos).Magnitude <= 35 then
+				if mk.kind ~= "Escort" and (part.Position - mk.pos).Magnitude <= 35 then
 					nearObjective = true
 					break
 				end
@@ -6323,8 +6399,8 @@ do
 			end
 		end
 
-		-- Also check any ClickDetector within 30 studs of an Objective marker anywhere in Workspace (e.g. non-Thrown items)
-		if (not bestItem) and #markers > 0 then
+		-- Only scan broader Workspace for ClickDetectors if Gather mission has non-Thrown items
+		if (not bestItem) and #markers > 0 and (gamemode == "" or gamemode:lower():find("gather", 1, true) or gamemode:lower():find("lily", 1, true)) then
 			local ok, cds = pcall(function() return Workspace:QueryDescendants("ClickDetector") end)
 			if ok and type(cds) == "table" then
 				for _, cd in ipairs(cds) do
@@ -6363,8 +6439,16 @@ do
 	end
 
 	-- Finds mission ProximityPrompts strictly near Objective/Talk markers (excludes shop clothes & unrelated static NPCs)
-	local function findMissionPromptTarget(markers, myPos, now)
+	local function findMissionPromptTarget(gamemode, markers, myPos, now)
 		if #markers == 0 then return nil, nil end
+		-- Skip expensive full-Workspace QueryDescendants on pure combat / escort / gather modes with no Talk/Objective prompt markers
+		if gamemode == "Escort" or gamemode == "Gather Medicinal Flowers" or COMBAT_GAMEMODES[gamemode] then
+			local hasTalk = false
+			for _, mk in ipairs(markers) do
+				if mk.kind == "Talk" then hasTalk = true; break end
+			end
+			if not hasTalk then return nil, nil end
+		end
 		local clothes = Workspace:FindFirstChild("Clothes")
 		local bestP, bestPos, bestDist = nil, nil, 1e9
 		local ok, prompts = pcall(function() return Workspace:QueryDescendants("ProximityPrompt") end)
@@ -6386,7 +6470,7 @@ do
 						)
 						if pos then
 							for _, mk in ipairs(markers) do
-								if (mk.kind == "Objective" or mk.kind == "Talk" or mk.kind == "Area") and (pos - mk.pos).Magnitude <= 30 then
+								if (mk.kind == "Objective" or mk.kind == "Talk") and (pos - mk.pos).Magnitude <= 30 then
 									local d = (pos - myPos).Magnitude
 									if d < bestDist then
 										bestDist = d
@@ -6402,6 +6486,50 @@ do
 			end
 		end
 		return bestP, bestPos
+	end
+
+	-- Async PathfindingService segment planner for Villager Escort (computes walkable street route around buildings!)
+	local function requestEscortPathAsync(fromPos, areaPos, now)
+		if AutoMission._escortComputing then return end
+		if (now - AutoMission._escortPathAt) < 2.2 then return end
+		AutoMission._escortComputing = true
+		AutoMission._escortPathAt = now
+
+		task.spawn(function()
+			local ok, wps = pcall(function()
+				local flat = Vector3.new(areaPos.X - fromPos.X, 0, areaPos.Z - fromPos.Z)
+				local dist = flat.Magnitude
+				local segGoal = areaPos
+				if dist > 260 then
+					local midXZ = fromPos + flat.Unit * 260
+					local midSurf = Movement.resolveGroundSurfaceY(midXZ.X, midXZ.Z, fromPos.Y)
+					segGoal = Vector3.new(midXZ.X, (midSurf or fromPos.Y) + 1.0, midXZ.Z)
+				end
+				local path = PathfindingSvc:CreatePath({
+					AgentRadius = 3.0,
+					AgentHeight = 6.0,
+					AgentCanJump = true,
+					WaypointSpacing = 12,
+				})
+				path:ComputeAsync(fromPos, segGoal)
+				if path.Status == Enum.PathStatus.Success or path.Status == Enum.PathStatus.ClosestNoPath then
+					local raw = path:GetWaypoints()
+					if raw and #raw >= 2 then
+						local pts = {}
+						for i = 2, #raw do
+							pts[#pts + 1] = raw[i].Position
+						end
+						return pts
+					end
+				end
+				return nil
+			end)
+			AutoMission._escortComputing = false
+			if ok and type(wps) == "table" and #wps > 0 then
+				AutoMission._escortWaypoints = wps
+				AutoMission._escortWpIdx = 1
+			end
+		end)
 	end
 
 	local function findNearestHostileMissionNPC(myChar, refPos, maxDist)
@@ -7028,7 +7156,7 @@ do
 		-- ====================================================================
 		-- MODE B: ACTIVE MISSION SOLVER (MissionServer or active State.missions)
 		-- ====================================================================
-		local mTitle, _, mTimer = getMissionMeta(missions)
+		local mTitle, _, timerTag = getMissionMeta(missions)
 		AutoMission.ActiveTitle = (mTitle ~= "" and mTitle) or (gamemode ~= "" and gamemode) or "Mission"
 
 		-- Post-completion state: inside MissionServer after State.missions cleared -> pop to surface & await auto-teleport!
@@ -7043,7 +7171,6 @@ do
 		end
 
 		local myPos = hrp.Position
-		local markers = collectMissionMarkers(char)
 
 		-- Brief surface checkpoint hold (for Area triggers & watchdog wakes)
 		if now < AutoMission._surfaceUntil and AutoMission._surfaceHoldPos then
@@ -7056,34 +7183,71 @@ do
 			return
 		end
 
-		-- Gather live mission sensor snapshot
+		-- Throttled world scans (~2 Hz) to eliminate 60Hz QueryDescendants FPS spikes!
+		if (now - AutoMission._lastScanAt) >= 0.45 then
+			AutoMission._lastScanAt = now
+			local mks = collectMissionMarkers(char)
+			AutoMission._cachedMarkers = mks
+			AutoMission._cachedPropModel, AutoMission._cachedPropPart = findDestructiblePropTarget(gamemode, mks, myPos)
+			AutoMission._cachedClickItem, AutoMission._cachedClickCD, AutoMission._cachedClickPart = findClickGatherTarget(gamemode, mks, myPos, now)
+			AutoMission._cachedCart, AutoMission._cachedCartPart = findPayloadCart(myPos)
+			if not AutoMission._cachedClickItem then
+				AutoMission._cachedPrompt, AutoMission._cachedPromptPos = findMissionPromptTarget(gamemode, mks, myPos, now)
+			else
+				AutoMission._cachedPrompt, AutoMission._cachedPromptPos = nil, nil
+			end
+		end
+
+		local markers = AutoMission._cachedMarkers
+		local propModel, propPart = AutoMission._cachedPropModel, AutoMission._cachedPropPart
+		if propModel and (not propModel.Parent or (tonumber(propModel:GetAttribute("PropHealth")) or 0) <= 0) then
+			propModel, propPart = nil, nil
+			AutoMission._cachedPropModel, AutoMission._cachedPropPart = nil, nil
+		end
+		local clickItem, clickCD, clickPart = AutoMission._cachedClickItem, AutoMission._cachedClickCD, AutoMission._cachedClickPart
+		if clickItem and (not clickItem.Parent or not clickCD or not clickCD.Parent) then
+			clickItem, clickCD, clickPart = nil, nil, nil
+			AutoMission._cachedClickItem, AutoMission._cachedClickCD, AutoMission._cachedClickPart = nil, nil, nil
+		end
+		local cartModel, cartPart = AutoMission._cachedCart, AutoMission._cachedCartPart
+		if cartModel and not cartModel.Parent then
+			cartModel, cartPart = nil, nil
+			AutoMission._cachedCart, AutoMission._cachedCartPart = nil, nil
+		end
+		local promptTarget, promptPos = AutoMission._cachedPrompt, AutoMission._cachedPromptPos
+		if promptTarget and (not promptTarget.Parent or not promptTarget.Enabled) then
+			promptTarget, promptPos = nil, nil
+			AutoMission._cachedPrompt, AutoMission._cachedPromptPos = nil, nil
+		end
+
+		-- Fast per-frame live entity checks (O(N) on small Workspace.Live)
 		local killTarget, killAliveCount = getMissionKillListTargets(missions, char, myPos)
 		local enemyMkTarget = (not killTarget) and findEnemyMarkerTarget(markers, char, myPos) or nil
-		local propModel, propPart = findDestructiblePropTarget(markers, myPos)
-		local clickItem, clickCD, clickPart = findClickGatherTarget(markers, myPos, now)
-		local cartModel, cartPart = findPayloadCart(myPos)
+		local escortVip, escortHrp = findEscortVip(char)
+		local escortThreat = escortHrp and findNearestHostileMissionNPC(char, escortHrp.Position, 220) or nil
 		local pullingCart = cartModel and cartModel:FindFirstChild("CharacterPulling") and (cartModel.CharacterPulling.Value == char) or false
-		local cartThreat = cartPart and findNearestHostileMissionNPC(char, cartPart.Position, 45) or nil
-		local promptTarget, promptPos = (not clickItem) and findMissionPromptTarget(markers, myPos, now) or nil, nil
+		local cartThreat = cartPart and findNearestHostileMissionNPC(char, cartPart.Position, 50) or nil
 		local hasDlg = DialogueLocalMod and DialogueLocalMod.ActiveDialogue ~= nil and (not DialogueLocalMod.ActiveDialogue.Destroyed) or false
-		local fallbackHostile = (COMBAT_GAMEMODES[gamemode] or gamemode == "Escort" or AutoMission._crowFrozen or AutoMission._eyeFrozen)
+		local fallbackHostile = (COMBAT_GAMEMODES[gamemode] or AutoMission._crowFrozen or AutoMission._eyeFrozen)
 			and findNearestHostileMissionNPC(char, myPos, 450) or nil
 
-		-- Build progress signature for anti-stuck watchdog
+		-- Build progress signature for anti-stuck watchdog (includes Escort VIP position!)
 		local targetHpBucket = 0
-		local activeCombatRef = killTarget or enemyMkTarget or cartThreat or fallbackHostile
+		local activeCombatRef = escortThreat or killTarget or enemyMkTarget or cartThreat or fallbackHostile
 		if activeCombatRef then
 			local th = activeCombatRef:FindFirstChildOfClass("Humanoid")
 			targetHpBucket = th and math.floor(th.Health / 10) or 0
 		elseif propModel then
 			targetHpBucket = math.floor((tonumber(propModel:GetAttribute("PropHealth")) or 0) / 10)
 		end
-		local progressSig = ("%s|%d|%d|%s|%d"):format(
+		local vipPosTag = escortHrp and ("%d,%d"):format(math.floor(escortHrp.Position.X / 4), math.floor(escortHrp.Position.Z / 4)) or ""
+		local progressSig = ("%s|%d|%d|%s|%d|%s"):format(
 			AutoMission.ActiveTitle,
 			killAliveCount,
 			#markers,
 			clickItem and clickItem.Name or (propModel and propModel.Name or ""),
-			targetHpBucket
+			targetHpBucket,
+			vipPosTag
 		)
 		updateProgressAndWatchdog(progressSig, hrp, hasActiveMission, now)
 
@@ -7093,19 +7257,19 @@ do
 			eyeFlying            = AutoMission._eyeActive and (not AutoMission._eyeFrozen),
 			hasDialogue          = hasDlg,
 			payloadThreat        = (cartThreat ~= nil),
+			escortThreat         = (escortThreat ~= nil),
 			hasKillListTarget    = (killTarget ~= nil),
 			hasEnemyMarkerTarget = (enemyMkTarget ~= nil),
 			hasPropTarget        = (propModel ~= nil and propPart ~= nil),
 			hasClickTarget       = (clickItem ~= nil and clickCD ~= nil and clickPart ~= nil),
 			hasPayloadCart       = (cartModel ~= nil and cartPart ~= nil),
+			hasEscortVip         = (escortVip ~= nil and escortHrp ~= nil),
 			hasPromptTarget      = (promptTarget ~= nil and promptPos ~= nil),
 			hasAreaSurface       = false,
 			hasMarker            = (#markers > 0),
 			hasFallbackHostile   = (fallbackHostile ~= nil),
 		}
 		local action = AutoMission.resolveMissionStep(snap)
-
-		local timerTag = mTimer and (" [%ds]"):format(math.max(0, math.floor(mTimer))) or ""
 
 		if action == "crow_fly" then
 			stepRemoteFlight(true, cdt, now, markers)
@@ -7127,6 +7291,21 @@ do
 			Movement.engageTargetModel(char, hrp, hum, cartThreat, cdt, Cfg.missionAutoAttack)
 			AutoMission.Phase = "Combat"
 			AutoMission.StatusText = ("%s: Clearing cart ambush%s"):format(AutoMission.ActiveTitle, timerTag)
+			return
+		elseif action == "escort_kill" and escortThreat then
+			local tHrp = escortThreat:FindFirstChild("HumanoidRootPart")
+			local tHum = escortThreat:FindFirstChildOfClass("Humanoid")
+			local tName = tostring(escortThreat:GetAttribute("NPCName") or escortThreat.Name)
+			if tHrp then requestStreamIfFar(tHrp.Position, myPos, now) end
+			AutoMission._needNoclip = true
+			Movement.engageTargetModel(char, hrp, hum, escortThreat, cdt, Cfg.missionAutoAttack)
+			AutoMission.Phase = "EscortCombat"
+			AutoMission.StatusText = ("%s: Defending VIP vs %s (%d/%d)%s"):format(
+				AutoMission.ActiveTitle, tName,
+				tHum and math.floor(tHum.Health) or 0,
+				tHum and math.floor(tHum.MaxHealth) or 0,
+				timerTag
+			)
 			return
 		elseif (action == "kill_list" and killTarget) or (action == "kill_marker" and enemyMkTarget) or (action == "combat_fallback" and fallbackHostile) then
 			local target = (action == "kill_list" and killTarget)
@@ -7193,6 +7372,80 @@ do
 				AutoMission.Phase = "Payload"
 				AutoMission.StatusText = ("%s: Moving to supply cart (%dst)%s"):format(AutoMission.ActiveTitle, math.floor(dist), timerTag)
 			end
+			return
+		elseif action == "escort_follow" and escortVip and escortHrp then
+			-- Navmesh-guided Escort leader: computes real street route around Tokyo buildings via PathfindingService,
+			-- walks/glides along walkable waypoints staying 10-22 studs ahead of VIP so VIP follows cleanly without hitting walls!
+			local vPos = escortHrp.Position
+			local areaPos = nil
+			for _, mk in ipairs(markers) do
+				if mk.kind == "Area" then areaPos = mk.pos; break end
+			end
+			local distToGoal = areaPos and Vector3.new(areaPos.X - vPos.X, 0, areaPos.Z - vPos.Z).Magnitude or 0
+
+			if areaPos and distToGoal > 12 then
+				requestEscortPathAsync(vPos, areaPos, now)
+				local flatDir = Vector3.new(areaPos.X - vPos.X, 0, areaPos.Z - vPos.Z).Unit
+				requestStreamIfFar(vPos + flatDir * math.min(distToGoal, 180), myPos, now)
+			end
+
+			-- Pick lead point along navmesh ~14-20 studs ahead of VIP (never on building roofs!)
+			local leadPos = vPos + Vector3.new(0, 0, 0)
+			local wps = AutoMission._escortWaypoints
+			if type(wps) == "table" and #wps > 0 then
+				-- Advance waypoint index past points VIP has already reached
+				while AutoMission._escortWpIdx < #wps and (wps[AutoMission._escortWpIdx] - vPos).Magnitude < 12 do
+					AutoMission._escortWpIdx += 1
+				end
+				-- Find first waypoint 12..24 studs ahead of VIP along the navmesh
+				local chosen = wps[AutoMission._escortWpIdx]
+				for i = AutoMission._escortWpIdx, #wps do
+					local dVip = (wps[i] - vPos).Magnitude
+					chosen = wps[i]
+					if dVip >= 14 then break end
+				end
+				leadPos = chosen
+			elseif areaPos and distToGoal > 12 then
+				-- Brief fallback while first navmesh computes: stay right next to VIP at VIP's ground elevation!
+				local flatDir = Vector3.new(areaPos.X - vPos.X, 0, areaPos.Z - vPos.Z).Unit
+				leadPos = Vector3.new(vPos.X + flatDir.X * 10, vPos.Y, vPos.Z + flatDir.Z * 10)
+			end
+
+			-- Tether check: never outrun the VIP! If > 26 st away from VIP, wait/return near VIP's street level
+			local meToVip = (myPos - vPos).Magnitude
+			local targetStand = Vector3.new(leadPos.X, leadPos.Y + 2.5, leadPos.Z)
+			if meToVip > 45 then
+				-- Far away (e.g. just came back from combat): underground glide smoothly back to VIP first
+				moveToPosition(hrp, vPos, cdt, true, 3.0)
+			else
+				AutoMission._needNoclip = false
+				local diff = targetStand - myPos
+				local dStep = diff.Magnitude
+				local escortMoveSpd = 38 -- smooth street-level lead speed so VIP never loses pathing
+				if dStep > 2.5 then
+					hrp.AssemblyLinearVelocity = Vector3.zero
+					hrp.AssemblyAngularVelocity = Vector3.zero
+					local nextP = myPos + diff.Unit * math.min(dStep, escortMoveSpd * cdt)
+					local flat = Vector3.new(diff.X, 0, diff.Z)
+					if flat.Magnitude > 0.05 then
+						hrp.CFrame = CFrame.lookAt(nextP, nextP + flat.Unit)
+					else
+						hrp.CFrame = CFrame.new(nextP)
+					end
+				else
+					hrp.AssemblyLinearVelocity = Vector3.zero
+					hrp.AssemblyAngularVelocity = Vector3.zero
+				end
+			end
+
+			local vHum = escortVip:FindFirstChildOfClass("Humanoid")
+			AutoMission.Phase = "Escort"
+			AutoMission.StatusText = ("%s: Escorting VIP (HP %d, %dst to goal)%s"):format(
+				AutoMission.ActiveTitle,
+				vHum and math.floor(vHum.Health) or 0,
+				math.floor(distToGoal),
+				timerTag
+			)
 			return
 		elseif action == "prompt_interact" and promptTarget and promptPos then
 			requestStreamIfFar(promptPos, myPos, now)
