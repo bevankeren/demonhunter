@@ -3,8 +3,8 @@
 -- 100% deterministic math (lane OBB, circle+groundOnly, cone, ray, lockon,
 -- Point-Blank XZ cross-up guard, 3D swept CPA projectile intercept, track time).
 -- ============================================================================
-local DH = rawget(_G, "__DH_AP_NS")
-assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 04_hitbox_trajectory.lua")
+local ClientCtx = rawget(_G, "__ClientCtxNS")
+assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 04_hitbox_trajectory.lua")
 
 local Geometry = {}
 
@@ -212,7 +212,7 @@ local visActive = {}
 
 local function getVisFolder()
 	if visFolder and visFolder.Parent then return visFolder end
-	local cam = DH.Services.Workspace.CurrentCamera
+	local cam = ClientCtx.Services.Workspace.CurrentCamera
 	if not cam then return nil end
 	local f = Instance.new("Folder")
 	f.Name = "DH_AP_Hitbox3D"
@@ -222,7 +222,7 @@ local function getVisFolder()
 end
 
 function Geometry.drawDebugHitbox(spec, originCF, pad, reachMult, color, ttl)
-	if not DH.Cfg.showHitbox3D then return end
+	if not ClientCtx.Cfg.showHitbox3D then return end
 	local folder = getVisFolder()
 	if not folder then return end
 	local p = tonumber(pad) or 0
@@ -263,7 +263,7 @@ function Geometry.pruneDebugHitboxes()
 	local now = os.clock()
 	for i = #visActive, 1, -1 do
 		local entry = visActive[i]
-		if now >= entry.expire or not DH.Cfg.showHitbox3D then
+		if now >= entry.expire or not ClientCtx.Cfg.showHitbox3D then
 			if entry.part and entry.part.Parent then
 				pcall(function() entry.part:Destroy() end)
 			end
@@ -272,7 +272,7 @@ function Geometry.pruneDebugHitboxes()
 	end
 end
 
-DH.regCleanup(function()
+ClientCtx.regCleanup(function()
 	for _, entry in ipairs(visActive) do
 		if entry.part and entry.part.Parent then pcall(function() entry.part:Destroy() end) end
 	end
@@ -281,4 +281,4 @@ DH.regCleanup(function()
 	visFolder = nil
 end)
 
-DH.Geometry = Geometry
+ClientCtx.Geometry = Geometry

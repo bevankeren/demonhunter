@@ -3,8 +3,8 @@
 -- Sourced from live ReplicatedStorage.Assets.Animations + KeyframeSequence
 -- markers/kinematics + Info/Components.luau + Info/Weapons.luau + LocalEffectModules
 -- ============================================================================
-local DH = rawget(_G, "__DH_AP_NS")
-assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 03_catalogs.lua")
+local ClientCtx = rawget(_G, "__ClientCtxNS")
+assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 03_catalogs.lua")
 
 local Catalogs = {}
 
@@ -1141,4 +1141,4 @@ Catalogs.PACKETS = {
 	["SuperFeint"]                = { kind = "feint_cancel" },
 }
 
-DH.Catalogs = Catalogs
+ClientCtx.Catalogs = Catalogs

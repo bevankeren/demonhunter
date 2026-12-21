@@ -13,7 +13,7 @@ do
 	local seen = {}
 	for _, root in ipairs({ env, _G, shared }) do
 		if type(root) == "table" then
-			local prev = rawget(root, "__DH_AP_NS")
+			local prev = rawget(root, "__ClientCtxNS")
 			if type(prev) == "table" and not seen[prev] then
 				seen[prev] = true
 				if type(prev.Unload) == "function" and not prev.Unloaded then
@@ -53,7 +53,7 @@ if not LocalPlayer then
 	LocalPlayer = Players.LocalPlayer
 end
 
--- Clean orphaned DH Auto-Parry UIs before boot
+-- Clean orphaned ClientCtx Auto-Parry UIs before boot
 do
 	local guiNames = { DH_AP_Hud = true, DH_AP_Hitbox3D = true, DH_AP_VersionWarn = true }
 	local roots = {}
@@ -73,7 +73,7 @@ do
 	end
 end
 
-local DH = {
+local ClientCtx = {
 	Version        = "2.6",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
@@ -110,7 +110,7 @@ local DH = {
 -- ============================================================================
 -- VERIFIED SERVER PHYSICS (Tahap 1 Live Measurements on PlaceVersion 1869)
 -- ============================================================================
-DH.Physics = {
+ClientCtx.Physics = {
 	-- EVENTS.Block:FireServer() is a server toggle: 1st call adds Parry (~231-295ms),
 	-- PingParry (~289-327ms), Blocking, NLCDSABL; 2nd call removes Blocking (NLCDSABL lingers ~215ms).
 	blockIsToggle          = true,
@@ -135,7 +135,7 @@ DH.Physics = {
 -- ============================================================================
 -- USER-CONFIGURABLE AUTO-PARRY SETTINGS
 -- ============================================================================
-DH.Cfg = {
+ClientCtx.Cfg = {
 	enabled           = false, -- ALL UI toggles default OFF on fresh exec (use Config Autoload to persist)
 	-- Per-category toggles (built-in active whenever Auto-Parry is turned ON)
 	catWeapon         = true,
@@ -223,7 +223,7 @@ DH.Cfg = {
 -- ============================================================================
 -- VERIFIED STAFF USER IDS (sourced directly from ReplicatedStorage/Info/Perms.luau)
 -- ============================================================================
-DH.StaffUserIds = {
+ClientCtx.StaffUserIds = {
 	-- Admin
 	[3520967]    = "Admin",
 	[1388391899] = "Admin",
@@ -252,34 +252,34 @@ DH.StaffUserIds = {
 -- ============================================================================
 -- LIFECYCLE & NETWORK HELPERS
 -- ============================================================================
-function DH.isAlive()
-	return (not DH.Unloaded) and (not DH.Unloading) and (_G.__DH_AP_EPOCH == EPOCH)
+function ClientCtx.isAlive()
+	return (not ClientCtx.Unloaded) and (not ClientCtx.Unloading) and (_G.__DH_AP_EPOCH == EPOCH)
 end
 
-function DH.regConn(conn)
+function ClientCtx.regConn(conn)
 	if conn then
-		DH.Connections[#DH.Connections + 1] = conn
+		ClientCtx.Connections[#ClientCtx.Connections + 1] = conn
 	end
 	return conn
 end
 
-function DH.regCleanup(fn)
+function ClientCtx.regCleanup(fn)
 	if type(fn) == "function" then
-		DH.Cleanups[#DH.Cleanups + 1] = fn
+		ClientCtx.Cleanups[#ClientCtx.Cleanups + 1] = fn
 	end
 end
 
-function DH.spawnLoop(fn)
+function ClientCtx.spawnLoop(fn)
 	local th = task.spawn(function()
 		xpcall(fn, function(err)
 			warn("[DH_AP] Thread error: " .. tostring(err) .. "\n" .. debug.traceback())
 		end)
 	end)
-	DH.Threads[#DH.Threads + 1] = th
+	ClientCtx.Threads[#ClientCtx.Threads + 1] = th
 	return th
 end
 
-function DH.getPingSec()
+function ClientCtx.getPingSec()
 	-- Prefer LocalPlayer:GetNetworkPing() (in seconds, one-way on some engines / RTT on others —
 	-- compare with DataPing ms from Stats to stay exact)
 	local rttSec = nil
@@ -299,10 +299,10 @@ function DH.getPingSec()
 	return math.clamp(rttSec or 0.12, 0.015, 0.80)
 end
 
-function DH.notify(title, text, duration)
-	if DH.Library and type(DH.Library.Notify) == "function" then
+function ClientCtx.notify(title, text, duration)
+	if ClientCtx.Library and type(ClientCtx.Library.Notify) == "function" then
 		pcall(function()
-			DH.Library:Notify({
+			ClientCtx.Library:Notify({
 				Title = tostring(title or "Demon Hunter AP"),
 				Description = tostring(text or ""),
 				Time = duration or 4,
@@ -315,9 +315,9 @@ end
 
 -- Check PlaceVersion provenance (non-blocking warning so script never deadlocks in headless SiL)
 do
-	local pInfo = DH.VerifiedPlaces[game.PlaceId]
-	if game.GameId ~= DH.VerifiedGameId then
-		warn(("[DH_AP] Unverified GameId=%s (expected %s); proceed with caution."):format(tostring(game.GameId), tostring(DH.VerifiedGameId)))
+	local pInfo = ClientCtx.VerifiedPlaces[game.PlaceId]
+	if game.GameId ~= ClientCtx.VerifiedGameId then
+		warn(("[DH_AP] Unverified GameId=%s (expected %s); proceed with caution."):format(tostring(game.GameId), tostring(ClientCtx.VerifiedGameId)))
 	elseif pInfo and pInfo.version and pInfo.version > 0 and game.PlaceVersion ~= pInfo.version then
 		warn(("[DH_AP] %s PlaceVersion=%s differs from verified %s; verify offsets/animations."):format(pInfo.name, tostring(game.PlaceVersion), tostring(pInfo.version)))
 	end
@@ -326,7 +326,7 @@ end
 -- Publish namespace
 do
 	local env = type(getgenv) == "function" and getgenv() or _G
-	if type(env) == "table" then env.__DH_AP_NS = DH end
-	_G.__DH_AP_NS = DH
-	shared.__DH_AP_NS = DH
+	if type(env) == "table" then env.__ClientCtxNS = ClientCtx end
+	_G.__ClientCtxNS = ClientCtx
+	shared.__ClientCtxNS = ClientCtx
 end

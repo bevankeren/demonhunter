@@ -1,0 +1,82 @@
+---
+base: roblox
+name: demonhunter
+globals:
+  getgenv:
+    args:
+      - type: "..."
+  setthreadidentity:
+    args:
+      - type: number
+  getthreadidentity:
+    args: []
+  gethui:
+    args: []
+  isfolder:
+    args:
+      - type: string
+  makefolder:
+    args:
+      - type: string
+  writefile:
+    args:
+      - type: string
+      - type: string
+  readfile:
+    args:
+      - type: string
+  isfile:
+    args:
+      - type: string
+  getcustomasset:
+    args:
+      - type: string
+  getsynasset:
+    args:
+      - type: string
+  base64_decode:
+    args:
+      - type: string
+  setclipboard:
+    args:
+      - type: string
+  firesignal:
+    args:
+      - type: any
+  fireproximityprompt:
+    args:
+      - type: any
+  getupvalues:
+    args:
+      - type: any
+  getgc:
+    args:
+      - type: any
+  getconnections:
+    args:
+      - type: any
+  filtergc:
+    args:
+      - type: any
+      - type: any
+  checkcaller:
+    args: []
+  newcclosure:
+    args:
+      - type: function
+  hookfunction:
+    args:
+      - type: function
+      - type: function
+  queue_on_teleport:
+    args:
+      - type: string
+  queueonteleport:
+    args:
+      - type: string
+  request:
+    args:
+      - type: any
+  http_request:
+    args:
+      - type: any

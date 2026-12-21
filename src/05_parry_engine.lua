@@ -3,15 +3,15 @@
 -- Channel A: Multi-Animator AnimationTrack scheduler (T0 anchor, DidLoop, multiHits)
 -- Channel B: VFX & live-projectile 3D swept CPA tracker + Server Outcome Oracles
 -- ============================================================================
-local DH = rawget(_G, "__DH_AP_NS")
-assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 05_parry_engine.lua")
+local ClientCtx = rawget(_G, "__ClientCtxNS")
+assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 05_parry_engine.lua")
 
-local RunService  = DH.Services.RunService
-local HttpService = DH.Services.HttpService
-local LocalPlayer = DH.Services.LocalPlayer
-local Adapter     = DH.Adapter
-local Catalogs    = DH.Catalogs
-local Geometry    = DH.Geometry
+local RunService  = ClientCtx.Services.RunService
+local HttpService = ClientCtx.Services.HttpService
+local LocalPlayer = ClientCtx.Services.LocalPlayer
+local Adapter     = ClientCtx.Adapter
+local Catalogs    = ClientCtx.Catalogs
+local Geometry    = ClientCtx.Geometry
 
 local Engine = {
 	Running           = false,
@@ -76,7 +76,7 @@ function Engine.recordEvent(ev)
 	ev.t = math.floor(os.clock() * 1000) / 1000
 	T.buf[T.head] = ev
 	if T.count < T.cap then T.count += 1 end
-	if DH.Cfg.debugTelemetry then
+	if ClientCtx.Cfg.debugTelemetry then
 		print(("[DH_AP] %s | %s | rem=%.0fms | %s"):format(
 			tostring(ev.kind or "EV"),
 			tostring(ev.name or "?"),
@@ -99,10 +99,10 @@ end
 
 function Engine.exportTelemetryJson()
 	return HttpService:JSONEncode({
-		version = DH.Version,
+		version = ClientCtx.Version,
 		placeId = game.PlaceId,
 		placeVersion = game.PlaceVersion,
-		pingMs = math.floor(DH.getPingSec() * 1000),
+		pingMs = math.floor(ClientCtx.getPingSec() * 1000),
 		stats = Engine.Stats,
 		misses = Engine.MissLog,
 		events = Engine.getRecentEvents(128),
@@ -112,7 +112,7 @@ end
 function Engine.exportForensicReport()
 	local lines = {
 		("=== Demon Hunter AP v%s Forensic Telemetry (PV%d | DataPing %dms | RealRTT %dms) ==="):format(
-			DH.Version, game.PlaceVersion, math.floor(DH.getPingSec() * 1000), Adapter.lastMeasuredRttMs or 0
+			ClientCtx.Version, game.PlaceVersion, math.floor(ClientCtx.getPingSec() * 1000), Adapter.lastMeasuredRttMs or 0
 		),
 		("Stats: Parries=%d | Dodges=%d | Blocks=%d | Feints=%d | Sparks(P/B/D)=%d/%d/%d | UniqueMisses=%d"):format(
 			Engine.Stats.parriesTriggered,
@@ -164,7 +164,7 @@ function Engine.exportForensicReport()
 end
 
 local function isCategoryEnabled(cat)
-	local c = DH.Cfg
+	local c = ClientCtx.Cfg
 	if cat == "weapon"      then return c.catWeapon end
 	if cat == "breathing"   then return c.catBreathing end
 	if cat == "bda"         then return c.catBda end
@@ -178,7 +178,7 @@ end
 -- Pure decision function (exposed for offline unit tests!)
 -- Returns: "parry" | "dodge" | "block" | nil
 function Engine.chooseAction(spec, defState, cfg)
-	cfg = cfg or DH.Cfg
+	cfg = cfg or ClientCtx.Cfg
 	if not defState or not defState.alive or defState.isStunned then
 		return nil
 	end
@@ -220,21 +220,21 @@ end
 -- Real server entities require full 2-way RTT (0.5*RTT anim download + 0.5*RTT input upload).
 -- Local client-side SiL dummies have 0ms anim download delay, so they use silDummyPingScale.
 function Engine.computeLeadSec(actionKind, isSwinging, isLocalDummy, hasFeintCD)
-	local cfg = DH.Cfg
+	local cfg = ClientCtx.Cfg
 	local base = (actionKind == "dodge") and cfg.dodgeLeadBase or cfg.parryLeadBase
-	local rtt = DH.getPingSec()
+	local rtt = ClientCtx.getPingSec()
 	local scale = isLocalDummy and (cfg.silDummyPingScale or 0.62) or (cfg.pingCompScale or 0.85)
 	local pingComp = math.min(rtt * scale, cfg.maxPingComp or 0.42)
 	local lagComp = math.clamp(Engine._emaLagDt * 1.25, 0.01, 0.08)
 	local bias = (tonumber(cfg.leadBiasMs) or 0) / 1000
-	local feintExtra = (isSwinging and cfg.feintOwnSwing and (not hasFeintCD)) and (DH.Physics.feintBlockGap or 0.14) or 0
+	local feintExtra = (isSwinging and cfg.feintOwnSwing and (not hasFeintCD)) and (ClientCtx.Physics.feintBlockGap or 0.14) or 0
 	return math.clamp(base + pingComp + lagComp + bias + feintExtra, 0.05, 0.72)
 end
 
 -- Executes a defensive action (handles 2-layer mid-swing Feint, FeintCD fallback, and dynamic block hold)
 local function executeDefense(actionKind, threatName, remSec, threatOrigin, animId)
 	local now = os.clock()
-	local cfg = DH.Cfg
+	local cfg = ClientCtx.Cfg
 	local def = Adapter.getDefenseState()
 	if not def.alive or def.isStunned then return false end
 
@@ -271,15 +271,15 @@ local function executeDefense(actionKind, threatName, remSec, threatOrigin, anim
 			})
 			task.spawn(function()
 				local t0 = os.clock()
-				while DH.isAlive() and (Adapter.activeAnimFXCount or 0) > 0 and (os.clock() - t0) < 0.16 do
+				while ClientCtx.isAlive() and (Adapter.activeAnimFXCount or 0) > 0 and (os.clock() - t0) < 0.16 do
 					task.wait(0.012)
 				end
 				Engine._feintBusy = false
-				if not DH.isAlive() or not DH.Cfg.enabled then return end
+				if not ClientCtx.isAlive() or not ClientCtx.Cfg.enabled then return end
 				local d2 = Adapter.getDefenseState()
 				if not d2.alive or d2.isStunned then return end
 				if Adapter.pressBlock() then
-					local rtt = DH.getPingSec()
+					local rtt = ClientCtx.getPingSec()
 					local hold = math.clamp(cfg.minHoldSec + rtt * 0.35, cfg.minHoldSec, cfg.maxHoldSec)
 					Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, os.clock() + hold)
 					Engine.Stats.parriesTriggered += 1
@@ -301,11 +301,11 @@ local function executeDefense(actionKind, threatName, remSec, threatOrigin, anim
 			name = threatName,
 			animId = animId,
 			remMs = math.floor((remSec or 0) * 1000),
-			note = ("animFX=%d ping=%dms"):format(def.activeAnimFX or 0, math.floor(DH.getPingSec() * 1000)),
+			note = ("animFX=%d ping=%dms"):format(def.activeAnimFX or 0, math.floor(ClientCtx.getPingSec() * 1000)),
 		})
 		Adapter.tapFeintAsync(function(okFeint)
 			Engine._feintBusy = false
-			if not DH.isAlive() or not DH.Cfg.enabled then return end
+			if not ClientCtx.isAlive() or not ClientCtx.Cfg.enabled then return end
 			local d2 = Adapter.getDefenseState()
 			if not d2.alive or d2.isStunned then return end
 			if actionKind == "dodge" then
@@ -317,7 +317,7 @@ local function executeDefense(actionKind, threatName, remSec, threatOrigin, anim
 				end
 			else
 				if Adapter.pressBlock() then
-					local rtt = DH.getPingSec()
+					local rtt = ClientCtx.getPingSec()
 					local hold = math.clamp(cfg.minHoldSec + rtt * 0.35, cfg.minHoldSec, cfg.maxHoldSec)
 					Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, os.clock() + hold)
 					Engine.Stats.parriesTriggered += 1
@@ -351,7 +351,7 @@ local function executeDefense(actionKind, threatName, remSec, threatOrigin, anim
 	else
 		local ok = Adapter.pressBlock()
 		if ok then
-			local rtt = DH.getPingSec()
+			local rtt = ClientCtx.getPingSec()
 			local dynHold = math.clamp(cfg.minHoldSec + rtt * 0.35 + math.max(0, remSec or 0), cfg.minHoldSec, cfg.maxHoldSec)
 			Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, now + dynHold)
 			if actionKind == "parry" then
@@ -468,7 +468,7 @@ local function bindAnimator(model, uid, animator)
 	local okSig, sig = pcall(function() return animator.AnimationPlayed end)
 	if okSig and sig then
 		aconns[#aconns + 1] = sig:Connect(function(tr)
-			if DH.isAlive() and DH.Cfg.enabled then
+			if ClientCtx.isAlive() and ClientCtx.Cfg.enabled then
 				registerTrack(model, uid, tr)
 			end
 		end)
@@ -515,7 +515,7 @@ local function bindModel(model)
 
 	-- Catch dynamically spawned Animators / AnimationControllers (e.g. tentacles, dragons, weapon rigs)
 	rec.conns[#rec.conns + 1] = model.DescendantAdded:Connect(function(desc)
-		if not DH.isAlive() then return end
+		if not ClientCtx.isAlive() then return end
 		if desc:IsA("Animator") then
 			bindAnimator(model, uid, desc)
 		elseif desc:IsA("AnimationController") then
@@ -546,7 +546,7 @@ local function addPacketThreat(id, threat)
 end
 
 local function handleVisualPacket(source, name, data)
-	if not DH.Cfg.enabled then return end
+	if not ClientCtx.Cfg.enabled then return end
 	local myChar, myHrp = Adapter.getLocalCharacter()
 
 	-- Special remote: UpdateBallPos(owner, pos) for Wind-ball tracking
@@ -818,7 +818,7 @@ end
 -- MAIN HEARTBEAT EVALUATION LOOP (UNIFIED CHANNEL A + CHANNEL B)
 -- ============================================================================
 local function stepEngine(dt)
-	if not DH.isAlive() then return end
+	if not ClientCtx.isAlive() then return end
 
 	-- Rolling EMA low-FPS absorber
 	local clampedDt = math.clamp(dt or 0.016, 0.004, 0.15)
@@ -834,14 +834,14 @@ local function stepEngine(dt)
 		Adapter.releaseBlock()
 	end
 
-	if not DH.Cfg.enabled then return end
+	if not ClientCtx.Cfg.enabled then return end
 
 	local myChar, myHrp, myHum = Adapter.getLocalCharacter()
 	if not myChar then return end
 	local myPos = myHrp.Position
 	local myVel = myHrp.AssemblyLinearVelocity
 	local defState = Adapter.getDefenseState()
-	local cfg = DH.Cfg
+	local cfg = ClientCtx.Cfg
 
 	local bestCandidate = nil -- { rem, actionKind, name, originPos, animId, spec, originCF, reachMult, onFire }
 
@@ -886,7 +886,7 @@ local function stepEngine(dt)
 									rem = math.min(rem, remT0 + 0.02)
 
 									local actionKind = Engine.chooseAction(spec, defState, cfg)
-									local isDummy = DH.SiLMode and (model:GetAttribute("__DH_SIL_DUMMY") == true)
+									local isDummy = ClientCtx.SiLMode and (model:GetAttribute("__DH_SIL_DUMMY") == true)
 									local lead = Engine.computeLeadSec(actionKind or "parry", defState.isSwinging, isDummy, defState.hasFeintCD)
 
 									if rem <= lead and rem >= -0.06 then
@@ -1131,7 +1131,7 @@ function Engine.start()
 															sp.name, sp.hitAt, sp.reach, sp.shape,
 															sp.guardbreak and ",GB" or (sp.isGrab and ",GRAB" or "")
 														)
-														local inHb, _, reason = Geometry.evalHitbox(sp, hrp.CFrame, myPos, DH.Cfg.rangePad, sp.weaponScale and rMult or 1.0)
+														local inHb, _, reason = Geometry.evalHitbox(sp, hrp.CFrame, myPos, ClientCtx.Cfg.rangePad, sp.weaponScale and rMult or 1.0)
 														hbReason = (inHb and "IN:" or "OUT:") .. tostring(reason)
 														if not inHb and dist <= 22 then sawRejectedReason = reason end
 														local rSec = Geometry.computeTrackRemainingSec(tr.TimePosition or 0, sp.hitAt, tr.Speed or 1, sp.len)
@@ -1180,7 +1180,7 @@ function Engine.start()
 			end
 		end
 
-		local pingMs = math.floor(DH.getPingSec() * 1000)
+		local pingMs = math.floor(ClientCtx.getPingSec() * 1000)
 		local realRttMs = Adapter.lastMeasuredRttMs or 0
 		local effRtt = (realRttMs > 0) and realRttMs or pingMs
 		local cause = "OTHER"
@@ -1223,7 +1223,7 @@ function Engine.start()
 		Engine.MissLog[#Engine.MissLog + 1] = rec
 		if #Engine.MissLog > 64 then table.remove(Engine.MissLog, 1) end
 
-		if DH.Cfg.debugTelemetry then
+		if ClientCtx.Cfg.debugTelemetry then
 			local topAnim = nearby[1] and ("%s(%s tp=%.2f/%.2f dist=%.1f %s)"):format(
 				nearby[1].animId, nearby[1].status, nearby[1].tp, nearby[1].len, nearby[1].dist, nearby[1].hbReason
 			) or "none"
@@ -1254,17 +1254,17 @@ function Engine.start()
 		for _, ch in ipairs(liveFolder:GetChildren()) do
 			bindModel(ch)
 		end
-		DH.regConn(liveFolder.ChildAdded:Connect(function(ch)
-			if DH.isAlive() then bindModel(ch) end
+		ClientCtx.regConn(liveFolder.ChildAdded:Connect(function(ch)
+			if ClientCtx.isAlive() then bindModel(ch) end
 		end))
-		DH.regConn(liveFolder.ChildRemoved:Connect(function(ch)
+		ClientCtx.regConn(liveFolder.ChildRemoved:Connect(function(ch)
 			unbindModel(ch)
 		end))
 	end
 
-	Engine._hbConn = DH.regConn(RunService.Heartbeat:Connect(stepEngine))
+	Engine._hbConn = ClientCtx.regConn(RunService.Heartbeat:Connect(stepEngine))
 
-	DH.regCleanup(function()
+	ClientCtx.regCleanup(function()
 		Engine.Running = false
 		for _, rec in pairs(Engine._boundModels) do
 			for _, c in ipairs(rec.conns) do pcall(function() c:Disconnect() end) end
@@ -1309,4 +1309,4 @@ function Engine.resetStats()
 	Engine.Telemetry.count = 0
 end
 
-DH.Engine = Engine
+ClientCtx.Engine = Engine

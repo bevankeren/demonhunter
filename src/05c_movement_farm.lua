@@ -12,18 +12,18 @@
 --   - Safe underground surface pop-up on disabling Below/Fly
 -- ============================================================================
 do
-	local DH = rawget(_G, "__DH_AP_NS")
-	assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 05c_movement_farm.lua")
+	local ClientCtx = rawget(_G, "__ClientCtxNS")
+	assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 05c_movement_farm.lua")
 
-	local Players           = DH.Services.Players
-	local RunService        = DH.Services.RunService
-	local Workspace         = DH.Services.Workspace
-	local ReplicatedStorage = DH.Services.ReplicatedStorage
-	local UserInputService  = DH.Services.UserInputService
+	local Players           = ClientCtx.Services.Players
+	local RunService        = ClientCtx.Services.RunService
+	local Workspace         = ClientCtx.Services.Workspace
+	local ReplicatedStorage = ClientCtx.Services.ReplicatedStorage
+	local UserInputService  = ClientCtx.Services.UserInputService
 	local CollectionService = game:GetService("CollectionService")
-	local LocalPlayer       = DH.Services.LocalPlayer
-	local Cfg               = DH.Cfg
-	local Adapter           = DH.Adapter
+	local LocalPlayer       = ClientCtx.Services.LocalPlayer
+	local Cfg               = ClientCtx.Cfg
+	local Adapter           = ClientCtx.Adapter
 
 	local EVENTS        = ReplicatedStorage:FindFirstChild("EVENTS")
 	local ServerInput   = EVENTS and EVENTS:FindFirstChild("ServerInput")
@@ -359,7 +359,7 @@ do
 						if Movement._lastInstaKillAt and (os.clock() - Movement._lastInstaKillAt) > 2.0 then
 							Movement._lastInstaKillAt = os.clock()
 							local nm = tostring(m:GetAttribute("NPCName") or m.Name)
-							if DH.notify then DH.notify("Insta-Kill", nm .. " (ownership held)", 2) end
+							if ClientCtx.notify then ClientCtx.notify("Insta-Kill", nm .. " (ownership held)", 2) end
 						end
 					end
 				end
@@ -417,7 +417,7 @@ do
 		local s = math.max(0, math.floor(sec))
 		local h = math.floor(s / 3600)
 		local m = math.floor((s % 3600) / 60)
-		if h > 0 then return ("%dh%02dm"):format(h, m) end
+		if h > 0 then return ("%ClientCtx%02dm"):format(h, m) end
 		if m > 0 then return ("%dm%02ds"):format(m, s % 60) end
 		return ("%ds"):format(s)
 	end
@@ -744,7 +744,7 @@ do
 
 		local def = Adapter.getDefenseState()
 		if (not def.alive) or def.isStunned or def.isParrying or def.isBlocking or def.isDodging then return end
-		if DH.Engine and DH.Engine._feintBusy then return end
+		if ClientCtx.Engine and ClientCtx.Engine._feintBusy then return end
 
 		local combat = char:FindFirstChild("Combat")
 		if not combat then
@@ -1309,8 +1309,8 @@ do
 	-- MAIN HEARTBEAT & STEPPED LOOPS
 	-- ========================================================================
 	local function stepHeartbeat(dt)
-		if not DH.isAlive() then return end
-		if DH.AutoMission and type(DH.AutoMission.isControllingMovement) == "function" and DH.AutoMission.isControllingMovement() then
+		if not ClientCtx.isAlive() then return end
+		if ClientCtx.AutoMission and type(ClientCtx.AutoMission.isControllingMovement) == "function" and ClientCtx.AutoMission.isControllingMovement() then
 			Movement.CurrentTarget = nil
 			Movement.ActivePrioSlot = 0
 			Movement.ActivePrioMode = "Mission"
@@ -1538,10 +1538,10 @@ do
 	end
 
 	local function stepStepped()
-		if not DH.isAlive() then return end
+		if not ClientCtx.isAlive() then return end
 		local char = LocalPlayer.Character
 		if not char then return end
-		local missionNoclip = DH.AutoMission and type(DH.AutoMission.needsNoclip) == "function" and DH.AutoMission.needsNoclip() or false
+		local missionNoclip = ClientCtx.AutoMission and type(ClientCtx.AutoMission.needsNoclip) == "function" and ClientCtx.AutoMission.needsNoclip() or false
 		local needNoclip = (Cfg.flyEnabled == true) or isAnyFarmEnabled() or missionNoclip
 		if (not needNoclip) and Movement._noclipActive then
 			popToSurfaceIfUnderground(char)
@@ -1566,19 +1566,19 @@ do
 		if Movement.Running then return end
 		Movement.Running = true
 		cacheStreamedBossSpawners()
-		DH.regConn(CollectionService:GetInstanceAddedSignal("BossSpawner"):Connect(function()
-			if DH.isAlive() then cacheStreamedBossSpawners() end
+		ClientCtx.regConn(CollectionService:GetInstanceAddedSignal("BossSpawner"):Connect(function()
+			if ClientCtx.isAlive() then cacheStreamedBossSpawners() end
 		end))
 		if BossHPEvent and BossHPEvent:IsA("RemoteEvent") then
-			DH.regConn(BossHPEvent.OnClientEvent:Connect(function()
-				if DH.isAlive() then
+			ClientCtx.regConn(BossHPEvent.OnClientEvent:Connect(function()
+				if ClientCtx.isAlive() then
 					Movement._activeBossUntil = os.clock() + 12.0
 				end
 			end))
 		end
-		DH.regConn(RunService.Heartbeat:Connect(stepHeartbeat))
-		DH.regConn(RunService.Stepped:Connect(stepStepped))
-		DH.regCleanup(function()
+		ClientCtx.regConn(RunService.Heartbeat:Connect(stepHeartbeat))
+		ClientCtx.regConn(RunService.Stepped:Connect(stepStepped))
+		ClientCtx.regCleanup(function()
 			Movement.Running = false
 			Movement.CurrentTarget = nil
 			if Movement._noclipActive then
@@ -1588,5 +1588,5 @@ do
 		end)
 	end
 
-	DH.Movement = Movement
+	ClientCtx.Movement = Movement
 end

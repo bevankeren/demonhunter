@@ -13,7 +13,7 @@ do
 	local seen = {}
 	for _, root in ipairs({ env, _G, shared }) do
 		if type(root) == "table" then
-			local prev = rawget(root, "__DH_AP_NS")
+			local prev = rawget(root, "__ClientCtxNS")
 			if type(prev) == "table" and not seen[prev] then
 				seen[prev] = true
 				if type(prev.Unload) == "function" and not prev.Unloaded then
@@ -53,7 +53,7 @@ if not LocalPlayer then
 	LocalPlayer = Players.LocalPlayer
 end
 
--- Clean orphaned DH Auto-Parry UIs before boot
+-- Clean orphaned ClientCtx Auto-Parry UIs before boot
 do
 	local guiNames = { DH_AP_Hud = true, DH_AP_Hitbox3D = true, DH_AP_VersionWarn = true }
 	local roots = {}
@@ -73,7 +73,7 @@ do
 	end
 end
 
-local DH = {
+local ClientCtx = {
 	Version        = "2.6",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
@@ -110,7 +110,7 @@ local DH = {
 -- ============================================================================
 -- VERIFIED SERVER PHYSICS (Tahap 1 Live Measurements on PlaceVersion 1869)
 -- ============================================================================
-DH.Physics = {
+ClientCtx.Physics = {
 	-- EVENTS.Block:FireServer() is a server toggle: 1st call adds Parry (~231-295ms),
 	-- PingParry (~289-327ms), Blocking, NLCDSABL; 2nd call removes Blocking (NLCDSABL lingers ~215ms).
 	blockIsToggle          = true,
@@ -135,7 +135,7 @@ DH.Physics = {
 -- ============================================================================
 -- USER-CONFIGURABLE AUTO-PARRY SETTINGS
 -- ============================================================================
-DH.Cfg = {
+ClientCtx.Cfg = {
 	enabled           = false, -- ALL UI toggles default OFF on fresh exec (use Config Autoload to persist)
 	-- Per-category toggles (built-in active whenever Auto-Parry is turned ON)
 	catWeapon         = true,
@@ -223,7 +223,7 @@ DH.Cfg = {
 -- ============================================================================
 -- VERIFIED STAFF USER IDS (sourced directly from ReplicatedStorage/Info/Perms.luau)
 -- ============================================================================
-DH.StaffUserIds = {
+ClientCtx.StaffUserIds = {
 	-- Admin
 	[3520967]    = "Admin",
 	[1388391899] = "Admin",
@@ -252,34 +252,34 @@ DH.StaffUserIds = {
 -- ============================================================================
 -- LIFECYCLE & NETWORK HELPERS
 -- ============================================================================
-function DH.isAlive()
-	return (not DH.Unloaded) and (not DH.Unloading) and (_G.__DH_AP_EPOCH == EPOCH)
+function ClientCtx.isAlive()
+	return (not ClientCtx.Unloaded) and (not ClientCtx.Unloading) and (_G.__DH_AP_EPOCH == EPOCH)
 end
 
-function DH.regConn(conn)
+function ClientCtx.regConn(conn)
 	if conn then
-		DH.Connections[#DH.Connections + 1] = conn
+		ClientCtx.Connections[#ClientCtx.Connections + 1] = conn
 	end
 	return conn
 end
 
-function DH.regCleanup(fn)
+function ClientCtx.regCleanup(fn)
 	if type(fn) == "function" then
-		DH.Cleanups[#DH.Cleanups + 1] = fn
+		ClientCtx.Cleanups[#ClientCtx.Cleanups + 1] = fn
 	end
 end
 
-function DH.spawnLoop(fn)
+function ClientCtx.spawnLoop(fn)
 	local th = task.spawn(function()
 		xpcall(fn, function(err)
 			warn("[DH_AP] Thread error: " .. tostring(err) .. "\n" .. debug.traceback())
 		end)
 	end)
-	DH.Threads[#DH.Threads + 1] = th
+	ClientCtx.Threads[#ClientCtx.Threads + 1] = th
 	return th
 end
 
-function DH.getPingSec()
+function ClientCtx.getPingSec()
 	-- Prefer LocalPlayer:GetNetworkPing() (in seconds, one-way on some engines / RTT on others —
 	-- compare with DataPing ms from Stats to stay exact)
 	local rttSec = nil
@@ -299,10 +299,10 @@ function DH.getPingSec()
 	return math.clamp(rttSec or 0.12, 0.015, 0.80)
 end
 
-function DH.notify(title, text, duration)
-	if DH.Library and type(DH.Library.Notify) == "function" then
+function ClientCtx.notify(title, text, duration)
+	if ClientCtx.Library and type(ClientCtx.Library.Notify) == "function" then
 		pcall(function()
-			DH.Library:Notify({
+			ClientCtx.Library:Notify({
 				Title = tostring(title or "Demon Hunter AP"),
 				Description = tostring(text or ""),
 				Time = duration or 4,
@@ -315,9 +315,9 @@ end
 
 -- Check PlaceVersion provenance (non-blocking warning so script never deadlocks in headless SiL)
 do
-	local pInfo = DH.VerifiedPlaces[game.PlaceId]
-	if game.GameId ~= DH.VerifiedGameId then
-		warn(("[DH_AP] Unverified GameId=%s (expected %s); proceed with caution."):format(tostring(game.GameId), tostring(DH.VerifiedGameId)))
+	local pInfo = ClientCtx.VerifiedPlaces[game.PlaceId]
+	if game.GameId ~= ClientCtx.VerifiedGameId then
+		warn(("[DH_AP] Unverified GameId=%s (expected %s); proceed with caution."):format(tostring(game.GameId), tostring(ClientCtx.VerifiedGameId)))
 	elseif pInfo and pInfo.version and pInfo.version > 0 and game.PlaceVersion ~= pInfo.version then
 		warn(("[DH_AP] %s PlaceVersion=%s differs from verified %s; verify offsets/animations."):format(pInfo.name, tostring(game.PlaceVersion), tostring(pInfo.version)))
 	end
@@ -326,9 +326,9 @@ end
 -- Publish namespace
 do
 	local env = type(getgenv) == "function" and getgenv() or _G
-	if type(env) == "table" then env.__DH_AP_NS = DH end
-	_G.__DH_AP_NS = DH
-	shared.__DH_AP_NS = DH
+	if type(env) == "table" then env.__ClientCtxNS = ClientCtx end
+	_G.__ClientCtxNS = ClientCtx
+	shared.__ClientCtxNS = ClientCtx
 end
 
 -- ============================================================================
@@ -336,13 +336,13 @@ end
 -- Decouples Demon Hunter remotes/character flags from the universal parry engine.
 -- Every remote name and character flag verified on Tokyo PlaceVersion 1869.
 -- ============================================================================
-local DH = rawget(_G, "__DH_AP_NS")
-assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 02_game_adapter.lua")
+local ClientCtx = rawget(_G, "__ClientCtxNS")
+assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 02_game_adapter.lua")
 
-local Players           = DH.Services.Players
-local Workspace         = DH.Services.Workspace
-local ReplicatedStorage = DH.Services.ReplicatedStorage
-local LocalPlayer       = DH.Services.LocalPlayer
+local Players           = ClientCtx.Services.Players
+local Workspace         = ClientCtx.Services.Workspace
+local ReplicatedStorage = ClientCtx.Services.ReplicatedStorage
+local LocalPlayer       = ClientCtx.Services.LocalPlayer
 
 local EVENTS       = ReplicatedStorage:WaitForChild("EVENTS", 10)
 local BlockRemote  = EVENTS and EVENTS:FindFirstChild("Block")
@@ -444,9 +444,9 @@ function Adapter.resolveWeaponStyle(model)
 end
 
 function Adapter.resolveWeaponReachMult(model)
-	if not DH.Cfg.useWeaponScale then return 1.0 end
+	if not ClientCtx.Cfg.useWeaponScale then return 1.0 end
 	local style = Adapter.resolveWeaponStyle(model)
-	local tbl = DH.Catalogs and DH.Catalogs.WEAPON_REACH_MULT
+	local tbl = ClientCtx.Catalogs and ClientCtx.Catalogs.WEAPON_REACH_MULT
 	return (tbl and tbl[style]) or 1.0
 end
 
@@ -457,7 +457,7 @@ function Adapter.isHostile(model)
 	if not model:IsA("Model") then return false end
 
 	-- Allow Live SiL test dummy when explicitly flagged & SiLMode is active
-	if DH.SiLMode and model:GetAttribute("__DH_SIL_DUMMY") == true then
+	if ClientCtx.SiLMode and model:GetAttribute("__DH_SIL_DUMMY") == true then
 		return true
 	end
 
@@ -494,7 +494,7 @@ function Adapter.isHostile(model)
 				return false
 			end
 		end
-		if DH.Cfg.ignoreSameRace and myRace and model:GetAttribute("Race") == myRace then
+		if ClientCtx.Cfg.ignoreSameRace and myRace and model:GetAttribute("Race") == myRace then
 			return false
 		end
 	end
@@ -553,8 +553,8 @@ function Adapter.getDefenseState()
 	local postureMax = (postObj and postObj.MaxValue and postObj.MaxValue > 0) and postObj.MaxValue or 150
 	local posturePct = math.clamp(posture / postureMax, 0, 1)
 
-	local phys = DH.Physics
-	local inFlightWin = DH.getPingSec() * 1.45 + 0.16
+	local phys = ClientCtx.Physics
+	local inFlightWin = ClientCtx.getPingSec() * 1.45 + 0.16
 	local pressInFlight   = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
 	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
 	if Adapter._pressInFlight and not pressInFlight then Adapter._pressInFlight = false end
@@ -622,7 +622,7 @@ function Adapter.pressBlock()
 	local char = LocalPlayer.Character
 	if not char then return false end
 	local now = os.clock()
-	local inFlightWin = DH.getPingSec() * 1.45 + 0.16
+	local inFlightWin = ClientCtx.getPingSec() * 1.45 + 0.16
 	local pressInFlight = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
 	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
 
@@ -653,7 +653,7 @@ function Adapter.releaseBlock()
 	local char = LocalPlayer.Character
 	if not char then return false end
 	local now = os.clock()
-	local inFlightWin = DH.getPingSec() * 1.45 + 0.16
+	local inFlightWin = ClientCtx.getPingSec() * 1.45 + 0.16
 	local pressInFlight = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
 	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
 
@@ -674,8 +674,8 @@ function Adapter.releaseBlock()
 		if not Adapter._watchdogRunning then
 			Adapter._watchdogRunning = true
 			task.spawn(function()
-				local deadline = os.clock() + DH.getPingSec() * 1.6 + 0.28
-				while DH.isAlive() and (not Adapter.blockDesired) and os.clock() < deadline do
+				local deadline = os.clock() + ClientCtx.getPingSec() * 1.6 + 0.28
+				while ClientCtx.isAlive() and (not Adapter.blockDesired) and os.clock() < deadline do
 					local c = LocalPlayer.Character
 					if c and c:FindFirstChild("Blocking") and (not Adapter._releaseInFlight) then
 						local tNow = os.clock()
@@ -759,7 +759,7 @@ function Adapter.fireDodge(threatOrigin, forcedDir)
 	local char, hrp, hum = Adapter.getLocalCharacter()
 	if not char then return false, nil end
 
-	local phys = DH.Physics
+	local phys = ClientCtx.Physics
 	local dirName = forcedDir or Adapter.solveRollDirection(hrp, threatOrigin)
 	local dashLen = phys.dashLength
 	local wasBlocking = (char:FindFirstChild("Blocking") ~= nil) or Adapter.blockDesired
@@ -769,7 +769,7 @@ function Adapter.fireDodge(threatOrigin, forcedDir)
 
 	-- Apply matching physical dash impulse (capped well below LaunchGuard 600 limit)
 	-- Skip physical BodyVelocity in SiL mode if caller requests stationary oracle testing
-	if not (DH.SiLMode and DH.SiLStationaryDodge) then
+	if not (ClientCtx.SiLMode and ClientCtx.SiLStationaryDodge) then
 		local dirVec = ({
 			Front = hrp.CFrame.LookVector,
 			Back  = -hrp.CFrame.LookVector,
@@ -793,7 +793,7 @@ function Adapter.fireDodge(threatOrigin, forcedDir)
 	-- Verified in Tahap 1: dashDuringBlock keeps Blocking true, so cleanly release Block afterward
 	if wasBlocking then
 		task.delay(0.08, function()
-			if DH.isAlive() and not Adapter.blockDesired then
+			if ClientCtx.isAlive() and not Adapter.blockDesired then
 				Adapter.releaseBlock()
 			end
 		end)
@@ -814,7 +814,7 @@ function Adapter.tapFeintAsync(onReadyAfterFeint)
 		return
 	end
 	task.spawn(function()
-		local phys = DH.Physics
+		local phys = ClientCtx.Physics
 		-- Fire immediately so on 200-350ms RTT the packet lands inside server's ~216ms feintTrigger window!
 		Adapter.lastFeintSendAt = os.clock()
 		FeintRemote:FireServer()
@@ -822,7 +822,7 @@ function Adapter.tapFeintAsync(onReadyAfterFeint)
 		local t0 = os.clock()
 		local retrySent = false
 		local waitTotal = phys.feintBlockGap or 0.14
-		while DH.isAlive() and (os.clock() - t0) < waitTotal do
+		while ClientCtx.isAlive() and (os.clock() - t0) < waitTotal do
 			local c = LocalPlayer.Character
 			if c and (not retrySent) and (not c:FindFirstChild("FeintCD")) and (not c:FindFirstChild("Feinting")) then
 				if (c:FindFirstChild("feintTrigger") or c:FindFirstChild("feintMove")) and (os.clock() - t0) >= 0.04 then
@@ -833,7 +833,7 @@ function Adapter.tapFeintAsync(onReadyAfterFeint)
 			end
 			task.wait(0.015)
 		end
-		if DH.isAlive() and onReadyAfterFeint then
+		if ClientCtx.isAlive() and onReadyAfterFeint then
 			onReadyAfterFeint(true)
 		end
 	end)
@@ -963,7 +963,7 @@ local function bindCharacterOracle(char)
 		table.insert(Adapter._charConns, localAn.AnimationPlayed:Connect(function(tr)
 			local anim = tr and tr.Animation
 			local id = anim and tostring(anim.AnimationId or ""):match("(%d+)")
-			if id and DH.Catalogs and DH.Catalogs.ATTACKS and DH.Catalogs.ATTACKS[id] then
+			if id and ClientCtx.Catalogs and ClientCtx.Catalogs.ATTACKS and ClientCtx.Catalogs.ATTACKS[id] then
 				Adapter.lastLocalAttackAt = os.clock()
 			end
 		end))
@@ -984,15 +984,15 @@ function Adapter.bindServerOracle(cb)
 	if LocalPlayer.Character then
 		bindCharacterOracle(LocalPlayer.Character)
 	end
-	DH.regConn(LocalPlayer.CharacterAdded:Connect(function(c)
+	ClientCtx.regConn(LocalPlayer.CharacterAdded:Connect(function(c)
 		task.defer(bindCharacterOracle, c)
 	end))
-	DH.regConn(DH.Services.UserInputService.InputBegan:Connect(function(input, gp)
+	ClientCtx.regConn(ClientCtx.Services.UserInputService.InputBegan:Connect(function(input, gp)
 		if not gp and input.UserInputType == Enum.UserInputType.MouseButton1 then
 			Adapter.lastM1FireAt = os.clock()
 		end
 	end))
-	DH.regCleanup(function()
+	ClientCtx.regCleanup(function()
 		for _, c in ipairs(Adapter._charConns) do pcall(function() c:Disconnect() end) end
 		table.clear(Adapter._charConns)
 		-- Ensure we never leave the player stuck holding Block on unload
@@ -1006,36 +1006,36 @@ end
 -- Channel B VFX / Network Packet binding
 function Adapter.bindVisualPackets(onPacket)
 	if EffectsRem and EffectsRem:IsA("RemoteEvent") then
-		DH.regConn(EffectsRem.OnClientEvent:Connect(function(name, data)
-			if DH.isAlive() then pcall(onPacket, "Effects", name, data) end
+		ClientCtx.regConn(EffectsRem.OnClientEvent:Connect(function(name, data)
+			if ClientCtx.isAlive() then pcall(onPacket, "Effects", name, data) end
 		end))
 	end
 	if EffectLocal and EffectLocal:IsA("BindableEvent") then
-		DH.regConn(EffectLocal.Event:Connect(function(name, data)
-			if DH.isAlive() then pcall(onPacket, "EffectLocal", name, data) end
+		ClientCtx.regConn(EffectLocal.Event:Connect(function(name, data)
+			if ClientCtx.isAlive() then pcall(onPacket, "EffectLocal", name, data) end
 		end))
 	end
 	if UpdateBall and UpdateBall:IsA("RemoteEvent") then
-		DH.regConn(UpdateBall.OnClientEvent:Connect(function(owner, pos)
-			if DH.isAlive() then pcall(onPacket, "UpdateBallPos", owner, pos) end
+		ClientCtx.regConn(UpdateBall.OnClientEvent:Connect(function(owner, pos)
+			if ClientCtx.isAlive() then pcall(onPacket, "UpdateBallPos", owner, pos) end
 		end))
 	end
 	if FruitFXRem and FruitFXRem:IsA("RemoteEvent") then
-		DH.regConn(FruitFXRem.OnClientEvent:Connect(function(kind, a, b)
-			if DH.isAlive() then pcall(onPacket, "FruitFX", kind, { a = a, b = b }) end
+		ClientCtx.regConn(FruitFXRem.OnClientEvent:Connect(function(kind, a, b)
+			if ClientCtx.isAlive() then pcall(onPacket, "FruitFX", kind, { a = a, b = b }) end
 		end))
 	end
 end
 
-DH.Adapter = Adapter
+ClientCtx.Adapter = Adapter
 
 -- ============================================================================
 -- DEMON HUNTER AUTO-PARRY — 03 CATALOGS (100% VERIFIED PlaceVersion 1869)
 -- Sourced from live ReplicatedStorage.Assets.Animations + KeyframeSequence
 -- markers/kinematics + Info/Components.luau + Info/Weapons.luau + LocalEffectModules
 -- ============================================================================
-local DH = rawget(_G, "__DH_AP_NS")
-assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 03_catalogs.lua")
+local ClientCtx = rawget(_G, "__ClientCtxNS")
+assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 03_catalogs.lua")
 
 local Catalogs = {}
 
@@ -2172,15 +2172,15 @@ Catalogs.PACKETS = {
 	["SuperFeint"]                = { kind = "feint_cancel" },
 }
 
-DH.Catalogs = Catalogs
+ClientCtx.Catalogs = Catalogs
 
 -- ============================================================================
 -- FLUFFY (DEMON HUNTER) — 04 PURE 3D HITBOX, TRAJECTORY & 3D VISUALIZER
 -- 100% deterministic math (lane OBB, circle+groundOnly, cone, ray, lockon,
 -- Point-Blank XZ cross-up guard, 3D swept CPA projectile intercept, track time).
 -- ============================================================================
-local DH = rawget(_G, "__DH_AP_NS")
-assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 04_hitbox_trajectory.lua")
+local ClientCtx = rawget(_G, "__ClientCtxNS")
+assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 04_hitbox_trajectory.lua")
 
 local Geometry = {}
 
@@ -2388,7 +2388,7 @@ local visActive = {}
 
 local function getVisFolder()
 	if visFolder and visFolder.Parent then return visFolder end
-	local cam = DH.Services.Workspace.CurrentCamera
+	local cam = ClientCtx.Services.Workspace.CurrentCamera
 	if not cam then return nil end
 	local f = Instance.new("Folder")
 	f.Name = "DH_AP_Hitbox3D"
@@ -2398,7 +2398,7 @@ local function getVisFolder()
 end
 
 function Geometry.drawDebugHitbox(spec, originCF, pad, reachMult, color, ttl)
-	if not DH.Cfg.showHitbox3D then return end
+	if not ClientCtx.Cfg.showHitbox3D then return end
 	local folder = getVisFolder()
 	if not folder then return end
 	local p = tonumber(pad) or 0
@@ -2439,7 +2439,7 @@ function Geometry.pruneDebugHitboxes()
 	local now = os.clock()
 	for i = #visActive, 1, -1 do
 		local entry = visActive[i]
-		if now >= entry.expire or not DH.Cfg.showHitbox3D then
+		if now >= entry.expire or not ClientCtx.Cfg.showHitbox3D then
 			if entry.part and entry.part.Parent then
 				pcall(function() entry.part:Destroy() end)
 			end
@@ -2448,7 +2448,7 @@ function Geometry.pruneDebugHitboxes()
 	end
 end
 
-DH.regCleanup(function()
+ClientCtx.regCleanup(function()
 	for _, entry in ipairs(visActive) do
 		if entry.part and entry.part.Parent then pcall(function() entry.part:Destroy() end) end
 	end
@@ -2457,22 +2457,22 @@ DH.regCleanup(function()
 	visFolder = nil
 end)
 
-DH.Geometry = Geometry
+ClientCtx.Geometry = Geometry
 
 -- ============================================================================
 -- FLUFFY (DEMON HUNTER) — 05 DUAL-CHANNEL AUTO-PARRY ENGINE
 -- Channel A: Multi-Animator AnimationTrack scheduler (T0 anchor, DidLoop, multiHits)
 -- Channel B: VFX & live-projectile 3D swept CPA tracker + Server Outcome Oracles
 -- ============================================================================
-local DH = rawget(_G, "__DH_AP_NS")
-assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 05_parry_engine.lua")
+local ClientCtx = rawget(_G, "__ClientCtxNS")
+assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 05_parry_engine.lua")
 
-local RunService  = DH.Services.RunService
-local HttpService = DH.Services.HttpService
-local LocalPlayer = DH.Services.LocalPlayer
-local Adapter     = DH.Adapter
-local Catalogs    = DH.Catalogs
-local Geometry    = DH.Geometry
+local RunService  = ClientCtx.Services.RunService
+local HttpService = ClientCtx.Services.HttpService
+local LocalPlayer = ClientCtx.Services.LocalPlayer
+local Adapter     = ClientCtx.Adapter
+local Catalogs    = ClientCtx.Catalogs
+local Geometry    = ClientCtx.Geometry
 
 local Engine = {
 	Running           = false,
@@ -2537,7 +2537,7 @@ function Engine.recordEvent(ev)
 	ev.t = math.floor(os.clock() * 1000) / 1000
 	T.buf[T.head] = ev
 	if T.count < T.cap then T.count += 1 end
-	if DH.Cfg.debugTelemetry then
+	if ClientCtx.Cfg.debugTelemetry then
 		print(("[DH_AP] %s | %s | rem=%.0fms | %s"):format(
 			tostring(ev.kind or "EV"),
 			tostring(ev.name or "?"),
@@ -2560,10 +2560,10 @@ end
 
 function Engine.exportTelemetryJson()
 	return HttpService:JSONEncode({
-		version = DH.Version,
+		version = ClientCtx.Version,
 		placeId = game.PlaceId,
 		placeVersion = game.PlaceVersion,
-		pingMs = math.floor(DH.getPingSec() * 1000),
+		pingMs = math.floor(ClientCtx.getPingSec() * 1000),
 		stats = Engine.Stats,
 		misses = Engine.MissLog,
 		events = Engine.getRecentEvents(128),
@@ -2573,7 +2573,7 @@ end
 function Engine.exportForensicReport()
 	local lines = {
 		("=== Demon Hunter AP v%s Forensic Telemetry (PV%d | DataPing %dms | RealRTT %dms) ==="):format(
-			DH.Version, game.PlaceVersion, math.floor(DH.getPingSec() * 1000), Adapter.lastMeasuredRttMs or 0
+			ClientCtx.Version, game.PlaceVersion, math.floor(ClientCtx.getPingSec() * 1000), Adapter.lastMeasuredRttMs or 0
 		),
 		("Stats: Parries=%d | Dodges=%d | Blocks=%d | Feints=%d | Sparks(P/B/D)=%d/%d/%d | UniqueMisses=%d"):format(
 			Engine.Stats.parriesTriggered,
@@ -2625,7 +2625,7 @@ function Engine.exportForensicReport()
 end
 
 local function isCategoryEnabled(cat)
-	local c = DH.Cfg
+	local c = ClientCtx.Cfg
 	if cat == "weapon"      then return c.catWeapon end
 	if cat == "breathing"   then return c.catBreathing end
 	if cat == "bda"         then return c.catBda end
@@ -2639,7 +2639,7 @@ end
 -- Pure decision function (exposed for offline unit tests!)
 -- Returns: "parry" | "dodge" | "block" | nil
 function Engine.chooseAction(spec, defState, cfg)
-	cfg = cfg or DH.Cfg
+	cfg = cfg or ClientCtx.Cfg
 	if not defState or not defState.alive or defState.isStunned then
 		return nil
 	end
@@ -2681,21 +2681,21 @@ end
 -- Real server entities require full 2-way RTT (0.5*RTT anim download + 0.5*RTT input upload).
 -- Local client-side SiL dummies have 0ms anim download delay, so they use silDummyPingScale.
 function Engine.computeLeadSec(actionKind, isSwinging, isLocalDummy, hasFeintCD)
-	local cfg = DH.Cfg
+	local cfg = ClientCtx.Cfg
 	local base = (actionKind == "dodge") and cfg.dodgeLeadBase or cfg.parryLeadBase
-	local rtt = DH.getPingSec()
+	local rtt = ClientCtx.getPingSec()
 	local scale = isLocalDummy and (cfg.silDummyPingScale or 0.62) or (cfg.pingCompScale or 0.85)
 	local pingComp = math.min(rtt * scale, cfg.maxPingComp or 0.42)
 	local lagComp = math.clamp(Engine._emaLagDt * 1.25, 0.01, 0.08)
 	local bias = (tonumber(cfg.leadBiasMs) or 0) / 1000
-	local feintExtra = (isSwinging and cfg.feintOwnSwing and (not hasFeintCD)) and (DH.Physics.feintBlockGap or 0.14) or 0
+	local feintExtra = (isSwinging and cfg.feintOwnSwing and (not hasFeintCD)) and (ClientCtx.Physics.feintBlockGap or 0.14) or 0
 	return math.clamp(base + pingComp + lagComp + bias + feintExtra, 0.05, 0.72)
 end
 
 -- Executes a defensive action (handles 2-layer mid-swing Feint, FeintCD fallback, and dynamic block hold)
 local function executeDefense(actionKind, threatName, remSec, threatOrigin, animId)
 	local now = os.clock()
-	local cfg = DH.Cfg
+	local cfg = ClientCtx.Cfg
 	local def = Adapter.getDefenseState()
 	if not def.alive or def.isStunned then return false end
 
@@ -2732,15 +2732,15 @@ local function executeDefense(actionKind, threatName, remSec, threatOrigin, anim
 			})
 			task.spawn(function()
 				local t0 = os.clock()
-				while DH.isAlive() and (Adapter.activeAnimFXCount or 0) > 0 and (os.clock() - t0) < 0.16 do
+				while ClientCtx.isAlive() and (Adapter.activeAnimFXCount or 0) > 0 and (os.clock() - t0) < 0.16 do
 					task.wait(0.012)
 				end
 				Engine._feintBusy = false
-				if not DH.isAlive() or not DH.Cfg.enabled then return end
+				if not ClientCtx.isAlive() or not ClientCtx.Cfg.enabled then return end
 				local d2 = Adapter.getDefenseState()
 				if not d2.alive or d2.isStunned then return end
 				if Adapter.pressBlock() then
-					local rtt = DH.getPingSec()
+					local rtt = ClientCtx.getPingSec()
 					local hold = math.clamp(cfg.minHoldSec + rtt * 0.35, cfg.minHoldSec, cfg.maxHoldSec)
 					Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, os.clock() + hold)
 					Engine.Stats.parriesTriggered += 1
@@ -2762,11 +2762,11 @@ local function executeDefense(actionKind, threatName, remSec, threatOrigin, anim
 			name = threatName,
 			animId = animId,
 			remMs = math.floor((remSec or 0) * 1000),
-			note = ("animFX=%d ping=%dms"):format(def.activeAnimFX or 0, math.floor(DH.getPingSec() * 1000)),
+			note = ("animFX=%d ping=%dms"):format(def.activeAnimFX or 0, math.floor(ClientCtx.getPingSec() * 1000)),
 		})
 		Adapter.tapFeintAsync(function(okFeint)
 			Engine._feintBusy = false
-			if not DH.isAlive() or not DH.Cfg.enabled then return end
+			if not ClientCtx.isAlive() or not ClientCtx.Cfg.enabled then return end
 			local d2 = Adapter.getDefenseState()
 			if not d2.alive or d2.isStunned then return end
 			if actionKind == "dodge" then
@@ -2778,7 +2778,7 @@ local function executeDefense(actionKind, threatName, remSec, threatOrigin, anim
 				end
 			else
 				if Adapter.pressBlock() then
-					local rtt = DH.getPingSec()
+					local rtt = ClientCtx.getPingSec()
 					local hold = math.clamp(cfg.minHoldSec + rtt * 0.35, cfg.minHoldSec, cfg.maxHoldSec)
 					Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, os.clock() + hold)
 					Engine.Stats.parriesTriggered += 1
@@ -2812,7 +2812,7 @@ local function executeDefense(actionKind, threatName, remSec, threatOrigin, anim
 	else
 		local ok = Adapter.pressBlock()
 		if ok then
-			local rtt = DH.getPingSec()
+			local rtt = ClientCtx.getPingSec()
 			local dynHold = math.clamp(cfg.minHoldSec + rtt * 0.35 + math.max(0, remSec or 0), cfg.minHoldSec, cfg.maxHoldSec)
 			Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, now + dynHold)
 			if actionKind == "parry" then
@@ -2929,7 +2929,7 @@ local function bindAnimator(model, uid, animator)
 	local okSig, sig = pcall(function() return animator.AnimationPlayed end)
 	if okSig and sig then
 		aconns[#aconns + 1] = sig:Connect(function(tr)
-			if DH.isAlive() and DH.Cfg.enabled then
+			if ClientCtx.isAlive() and ClientCtx.Cfg.enabled then
 				registerTrack(model, uid, tr)
 			end
 		end)
@@ -2976,7 +2976,7 @@ local function bindModel(model)
 
 	-- Catch dynamically spawned Animators / AnimationControllers (e.g. tentacles, dragons, weapon rigs)
 	rec.conns[#rec.conns + 1] = model.DescendantAdded:Connect(function(desc)
-		if not DH.isAlive() then return end
+		if not ClientCtx.isAlive() then return end
 		if desc:IsA("Animator") then
 			bindAnimator(model, uid, desc)
 		elseif desc:IsA("AnimationController") then
@@ -3007,7 +3007,7 @@ local function addPacketThreat(id, threat)
 end
 
 local function handleVisualPacket(source, name, data)
-	if not DH.Cfg.enabled then return end
+	if not ClientCtx.Cfg.enabled then return end
 	local myChar, myHrp = Adapter.getLocalCharacter()
 
 	-- Special remote: UpdateBallPos(owner, pos) for Wind-ball tracking
@@ -3279,7 +3279,7 @@ end
 -- MAIN HEARTBEAT EVALUATION LOOP (UNIFIED CHANNEL A + CHANNEL B)
 -- ============================================================================
 local function stepEngine(dt)
-	if not DH.isAlive() then return end
+	if not ClientCtx.isAlive() then return end
 
 	-- Rolling EMA low-FPS absorber
 	local clampedDt = math.clamp(dt or 0.016, 0.004, 0.15)
@@ -3295,14 +3295,14 @@ local function stepEngine(dt)
 		Adapter.releaseBlock()
 	end
 
-	if not DH.Cfg.enabled then return end
+	if not ClientCtx.Cfg.enabled then return end
 
 	local myChar, myHrp, myHum = Adapter.getLocalCharacter()
 	if not myChar then return end
 	local myPos = myHrp.Position
 	local myVel = myHrp.AssemblyLinearVelocity
 	local defState = Adapter.getDefenseState()
-	local cfg = DH.Cfg
+	local cfg = ClientCtx.Cfg
 
 	local bestCandidate = nil -- { rem, actionKind, name, originPos, animId, spec, originCF, reachMult, onFire }
 
@@ -3347,7 +3347,7 @@ local function stepEngine(dt)
 									rem = math.min(rem, remT0 + 0.02)
 
 									local actionKind = Engine.chooseAction(spec, defState, cfg)
-									local isDummy = DH.SiLMode and (model:GetAttribute("__DH_SIL_DUMMY") == true)
+									local isDummy = ClientCtx.SiLMode and (model:GetAttribute("__DH_SIL_DUMMY") == true)
 									local lead = Engine.computeLeadSec(actionKind or "parry", defState.isSwinging, isDummy, defState.hasFeintCD)
 
 									if rem <= lead and rem >= -0.06 then
@@ -3592,7 +3592,7 @@ function Engine.start()
 															sp.name, sp.hitAt, sp.reach, sp.shape,
 															sp.guardbreak and ",GB" or (sp.isGrab and ",GRAB" or "")
 														)
-														local inHb, _, reason = Geometry.evalHitbox(sp, hrp.CFrame, myPos, DH.Cfg.rangePad, sp.weaponScale and rMult or 1.0)
+														local inHb, _, reason = Geometry.evalHitbox(sp, hrp.CFrame, myPos, ClientCtx.Cfg.rangePad, sp.weaponScale and rMult or 1.0)
 														hbReason = (inHb and "IN:" or "OUT:") .. tostring(reason)
 														if not inHb and dist <= 22 then sawRejectedReason = reason end
 														local rSec = Geometry.computeTrackRemainingSec(tr.TimePosition or 0, sp.hitAt, tr.Speed or 1, sp.len)
@@ -3641,7 +3641,7 @@ function Engine.start()
 			end
 		end
 
-		local pingMs = math.floor(DH.getPingSec() * 1000)
+		local pingMs = math.floor(ClientCtx.getPingSec() * 1000)
 		local realRttMs = Adapter.lastMeasuredRttMs or 0
 		local effRtt = (realRttMs > 0) and realRttMs or pingMs
 		local cause = "OTHER"
@@ -3684,7 +3684,7 @@ function Engine.start()
 		Engine.MissLog[#Engine.MissLog + 1] = rec
 		if #Engine.MissLog > 64 then table.remove(Engine.MissLog, 1) end
 
-		if DH.Cfg.debugTelemetry then
+		if ClientCtx.Cfg.debugTelemetry then
 			local topAnim = nearby[1] and ("%s(%s tp=%.2f/%.2f dist=%.1f %s)"):format(
 				nearby[1].animId, nearby[1].status, nearby[1].tp, nearby[1].len, nearby[1].dist, nearby[1].hbReason
 			) or "none"
@@ -3715,17 +3715,17 @@ function Engine.start()
 		for _, ch in ipairs(liveFolder:GetChildren()) do
 			bindModel(ch)
 		end
-		DH.regConn(liveFolder.ChildAdded:Connect(function(ch)
-			if DH.isAlive() then bindModel(ch) end
+		ClientCtx.regConn(liveFolder.ChildAdded:Connect(function(ch)
+			if ClientCtx.isAlive() then bindModel(ch) end
 		end))
-		DH.regConn(liveFolder.ChildRemoved:Connect(function(ch)
+		ClientCtx.regConn(liveFolder.ChildRemoved:Connect(function(ch)
 			unbindModel(ch)
 		end))
 	end
 
-	Engine._hbConn = DH.regConn(RunService.Heartbeat:Connect(stepEngine))
+	Engine._hbConn = ClientCtx.regConn(RunService.Heartbeat:Connect(stepEngine))
 
-	DH.regCleanup(function()
+	ClientCtx.regCleanup(function()
 		Engine.Running = false
 		for _, rec in pairs(Engine._boundModels) do
 			for _, c in ipairs(rec.conns) do pcall(function() c:Disconnect() end) end
@@ -3770,7 +3770,7 @@ function Engine.resetStats()
 	Engine.Telemetry.count = 0
 end
 
-DH.Engine = Engine
+ClientCtx.Engine = Engine
 
 -- ============================================================================
 -- FLUFFY (DEMON HUNTER) — 05B CLEAN DRAWING ESP (PLAYERS, COMBAT NPCS & BOSSES)
@@ -3778,14 +3778,14 @@ DH.Engine = Engine
 -- live Parry/Block/Stun state tags, and distance using native Drawing API.
 -- Automatically filters out static/non-target display NPCs verified on Tokyo PV1876.
 -- ============================================================================
-local DH = rawget(_G, "__DH_AP_NS")
-assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 05b_esp.lua")
+local ClientCtx = rawget(_G, "__ClientCtxNS")
+assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 05b_esp.lua")
 
-local Players     = DH.Services.Players
-local RunService  = DH.Services.RunService
-local Workspace   = DH.Services.Workspace
-local LocalPlayer = DH.Services.LocalPlayer
-local Cfg         = DH.Cfg
+local Players     = ClientCtx.Services.Players
+local RunService  = ClientCtx.Services.RunService
+local Workspace   = ClientCtx.Services.Workspace
+local LocalPlayer = ClientCtx.Services.LocalPlayer
+local Cfg         = ClientCtx.Cfg
 
 local HAS_DRAWING = (type(Drawing) == "table" or type(Drawing) == "userdata")
 	and pcall(function() return Drawing.new end)
@@ -3852,7 +3852,7 @@ function ESP.classifyModel(model)
 		local bda = (bdaObj and bdaObj:IsA("StringValue") and bdaObj.Value ~= "") and bdaObj.Value
 			or tostring(model:GetAttribute("StyleBDA") or "")
 		local lvl = tonumber(model:GetAttribute("trueLVL"))
-		local staffRole = DH.StaffUserIds and DH.StaffUserIds[plr.UserId]
+		local staffRole = ClientCtx.StaffUserIds and ClientCtx.StaffUserIds[plr.UserId]
 
 		local style = (race == "Demon") and (bda ~= "" and bda or "Demon")
 			or (breath ~= "" and breath or (race ~= "" and race or "Player"))
@@ -4015,7 +4015,7 @@ local function refreshEntries()
 end
 
 local function stepESP()
-	if not DH.isAlive() or not HAS_DRAWING then return end
+	if not ClientCtx.isAlive() or not HAS_DRAWING then return end
 
 	local wantPlayers = Cfg.espPlayers == true
 	local wantNpcs    = Cfg.espNpcs == true
@@ -4138,23 +4138,23 @@ function ESP.start()
 	refreshEntries()
 	local live = Workspace:FindFirstChild("Live")
 	if live then
-		DH.regConn(live.ChildAdded:Connect(function(ch)
-			if DH.isAlive() and ch:IsA("Model") then
+		ClientCtx.regConn(live.ChildAdded:Connect(function(ch)
+			if ClientCtx.isAlive() and ch:IsA("Model") then
 				task.delay(0.15, function()
-					if DH.isAlive() and ch.Parent and not ESP._entries[ch] then
+					if ClientCtx.isAlive() and ch.Parent and not ESP._entries[ch] then
 						local meta = ESP.classifyModel(ch)
 						if meta then createEntry(ch, meta) end
 					end
 				end)
 			end
 		end))
-		DH.regConn(live.ChildRemoved:Connect(function(ch)
+		ClientCtx.regConn(live.ChildRemoved:Connect(function(ch)
 			destroyEntry(ch)
 		end))
 	end
 
-	DH.regConn(RunService.RenderStepped:Connect(stepESP))
-	DH.regCleanup(function()
+	ClientCtx.regConn(RunService.RenderStepped:Connect(stepESP))
+	ClientCtx.regCleanup(function()
 		ESP.Running = false
 		ESP.ActiveCount = 0
 		ESP.VisibleCount = 0
@@ -4164,7 +4164,7 @@ function ESP.start()
 	end)
 end
 
-DH.ESP = ESP
+ClientCtx.ESP = ESP
 
 -- ============================================================================
 -- FLUFFY (DEMON HUNTER) — 05C MOVEMENT (FLY / HIGH SPEED) & PRIORITY AUTO-FARM
@@ -4180,18 +4180,18 @@ DH.ESP = ESP
 --   - Safe underground surface pop-up on disabling Below/Fly
 -- ============================================================================
 do
-	local DH = rawget(_G, "__DH_AP_NS")
-	assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 05c_movement_farm.lua")
+	local ClientCtx = rawget(_G, "__ClientCtxNS")
+	assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 05c_movement_farm.lua")
 
-	local Players           = DH.Services.Players
-	local RunService        = DH.Services.RunService
-	local Workspace         = DH.Services.Workspace
-	local ReplicatedStorage = DH.Services.ReplicatedStorage
-	local UserInputService  = DH.Services.UserInputService
+	local Players           = ClientCtx.Services.Players
+	local RunService        = ClientCtx.Services.RunService
+	local Workspace         = ClientCtx.Services.Workspace
+	local ReplicatedStorage = ClientCtx.Services.ReplicatedStorage
+	local UserInputService  = ClientCtx.Services.UserInputService
 	local CollectionService = game:GetService("CollectionService")
-	local LocalPlayer       = DH.Services.LocalPlayer
-	local Cfg               = DH.Cfg
-	local Adapter           = DH.Adapter
+	local LocalPlayer       = ClientCtx.Services.LocalPlayer
+	local Cfg               = ClientCtx.Cfg
+	local Adapter           = ClientCtx.Adapter
 
 	local EVENTS        = ReplicatedStorage:FindFirstChild("EVENTS")
 	local ServerInput   = EVENTS and EVENTS:FindFirstChild("ServerInput")
@@ -4527,7 +4527,7 @@ do
 						if Movement._lastInstaKillAt and (os.clock() - Movement._lastInstaKillAt) > 2.0 then
 							Movement._lastInstaKillAt = os.clock()
 							local nm = tostring(m:GetAttribute("NPCName") or m.Name)
-							if DH.notify then DH.notify("Insta-Kill", nm .. " (ownership held)", 2) end
+							if ClientCtx.notify then ClientCtx.notify("Insta-Kill", nm .. " (ownership held)", 2) end
 						end
 					end
 				end
@@ -4585,7 +4585,7 @@ do
 		local s = math.max(0, math.floor(sec))
 		local h = math.floor(s / 3600)
 		local m = math.floor((s % 3600) / 60)
-		if h > 0 then return ("%dh%02dm"):format(h, m) end
+		if h > 0 then return ("%ClientCtx%02dm"):format(h, m) end
 		if m > 0 then return ("%dm%02ds"):format(m, s % 60) end
 		return ("%ds"):format(s)
 	end
@@ -4912,7 +4912,7 @@ do
 
 		local def = Adapter.getDefenseState()
 		if (not def.alive) or def.isStunned or def.isParrying or def.isBlocking or def.isDodging then return end
-		if DH.Engine and DH.Engine._feintBusy then return end
+		if ClientCtx.Engine and ClientCtx.Engine._feintBusy then return end
 
 		local combat = char:FindFirstChild("Combat")
 		if not combat then
@@ -5477,8 +5477,8 @@ do
 	-- MAIN HEARTBEAT & STEPPED LOOPS
 	-- ========================================================================
 	local function stepHeartbeat(dt)
-		if not DH.isAlive() then return end
-		if DH.AutoMission and type(DH.AutoMission.isControllingMovement) == "function" and DH.AutoMission.isControllingMovement() then
+		if not ClientCtx.isAlive() then return end
+		if ClientCtx.AutoMission and type(ClientCtx.AutoMission.isControllingMovement) == "function" and ClientCtx.AutoMission.isControllingMovement() then
 			Movement.CurrentTarget = nil
 			Movement.ActivePrioSlot = 0
 			Movement.ActivePrioMode = "Mission"
@@ -5706,10 +5706,10 @@ do
 	end
 
 	local function stepStepped()
-		if not DH.isAlive() then return end
+		if not ClientCtx.isAlive() then return end
 		local char = LocalPlayer.Character
 		if not char then return end
-		local missionNoclip = DH.AutoMission and type(DH.AutoMission.needsNoclip) == "function" and DH.AutoMission.needsNoclip() or false
+		local missionNoclip = ClientCtx.AutoMission and type(ClientCtx.AutoMission.needsNoclip) == "function" and ClientCtx.AutoMission.needsNoclip() or false
 		local needNoclip = (Cfg.flyEnabled == true) or isAnyFarmEnabled() or missionNoclip
 		if (not needNoclip) and Movement._noclipActive then
 			popToSurfaceIfUnderground(char)
@@ -5734,19 +5734,19 @@ do
 		if Movement.Running then return end
 		Movement.Running = true
 		cacheStreamedBossSpawners()
-		DH.regConn(CollectionService:GetInstanceAddedSignal("BossSpawner"):Connect(function()
-			if DH.isAlive() then cacheStreamedBossSpawners() end
+		ClientCtx.regConn(CollectionService:GetInstanceAddedSignal("BossSpawner"):Connect(function()
+			if ClientCtx.isAlive() then cacheStreamedBossSpawners() end
 		end))
 		if BossHPEvent and BossHPEvent:IsA("RemoteEvent") then
-			DH.regConn(BossHPEvent.OnClientEvent:Connect(function()
-				if DH.isAlive() then
+			ClientCtx.regConn(BossHPEvent.OnClientEvent:Connect(function()
+				if ClientCtx.isAlive() then
 					Movement._activeBossUntil = os.clock() + 12.0
 				end
 			end))
 		end
-		DH.regConn(RunService.Heartbeat:Connect(stepHeartbeat))
-		DH.regConn(RunService.Stepped:Connect(stepStepped))
-		DH.regCleanup(function()
+		ClientCtx.regConn(RunService.Heartbeat:Connect(stepHeartbeat))
+		ClientCtx.regConn(RunService.Stepped:Connect(stepStepped))
+		ClientCtx.regCleanup(function()
 			Movement.Running = false
 			Movement.CurrentTarget = nil
 			if Movement._noclipActive then
@@ -5756,7 +5756,7 @@ do
 		end)
 	end
 
-	DH.Movement = Movement
+	ClientCtx.Movement = Movement
 end
 
 -- ============================================================================
@@ -5779,22 +5779,22 @@ end
 --                 stale-queue recycle, and seamless cross-server autoload handoff.
 -- ============================================================================
 do
-	local DH = rawget(_G, "__DH_AP_NS")
-	assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 05d_auto_mission.lua")
+	local ClientCtx = rawget(_G, "__ClientCtxNS")
+	assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 05d_auto_mission.lua")
 
-	local Players           = DH.Services.Players
-	local RunService        = DH.Services.RunService
-	local Workspace         = DH.Services.Workspace
-	local ReplicatedStorage = DH.Services.ReplicatedStorage
+	local Players           = ClientCtx.Services.Players
+	local RunService        = ClientCtx.Services.RunService
+	local Workspace         = ClientCtx.Services.Workspace
+	local ReplicatedStorage = ClientCtx.Services.ReplicatedStorage
 	local CollectionService = game:GetService("CollectionService")
 	local PathfindingSvc    = game:GetService("PathfindingService")
 	local VirtualInputMgr   = nil
 	pcall(function() VirtualInputMgr = game:GetService("VirtualInputManager") end)
 
-	local LocalPlayer = DH.Services.LocalPlayer
-	local Cfg         = DH.Cfg
-	local Adapter     = DH.Adapter
-	local Movement    = DH.Movement
+	local LocalPlayer = ClientCtx.Services.LocalPlayer
+	local Cfg         = ClientCtx.Cfg
+	local Adapter     = ClientCtx.Adapter
+	local Movement    = ClientCtx.Movement
 
 	local EVENTS             = nil
 	local FamiliarsFolder    = nil
@@ -7325,8 +7325,8 @@ do
 		bindGameRefs()
 		if (not _crowHooked) and CrowMissionEvent and CrowMissionEvent:IsA("RemoteEvent") then
 			_crowHooked = true
-			DH.regConn(CrowMissionEvent.OnClientEvent:Connect(function(cmd, a, b)
-				if not DH.isAlive() then return end
+			ClientCtx.regConn(CrowMissionEvent.OnClientEvent:Connect(function(cmd, a, b)
+				if not ClientCtx.isAlive() then return end
 				if cmd == "startCrow" then
 					AutoMission._crowActive = true
 					AutoMission._crowFrozen = false
@@ -7351,8 +7351,8 @@ do
 		end
 		if (not _eyeHooked) and DemonEyeReconEvent and DemonEyeReconEvent:IsA("RemoteEvent") then
 			_eyeHooked = true
-			DH.regConn(DemonEyeReconEvent.OnClientEvent:Connect(function(cmd, a, b)
-				if not DH.isAlive() then return end
+			ClientCtx.regConn(DemonEyeReconEvent.OnClientEvent:Connect(function(cmd, a, b)
+				if not ClientCtx.isAlive() then return end
 				-- Verified remote name from DemonEyeReconClient.luau:1018 ("startEye", NOT "startGroundMovement")
 				if cmd == "startEye" or cmd == "resumeEye" then
 					AutoMission._eyeActive = true
@@ -7399,7 +7399,7 @@ do
 	-- MAIN HEARTBEAT CONTROLLER
 	-- ========================================================================
 	local function stepMissionHeartbeat(dt)
-		if not DH.isAlive() then return end
+		if not ClientCtx.isAlive() then return end
 		if (not FamiliarToggle) or (not _crowHooked) or (not DayNightWheel) then
 			ensureRemoteHooks()
 		end
@@ -8152,9 +8152,9 @@ do
 		AutoMission._lastProgressAt = os.clock()
 
 		ensureRemoteHooks()
-		DH.regConn(RunService.Heartbeat:Connect(stepMissionHeartbeat))
+		ClientCtx.regConn(RunService.Heartbeat:Connect(stepMissionHeartbeat))
 
-		DH.regCleanup(function()
+		ClientCtx.regCleanup(function()
 			releaseFlightKeys()
 			AutoMission.Running = false
 			AutoMission._needNoclip = false
@@ -8163,29 +8163,29 @@ do
 		end)
 	end
 
-	DH.AutoMission = AutoMission
+	ClientCtx.AutoMission = AutoMission
 end
 
 -- ============================================================================
--- FLUFFY (DEMON HUNTER) — 06 MINIMAL UI, TELEMETRY LOGGER & LIFECYCLE
--- Everything (491 attacks, 29 VFX/projectiles, Auto-Feint, GB/Grab Dodge,
--- Weapon Reach Scaling, Velocity Prediction, Staff Guard, Anti-AFK) runs
--- built-in automatically; UI exposes only Auto-Parry, Hitbox Visualizer,
--- and Forensic Telemetry Logger.
+-- FLUFFY (DEMON HUNTER) - 06 UI, TELEMETRY HUD & LIFECYCLE
+-- Everything (491 attacks, 29 VFX/projectiles, auto-feint, GB/Grab dodge, reach
+-- scaling, velocity prediction, staff guard, anti-AFK) runs built-in. The UI
+-- exposes Auto-Parry, the farm/mission toggles, hitbox visualizer and telemetry.
+-- House UI: BeverlyLIB 326e5a3, Side layout, 172px sidebar, 740x540, r=10.
 -- ============================================================================
-local DH = rawget(_G, "__DH_AP_NS")
-assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 06_ui_lifecycle.lua")
+local ClientCtx = rawget(_G, "__ClientCtxNS")
+assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 06_ui_lifecycle.lua")
 
-local Players     = DH.Services.Players
-local RunService  = DH.Services.RunService
-local CoreGui     = DH.Services.CoreGui
-local VirtualUser = DH.Services.VirtualUser
-local LocalPlayer = DH.Services.LocalPlayer
-local Cfg         = DH.Cfg
-local Engine      = DH.Engine
-local Catalogs    = DH.Catalogs
+local Players     = ClientCtx.Services.Players
+local RunService  = ClientCtx.Services.RunService
+local CoreGui     = ClientCtx.Services.CoreGui
+local VirtualUser = ClientCtx.Services.VirtualUser
+local LocalPlayer = ClientCtx.Services.LocalPlayer
+local Cfg         = ClientCtx.Cfg
+local Engine      = ClientCtx.Engine
+local Catalogs    = ClientCtx.Catalogs
 
--- Count catalog totals once for UI summary
+-- Catalog totals for the UI summary
 local nAttacks, nCounters, nNonThreats, nPackets = 0, 0, 0, 0
 for _ in pairs(Catalogs.ATTACKS) do nAttacks += 1 end
 for _ in pairs(Catalogs.COUNTER_STANCES) do nCounters += 1 end
@@ -8197,36 +8197,40 @@ for _ in pairs(Catalogs.PACKETS) do nPackets += 1 end
 -- ============================================================================
 local function checkStaffPlayer(plr)
 	if not Cfg.staffGuardEnabled or not plr or plr == LocalPlayer then return end
-	local role = DH.StaffUserIds[plr.UserId]
+	local role = ClientCtx.StaffUserIds[plr.UserId]
 	if not role then return end
-	DH.notify("Staff Guard Alert", ("%s (%s) detected in server!"):format(plr.Name, role), 8)
+	ClientCtx.notify("Staff Guard Alert", ("%s (%s) detected in server"):format(plr.Name, role), 8)
 	if Cfg.staffGuardAction == "DisableAP" then
 		Cfg.enabled = false
-		DH.notify("Staff Guard", "Auto-Parry paused automatically.", 5)
+		ClientCtx.notify("Staff Guard", "Auto-Parry paused automatically.", 5)
 	end
 end
 
 for _, plr in ipairs(Players:GetPlayers()) do
 	checkStaffPlayer(plr)
 end
-DH.regConn(Players.PlayerAdded:Connect(function(plr)
-	if DH.isAlive() then checkStaffPlayer(plr) end
+ClientCtx.regConn(Players.PlayerAdded:Connect(function(plr)
+	if ClientCtx.isAlive() then checkStaffPlayer(plr) end
 end))
 
 -- ============================================================================
--- BUILT-IN ANTI-AFK
+-- SAFE ANTI-AFK (VirtualUser only; LocalPlayer.Idled is never touched)
 -- ============================================================================
-DH.regConn(LocalPlayer.Idled:Connect(function()
-	if DH.isAlive() and Cfg.antiAfk then
+do
+	local lastPoke = os.clock()
+	ClientCtx.regConn(RunService.Heartbeat:Connect(function()
+		if not ClientCtx.isAlive() or not Cfg.antiAfk then return end
+		if os.clock() - lastPoke < 240 then return end
+		lastPoke = os.clock()
 		pcall(function()
 			VirtualUser:CaptureController()
 			VirtualUser:ClickButton2(Vector2.new())
 		end)
-	end
-end))
+	end))
+end
 
 -- ============================================================================
--- FLOATING COMPACT TELEMETRY HUD (toggled with Telemetry Logger)
+-- FLOATING TELEMETRY HUD (Dusty Rose, toggled with the telemetry logger)
 -- ============================================================================
 local hudGui, hudLabel
 do
@@ -8239,7 +8243,7 @@ do
 	end
 
 	hudGui = Instance.new("ScreenGui")
-	hudGui.Name = "DH_AP_Hud"
+	hudGui.Name = "FluffyHud"
 	hudGui.ResetOnSpawn = false
 	hudGui.IgnoreGuiInset = true
 	hudGui:SetAttribute("FluffyOwner", "DemonHunter")
@@ -8248,53 +8252,83 @@ do
 	pill.Name = "StatusPill"
 	pill.Size = UDim2.fromOffset(440, 30)
 	pill.Position = UDim2.new(0.5, -220, 0, 10)
-	pill.BackgroundColor3 = Color3.fromRGB(16, 18, 26)
-	pill.BackgroundTransparency = 0.16
+	pill.BackgroundColor3 = Color3.fromRGB(20, 16, 17)
+	pill.BackgroundTransparency = 0.12
 	pill.BorderSizePixel = 0
 	pill.Parent = hudGui
-	Instance.new("UICorner", pill).CornerRadius = UDim.new(0, 8)
-	local stroke = Instance.new("UIStroke", pill)
-	stroke.Color = Color3.fromRGB(95, 165, 255)
-	stroke.Thickness = 1.2
+	Instance.new("UICorner", pill).CornerRadius = UDim.new(0, 15)
 
 	hudLabel = Instance.new("TextLabel")
 	hudLabel.Size = UDim2.fromScale(1, 1)
 	hudLabel.BackgroundTransparency = 1
 	hudLabel.Font = Enum.Font.GothamMedium
 	hudLabel.TextSize = 12
-	hudLabel.TextColor3 = Color3.fromRGB(235, 240, 255)
-	hudLabel.Text = "Demon Hunter AP v" .. DH.Version .. " | Ready"
+	hudLabel.TextColor3 = Color3.fromRGB(245, 236, 238)
+	pill.BackgroundColor3 = Color3.fromRGB(20, 16, 17)
+	hudLabel.Text = "Demon Hunter AP v" .. ClientCtx.Version .. " | Ready"
 	hudLabel.Parent = pill
 
 	hudGui.Enabled = Cfg.showParryHud
 	hudGui.Parent = parentGui
 
-	DH.regCleanup(function()
+	ClientCtx.regCleanup(function()
 		if hudGui and hudGui.Parent then pcall(function() hudGui:Destroy() end) end
 	end)
 
 	local lastHudTick = 0
-	DH.regConn(RunService.Heartbeat:Connect(function()
-		if not DH.isAlive() or not hudGui then return end
+	ClientCtx.regConn(RunService.Heartbeat:Connect(function()
+		if not ClientCtx.isAlive() or not hudGui then return end
 		hudGui.Enabled = Cfg.showParryHud == true
 		if not hudGui.Enabled then return end
 		local now = os.clock()
 		if now - lastHudTick < 0.12 then return end
 		lastHudTick = now
 		local st = Engine.Stats
-		local pingMs = math.floor(DH.getPingSec() * 1000)
-		local missN = #Engine.MissLog
-		hudLabel.Text = ("DH AP %s | P:%d D:%d | Spark:%d/%d | Miss:%d | %dms | %s"):format(
+		local pingMs = math.floor(ClientCtx.getPingSec() * 1000)
+		hudLabel.Text = ("DH %s | P:%d D:%d | Spark:%d/%d | Miss:%d | %dms | %s"):format(
 			Cfg.enabled and "ON" or "OFF",
 			st.parriesTriggered,
 			st.dodgesTriggered,
 			st.oracleParrySparks,
 			st.oracleDodgeSmears,
-			missN,
+			#Engine.MissLog,
 			pingMs,
 			tostring(st.lastActionText):sub(1, 22)
 		)
 	end))
+end
+
+-- ============================================================================
+-- BRAND LOGO (validated PNG bytes before getcustomasset)
+-- ============================================================================
+local function resolveBrandLogo()
+	if ClientCtx.__brandLogoResolved then
+		return ClientCtx.__brandLogo
+	end
+	ClientCtx.__brandLogoResolved = true
+	local LOGO_PNG = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAXklEQVR42u3XuQ0AIBADwWubWmiQLkwJ6D4wkoMNkSYCY2tMe5kJEDiEQ20AOCsDIFkKgKJCABTnAqCpPwBojhuASwkggAC8AN2Eeg1pBgnFJKMYpRSznOZjor9hSxuR9Ap7KMMX7QAAAABJRU5ErkJggg=="
+	local LOGO_BYTES = 151
+	local decode = rawget(_G, "base64_decode") or rawget(_G, "Base64Decode")
+	local assetFn = rawget(_G, "getcustomasset") or rawget(_G, "getsynasset")
+	if type(decode) ~= "function" or type(assetFn) ~= "function" or type(writefile) ~= "function" then
+		return nil
+	end
+	local ok, data = pcall(decode, LOGO_PNG)
+	if not ok or type(data) ~= "string" or #data ~= LOGO_BYTES or data:sub(1, 8) ~= "\137PNG\r\n\26\n" then
+		warn("[DH_AP] brand logo failed validation")
+		return nil
+	end
+	if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder("Fluffy") then
+		pcall(makefolder, "Fluffy")
+	end
+	local path = "Fluffy/logo_" .. LOGO_BYTES .. ".png"
+	pcall(writefile, path, data)
+	local okAsset, asset = pcall(assetFn, path)
+	if okAsset and type(asset) == "string" then
+		ClientCtx.__brandLogo = asset
+		return asset
+	end
+	return nil
 end
 
 local function loadAddon(baseUrl, relPath)
@@ -8315,591 +8349,504 @@ local function loadAddon(baseUrl, relPath)
 end
 
 -- ============================================================================
--- BEVERLYLIB (OBSIDIAN) WINDOW — 5 TABS + SAVEMANAGER / THEMEMANAGER CONFIG
+-- WINDOW & MODULES
 -- ============================================================================
 local function initUI()
-	local base = "https://raw.githubusercontent.com/bevankeren/BeverlyLIB/refs/heads/main/"
-	local Library = loadAddon(base, "Library.lua?v=b2dc65c")
+	local LIB_REV = "326e5a3"
+	local LIB_PIN = "https://raw.githubusercontent.com/bevankeren/BeverlyLIB/" .. LIB_REV .. "/"
+	local LIB_REPO = "https://raw.githubusercontent.com/bevankeren/BeverlyLIB/refs/heads/main/"
+
+	local Library = loadAddon(LIB_PIN, "Library.lua") or loadAddon(LIB_REPO, "Library.lua")
 	if not Library then
 		warn("[DH_AP] Could not fetch BeverlyLIB; running headless.")
 		return
 	end
-	DH.Library = Library
+	ClientCtx.Library = Library
 
-	local ThemeManager = loadAddon(base, "addons/ThemeManager.lua")
-	local SaveManager  = loadAddon(base, "addons/SaveManager.lua")
+	local ThemeManager = loadAddon(LIB_PIN, "addons/ThemeManager.lua")
+	local SaveManager  = loadAddon(LIB_PIN, "addons/SaveManager.lua")
+	local brandLogo    = resolveBrandLogo()
 
 	local Window = Library:CreateWindow({
-		Title       = "Fluffy",
-		Version     = "Demon Hunter",
-		Badge       = "v" .. DH.Version,
-		TabLayout   = "Top",
-		ShowProfile = true,
-		Username    = true,
-		Footer      = ("PV%d | %d Attacks | %d VFX"):format(game.PlaceVersion, nAttacks, nPackets),
+		Title                  = "Fluffy",
+		Version                = "Demon Hunter",
+		Icon                   = brandLogo,
+		IconSize               = UDim2.fromOffset(22, 22),
+		Badge                  = "v" .. ClientCtx.Version,
+		TabLayout              = "Side",
+		SideTabsWidth          = 172,
+		Size                   = UDim2.fromOffset(740, 540),
+		CornerRadius           = 10,
+		IconRail               = false,
+		ExpandIconRail         = false,
+		ModuleAccents          = false,
+		AdaptiveColumns        = true,
+		ShowProfile            = true,
+		Username               = true,
+		ScriptStatus           = true,
+		ScriptHeartbeatTimeout = 12,
+		GlobalSearch           = true,
+		Footer                 = "",
+		FooterLeft             = "Fluffy · Demon Hunter",
+		FooterRight            = "v" .. ClientCtx.Version,
+		Center                 = true,
+		AutoShow               = true,
+		Resizable              = true,
+		NotifySide             = "Right",
+		ToggleKeybind          = Enum.KeyCode.RightShift,
+		Animations             = {
+			ToggleWindow = true,
+			TabSwitch    = true,
+			Groupbox     = true,
+			Dropdown     = true,
+			KeyPicker    = true,
+			ScriptPulse  = false,
+		},
 	})
-	DH.Window = Window
+	ClientCtx.Window = Window
 
-	-- ------------------------------------------------------------------------
-	-- TAB 1: AUTO-PARRY (all toggles default OFF on fresh exec)
-	-- ------------------------------------------------------------------------
-	local tabAP   = Window:AddTab("Auto-Parry", "shield")
-	local leftAP  = tabAP:AddLeftGroupbox("Controls")
-	local rightAP = tabAP:AddRightGroupbox("Telemetry & Miss Logger")
+	if Library.ScreenGui then
+		pcall(function() Library.ScreenGui:SetAttribute("FluffyOwner", "DemonHunter") end)
+	end
+	if Library.OverlayScreenGui then
+		pcall(function() Library.OverlayScreenGui:SetAttribute("FluffyOwner", "DemonHunter") end)
+	end
+	if type(Window.SetProfile) == "function" then
+		pcall(Window.SetProfile, Window, { Name = LocalPlayer.DisplayName, Game = "Demon Hunter" })
+	end
+	pcall(function() Window:SetScriptStatus("Idle", "Demon Hunter") end)
 
-	leftAP:AddToggle("DH_Enabled", {
-		Text = "Auto-Parry",
-		Default = false,
-		Callback = function(v) Cfg.enabled = v end,
-	}):AddKeyPicker("DH_Key_AutoParry", {
-		Default = "None",
-		Mode = "Toggle",
-		SyncToggleState = true,
-		Text = "Auto-Parry",
-	})
-	leftAP:AddToggle("DH_TelemetryLogger", {
-		Text = "Telemetry Logger & HUD",
-		Default = false,
-		Callback = function(v)
-			Cfg.showParryHud = v
-			Cfg.debugTelemetry = v
-		end,
-	}):AddKeyPicker("DH_Key_Telemetry", {
-		Default = "None",
-		Mode = "Toggle",
-		SyncToggleState = true,
-		Text = "Telemetry HUD",
-	})
-	leftAP:AddLabel(
-		("Built-In Coverage:\n%d Moves | %d Counters | %d VFX/Proj\nAuto-Feint, GB/Grab Dodge & Ping Comp"):format(
-			nAttacks, nCounters, nPackets
-		),
-		true
-	)
+	local catMain  = Window:AddCategory({ Name = "Main",  Order = 1 })
+	local catOther = Window:AddCategory({ Name = "Other", Order = 2 })
 
-	rightAP:AddButton({
-		Text = "Copy Miss & Telemetry Log",
-		Func = function()
-			local reportText = Engine.exportForensicReport()
-			local jsonText = Engine.exportTelemetryJson()
-			local copied, saved = false, false
-			if type(setclipboard) == "function" then
-				copied = pcall(setclipboard, reportText)
-			end
-			if type(writefile) == "function" then
-				saved = pcall(writefile, "dh_ap_telemetry.json", jsonText)
-			end
-			local note = (copied and "Copied report to clipboard" or "Saved log")
-				.. (saved and " + dh_ap_telemetry.json" or "")
-			DH.notify("Forensic Log Ready", note, 4)
-		end,
-	})
-	rightAP:AddButton({
-		Text = "Clear Telemetry Log",
-		Func = function()
-			Engine.resetStats()
-			DH.notify("Telemetry Cleared", "Stats & miss log reset.", 3)
-		end,
+	Window:AddHomeTemplate({
+		Name     = "Home",
+		Icon     = "home",
+		Order    = 0,
+		Category = catMain,
+		Version  = "v" .. ClientCtx.Version,
+		Edition  = "Premium",
+		Stats    = false,
+		Changes  = {
+			"Dusty Rose warm velvet redesign",
+			("Catalog: %d moves, %d counters, %d VFX"):format(nAttacks, nCounters, nPackets),
+			"Sidebar modules: Parry, Farm, Mission, Visual, Movement",
+			"Single unload path with epoch guards",
+		},
 	})
 
-	-- ------------------------------------------------------------------------
-	-- TAB 2: AUTO-FARM (Standalone Mob / Boss-Raid / Roam + Dedicated Priority Farm)
-	-- ------------------------------------------------------------------------
-	local Movement   = DH.Movement
-	local prioModes  = (Movement and Movement.PRIO_MODES) or { "Selected Boss", "Selected Mob", "Nearest", "Roam Farm", "None" }
-	local bossValues = (Movement and Movement.BOSS_ORDER) or { "Rui" }
-	local mobValues  = (Movement and Movement.MOB_ORDER) or { "Spider Demon", "Savage Demon", "Demon NPC (Any)" }
+	local modParry    = catMain:AddTab({ Name = "Parry",    Icon = "shield" })
+	local modFarm     = catMain:AddTab({ Name = "Farm",     Icon = "swords" })
+	local modMission  = catMain:AddTab({ Name = "Mission",  Icon = "compass" })
+	local modVisual   = catMain:AddTab({ Name = "Visual",   Icon = "eye" })
+	local modMove     = catMain:AddTab({ Name = "Movement", Icon = "zap" })
+	local modSettings = catOther:AddTab({ Name = "Settings", Icon = "settings" })
 
-	local tabFarm     = Window:AddTab("Auto-Farm", "swords")
-	local leftSolo    = tabFarm:AddLeftGroupbox("Standalone Auto-Farm")
-	local rightPrio   = tabFarm:AddRightGroupbox("Auto Priority Farm")
-	local leftAttach  = tabFarm:AddRightGroupbox("Attach & Combat")
+	local ui = {}
+	ClientCtx.UI = ui
 
-	leftSolo:AddToggle("DH_FarmMob", {
-		Text = "Auto-Farm Mob",
-		Default = false,
-		Tooltip = "Standalone mob farm without Priority (Nearest or Selected Mobs)",
-		Callback = function(v) Cfg.farmMobEnabled = v end,
-	}):AddKeyPicker("DH_Key_FarmMob", {
-		Default = "None",
-		Mode = "Toggle",
-		SyncToggleState = true,
-		Text = "Auto-Farm Mob",
-	})
-	leftSolo:AddDropdown("DH_FarmMobMode", {
-		Text = "Mob Mode",
-		Values = { "Nearest", "Selected Mob" },
-		Default = Cfg.farmMobMode,
-		Callback = function(v) Cfg.farmMobMode = v end,
-	})
-	leftSolo:AddDropdown("DH_SelectedMobs", {
-		Text = "Selected Mobs",
-		Values = mobValues,
-		Default = {},
-		Multi = true,
-		Searchable = true,
-		MaxVisibleDropdownItems = 6,
-		Tooltip = "Pick 1 or more mobs (used by Standalone Selected Mob & Priority Farm)",
-		Callback = function(val)
-			Cfg.farmSelectedMobs = Movement and Movement.normalizeMultiSelection(val) or {}
-		end,
-	})
-	leftSolo:AddDivider()
-	leftSolo:AddToggle("DH_FarmBoss", {
-		Text = "Auto Boss / Raid",
-		Default = false,
-		Tooltip = "Standalone Boss & Raid Ring farm (underground Join Raid + Force Start)",
-		Callback = function(v) Cfg.farmBossEnabled = v end,
-	}):AddKeyPicker("DH_Key_FarmBoss", {
-		Default = "None",
-		Mode = "Toggle",
-		SyncToggleState = true,
-		Text = "Auto Boss / Raid",
-	})
-	leftSolo:AddDropdown("DH_SelectedBosses", {
-		Text = "Selected Bosses",
-		Values = bossValues,
-		Default = {},
-		Multi = true,
-		Searchable = true,
-		MaxVisibleDropdownItems = 6,
-		Tooltip = "Pick 1 or more bosses (used by Standalone Auto Boss & Priority Farm)",
-		Callback = function(val)
-			Cfg.farmSelectedBosses = Movement and Movement.normalizeMultiSelection(val) or {}
-		end,
-	})
-	leftSolo:AddDivider()
-	leftSolo:AddToggle("DH_FarmRoam", {
-		Text = "Auto Roam Farm",
-		Default = false,
-		Tooltip = "Standalone underground patrol across map waypoints -> engage on stream-in",
-		Callback = function(v) Cfg.farmRoamEnabled = v end,
-	}):AddKeyPicker("DH_Key_FarmRoam", {
-		Default = "None",
-		Mode = "Toggle",
-		SyncToggleState = true,
-		Text = "Auto Roam Farm",
-	})
+	-- // PARRY \\ --
+	do
+		local tab = modParry:AddSubTab("Parry", "shield", "Auto-parry, hitbox visualizer and logger")
+		local gbL = tab:AddGroupbox({ Side = "Left",  Name = "Controls",  IconName = "shield" })
+		local gbR = tab:AddGroupbox({ Side = "Right", Name = "Logger", IconName = "activity" })
+		gbR:AddLabel("accent #E8799B")
 
-	leftAttach:AddToggle("DH_FarmM1", {
-		Text = "Auto M1 Attack",
-		Default = false,
-		Tooltip = "Equips Combat & swings M1 while attached (yields during Auto-Parry)",
-		Callback = function(v) Cfg.farmAutoM1 = v end,
-	}):AddKeyPicker("DH_Key_FarmM1", {
-		Default = "None",
-		Mode = "Toggle",
-		SyncToggleState = true,
-		Text = "Auto M1 Attack",
-	})
-	leftAttach:AddDropdown("DH_FarmMode", {
-		Text = "Attach Mode",
-		Values = { "Below", "Behind", "Above", "Orbit" },
-		Default = Cfg.farmMode,
-		Callback = function(v) Cfg.farmMode = v end,
-	})
-	leftAttach:AddSlider("DH_FarmDist", {
-		Text = "Attach Distance",
-		Default = Cfg.farmDist,
-		Min = 9,
-		Max = 16,
-		Rounding = 1,
-		Suffix = " st",
-		Callback = function(v) Cfg.farmDist = v end,
-	})
-	leftAttach:AddToggle("DH_FarmBackoff", {
-		Text = "Auto Backoff When Low",
-		Default = Cfg.farmAutoBackoff,
-		Tooltip = "Retreat underground below Backoff HP and resume farm at Comeback HP",
-		Callback = function(v) Cfg.farmAutoBackoff = v end,
-	})
-	leftAttach:AddSlider("DH_BackoffHp", {
-		Text = "Backoff HP %",
-		Default = Cfg.farmBackoffHpPct,
-		Min = 5,
-		Max = 90,
-		Rounding = 0,
-		Suffix = "%",
-		Callback = function(v) Cfg.farmBackoffHpPct = v end,
-	})
-	leftAttach:AddSlider("DH_ComebackHp", {
-		Text = "Comeback HP %",
-		Default = Cfg.farmComebackHpPct,
-		Min = 10,
-		Max = 100,
-		Rounding = 0,
-		Suffix = "%",
-		Callback = function(v) Cfg.farmComebackHpPct = math.max(v, (Cfg.farmBackoffHpPct or 35) + 1) end,
-	})
-	leftAttach:AddToggle("DH_InstaKill", {
-		Text = "Insta-Kill (Owned)",
-		Default = Cfg.instaKillEnabled,
-		Tooltip = "Kills targets within radius only when this client holds their network ownership",
-		Callback = function(v) Cfg.instaKillEnabled = v end,
-	}):AddKeyPicker("DH_Key_InstaKill", {
-		Default = "None",
-		Mode = "Toggle",
-		SyncToggleState = true,
-		Text = "Insta-Kill (Owned)",
-	})
-	leftAttach:AddSlider("DH_InstaKillRadius", {
-		Text = "Insta-Kill Radius",
-		Default = Cfg.instaKillRadius,
-		Min = 10,
-		Max = 200,
-		Rounding = 0,
-		Suffix = " st",
-		Callback = function(v) Cfg.instaKillRadius = v end,
-	})
-	leftAttach:AddSlider("DH_InstaKillHp", {
-		Text = "Insta-Kill HP Threshold",
-		Default = Cfg.instaKillHpPct,
-		Min = 5,
-		Max = 100,
-		Rounding = 0,
-		Suffix = "%",
-		Callback = function(v) Cfg.instaKillHpPct = v end,
-	})
-	leftAttach:AddSlider("DH_OrbitSpd", {
-		Text = "Orbit Speed",
-		Default = Cfg.farmOrbitSpeed,
-		Min = 1,
-		Max = 8,
-		Rounding = 1,
-		Callback = function(v) Cfg.farmOrbitSpeed = v end,
-	})
-	leftAttach:AddSlider("DH_TravelSpd", {
-		Text = "Tween Speed",
-		Default = Cfg.farmTravelSpeed,
-		Min = 80,
-		Max = 320,
-		Rounding = 0,
-		Suffix = " st/s",
-		Callback = function(v) Cfg.farmTravelSpeed = v end,
-	})
-	leftAttach:AddDropdown("DH_FarmTarget", {
-		Text = "Target Filter",
-		Values = { "HostileNPC", "AllCombatNPC" },
-		Default = Cfg.farmTargetMode,
-		Callback = function(v) Cfg.farmTargetMode = v end,
-	})
+		local tgParry = gbL:AddToggle("DH_Enabled", {
+			Text = "Auto-Parry", Default = false,
+			Callback = function(v) Cfg.enabled = v end,
+		})
+		tgParry:AddKeyPicker("DH_Key_AutoParry", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "Auto-Parry" })
+		ui.pillParry = gbL:AddStatusPill("Parry", "off", false)
 
-	rightPrio:AddToggle("DH_FarmPriority", {
-		Text = "Auto Priority Farm",
-		Default = false,
-		Tooltip = "1 toggle to run Priority 1 -> 4 automatically (overrides standalone toggles while ON)",
-		Callback = function(v) Cfg.farmPriorityEnabled = v end,
-	}):AddKeyPicker("DH_Key_FarmPriority", {
-		Default = "None",
-		Mode = "Toggle",
-		SyncToggleState = true,
-		Text = "Auto Priority Farm",
-	})
-	rightPrio:AddDropdown("DH_Prio1", {
-		Text = "Priority 1",
-		Values = prioModes,
-		Default = Cfg.farmPrio1,
-		Callback = function(v) Cfg.farmPrio1 = v end,
-	})
-	rightPrio:AddDropdown("DH_Prio2", {
-		Text = "Priority 2",
-		Values = prioModes,
-		Default = Cfg.farmPrio2,
-		Callback = function(v) Cfg.farmPrio2 = v end,
-	})
-	rightPrio:AddDropdown("DH_Prio3", {
-		Text = "Priority 3",
-		Values = prioModes,
-		Default = Cfg.farmPrio3,
-		Callback = function(v) Cfg.farmPrio3 = v end,
-	})
-	rightPrio:AddDropdown("DH_Prio4", {
-		Text = "Priority 4",
-		Values = prioModes,
-		Default = Cfg.farmPrio4,
-		Callback = function(v) Cfg.farmPrio4 = v end,
-	})
-	rightPrio:AddDivider()
-	local lblFarmStatus = rightPrio:AddLabel("Status: Off", true)
+		gbL:AddToggle("DH_TelemetryLogger", {
+			Text = "Logger & HUD", Default = false,
+			Callback = function(v)
+				Cfg.showParryHud = v
+				Cfg.debugTelemetry = v
+			end,
+		}):AddKeyPicker("DH_Key_Telemetry", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "Logger HUD" })
+		gbL:AddToggle("DH_Hitbox3D", {
+			Text = "Hitbox Visualizer", Default = false,
+			Callback = function(v) Cfg.showHitbox3D = v end,
+		}):AddKeyPicker("DH_Key_Hitbox3D", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "Hitbox 3D" })
+		gbL:AddLabel(("%d moves, %d counters, %d VFX"):format(nAttacks, nCounters, nPackets), true)
 
-	local lastFarmLblTick = 0
-	DH.regConn(RunService.Heartbeat:Connect(function()
-		if not DH.isAlive() or not Movement or not lblFarmStatus then return end
-		local now = os.clock()
-		if now - lastFarmLblTick < 0.25 then return end
-		lastFarmLblTick = now
-		pcall(function()
-			lblFarmStatus:SetText("Status: " .. tostring(Movement.StatusText or "Idle"))
+		ui.lblParry = gbR:AddLabel("0 parries, 0 dodges", true)
+		gbR:AddButton({
+			Text = "Copy Forensic Log",
+			Func = function()
+				local copied = false
+				if type(setclipboard) == "function" then
+					copied = pcall(setclipboard, Engine.exportForensicReport())
+				end
+				ClientCtx.notify("Forensic Log", copied and "Copied to clipboard" or "Clipboard unavailable", 3)
+			end,
+		})
+		gbR:AddButton({
+			Text = "Clear Log", Risky = true,
+			Func = function()
+				Engine.resetStats()
+				ClientCtx.notify("Logger", "Stats and miss log reset.", 3)
+			end,
+		})
+	end
+
+	-- // FARM \\ --
+	do
+		local Movement    = ClientCtx.Movement
+		local prioModes   = (Movement and Movement.PRIO_MODES) or { "Selected Boss", "Selected Mob", "Nearest", "Roam Farm", "None" }
+		local bossValues  = (Movement and Movement.BOSS_ORDER) or { "Rui" }
+		local mobValues   = (Movement and Movement.MOB_ORDER) or { "Spider Demon", "Savage Demon", "Demon NPC (Any)" }
+
+		local tabSolo  = modFarm:AddSubTab("Farm", "swords", "Standalone mob, boss and roam farm")
+		local gbMob    = tabSolo:AddGroupbox({ Side = "Left",  Name = "Mobs & Bosses", IconName = "swords" })
+		local gbAttach = tabSolo:AddGroupbox({ Side = "Right", Name = "Attach & Combat", IconName = "crosshair" })
+
+		gbMob:AddToggle("DH_FarmMob", {
+			Text = "Auto-Farm Mob", Default = false,
+			Tooltip = "Nearest or selected mobs, without priority",
+			Callback = function(v) Cfg.farmMobEnabled = v end,
+		}):AddKeyPicker("DH_Key_FarmMob", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "Auto-Farm Mob" })
+		gbMob:AddDropdown("DH_FarmMobMode", {
+			Text = "Mob Mode", Values = { "Nearest", "Selected Mob" }, Default = Cfg.farmMobMode,
+			Callback = function(v) Cfg.farmMobMode = v end,
+		})
+		gbMob:AddDropdown("DH_SelectedMobs", {
+			Text = "Selected Mobs", Values = mobValues, Default = {},
+			Multi = true, Searchable = true, MaxVisibleDropdownItems = 6,
+			Tooltip = "Used by Selected Mob and Priority Farm",
+			Callback = function(val) Cfg.farmSelectedMobs = Movement and Movement.normalizeMultiSelection(val) or {} end,
+		})
+		gbMob:AddDivider()
+		gbMob:AddToggle("DH_FarmBoss", {
+			Text = "Auto Boss / Raid", Default = false,
+			Tooltip = "Boss and raid ring farm including underground join and force start",
+			Callback = function(v) Cfg.farmBossEnabled = v end,
+		}):AddKeyPicker("DH_Key_FarmBoss", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "Auto Boss / Raid" })
+		gbMob:AddDropdown("DH_SelectedBosses", {
+			Text = "Selected Bosses", Values = bossValues, Default = {},
+			Multi = true, Searchable = true, MaxVisibleDropdownItems = 6,
+			Tooltip = "Pick one or more bosses",
+			Callback = function(val) Cfg.farmSelectedBosses = Movement and Movement.normalizeMultiSelection(val) or {} end,
+		})
+		gbMob:AddDivider()
+		gbMob:AddToggle("DH_FarmRoam", {
+			Text = "Auto Roam Farm", Default = false,
+			Tooltip = "Underground patrol across waypoints, engages on stream-in",
+			Callback = function(v) Cfg.farmRoamEnabled = v end,
+		}):AddKeyPicker("DH_Key_FarmRoam", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "Auto Roam Farm" })
+
+		gbAttach:AddToggle("DH_FarmM1", {
+			Text = "Auto M1 Attack", Default = false,
+			Tooltip = "Equips combat and swings while attached; yields during auto-parry",
+			Callback = function(v) Cfg.farmAutoM1 = v end,
+		}):AddKeyPicker("DH_Key_FarmM1", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "Auto M1 Attack" })
+		gbAttach:AddDropdown("DH_FarmMode", {
+			Text = "Attach Mode", Values = { "Below", "Behind", "Above", "Orbit" }, Default = Cfg.farmMode,
+			Callback = function(v) Cfg.farmMode = v end,
+		})
+		gbAttach:AddSlider("DH_FarmDist", {
+			Text = "Attach Distance", Default = Cfg.farmDist, Min = 9, Max = 16, Rounding = 1, Suffix = " st",
+			Callback = function(v) Cfg.farmDist = v end,
+		})
+		gbAttach:AddSlider("DH_OrbitSpd", {
+			Text = "Orbit Speed", Default = Cfg.farmOrbitSpeed, Min = 1, Max = 8, Rounding = 1,
+			Callback = function(v) Cfg.farmOrbitSpeed = v end,
+		})
+		gbAttach:AddSlider("DH_TravelSpd", {
+			Text = "Tween Speed", Default = Cfg.farmTravelSpeed, Min = 80, Max = 320, Rounding = 0, Suffix = " st/s",
+			Callback = function(v) Cfg.farmTravelSpeed = v end,
+		})
+		gbAttach:AddDropdown("DH_FarmTarget", {
+			Text = "Target Filter", Values = { "HostileNPC", "AllCombatNPC" }, Default = Cfg.farmTargetMode,
+			Callback = function(v) Cfg.farmTargetMode = v end,
+		})
+		gbAttach:AddToggle("DH_InstaKill", {
+			Text = "Insta-Kill (Owned)", Default = Cfg.instaKillEnabled, Risky = true,
+			Tooltip = "Only when this client holds the target's network ownership",
+			Callback = function(v) Cfg.instaKillEnabled = v end,
+		}):AddKeyPicker("DH_Key_InstaKill", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "Insta-Kill (Owned)" })
+		gbAttach:AddSlider("DH_InstaKillRadius", {
+			Text = "Insta-Kill Radius", Default = Cfg.instaKillRadius, Min = 10, Max = 200, Rounding = 0, Suffix = " st",
+			Callback = function(v) Cfg.instaKillRadius = v end,
+		})
+		gbAttach:AddSlider("DH_InstaKillHp", {
+			Text = "Insta-Kill HP", Default = Cfg.instaKillHpPct, Min = 5, Max = 100, Rounding = 0, Suffix = "%",
+			Callback = function(v) Cfg.instaKillHpPct = v end,
+		})
+		gbAttach:AddToggle("DH_FarmBackoff", {
+			Text = "Backoff When Low", Default = Cfg.farmAutoBackoff,
+			Tooltip = "Retreats below Backoff HP and resumes at Comeback HP",
+			Callback = function(v) Cfg.farmAutoBackoff = v end,
+		})
+		gbAttach:AddSlider("DH_BackoffHp", {
+			Text = "Backoff HP", Default = Cfg.farmBackoffHpPct, Min = 5, Max = 90, Rounding = 0, Suffix = "%",
+			Callback = function(v) Cfg.farmBackoffHpPct = v end,
+		})
+		gbAttach:AddSlider("DH_ComebackHp", {
+			Text = "Comeback HP", Default = Cfg.farmComebackHpPct, Min = 10, Max = 100, Rounding = 0, Suffix = "%",
+			Callback = function(v) Cfg.farmComebackHpPct = math.max(v, (Cfg.farmBackoffHpPct or 35) + 1) end,
+		})
+
+		-- // PRIORITY \\ --
+		local tabPrio  = modFarm:AddSubTab("Priority", "list-ordered", "Priority 1 to 4 order")
+		local gbPrio   = tabPrio:AddGroupbox({ Side = "Left",  Name = "Priority Order", IconName = "list-ordered" })
+		local gbStatus = tabPrio:AddGroupbox({ Side = "Right", Name = "Status",         IconName = "activity" })
+
+		gbPrio:AddToggle("DH_FarmPriority", {
+			Text = "Auto Priority Farm", Default = false,
+			Tooltip = "Runs Priority 1 to 4 in order and overrides the standalone toggles",
+			Callback = function(v) Cfg.farmPriorityEnabled = v end,
+		}):AddKeyPicker("DH_Key_FarmPriority", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "Auto Priority Farm" })
+		for i = 1, 4 do
+			gbPrio:AddDropdown("DH_Prio" .. i, {
+				Text = "Priority " .. i,
+				Values = prioModes,
+				Default = Cfg["farmPrio" .. i],
+				Callback = function(v) Cfg["farmPrio" .. i] = v end,
+			})
+		end
+		ui.pillFarm = gbStatus:AddStatusPill("Farm", "off", false)
+		ui.lblFarmStatus = gbStatus:AddLabel("Off", true)
+	end
+
+	-- // MISSION \\ --
+	do
+		local AutoMission = ClientCtx.AutoMission
+		local tab = modMission:AddSubTab("Mission", "compass", "Night queue, objectives and autoload-safe transit")
+		local gbL = tab:AddGroupbox({ Side = "Left",  Name = "Auto Mission", IconName = "compass" })
+		local gbR = tab:AddGroupbox({ Side = "Right", Name = "Status",       IconName = "activity" })
+
+		gbL:AddToggle("DH_AutoMission", {
+			Text = "Auto Mission", Default = false,
+			Tooltip = "Queues at night, solves objectives, survives teleports",
+			Callback = function(v) Cfg.autoMissionEnabled = v end,
+		}):AddKeyPicker("DH_Key_AutoMission", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "Auto Mission" })
+		gbL:AddToggle("DH_MissionAutoQueue", {
+			Text = "Auto Queue (Crow)", Default = true,
+			Tooltip = "Calls Crow and confirms the mission popup at night",
+			Callback = function(v) Cfg.missionAutoQueue = v end,
+		})
+		gbL:AddToggle("DH_MissionAutoAttack", {
+			Text = "Auto Attack Targets", Default = true,
+			Tooltip = "Equips combat and M1s mission NPCs and totems; yields to auto-parry",
+			Callback = function(v) Cfg.missionAutoAttack = v end,
+		})
+		gbL:AddToggle("DH_MissionUnderground", {
+			Text = "Underground Transit", Default = true,
+			Tooltip = "Travels underground between markers and attaches below enemies",
+			Callback = function(v) Cfg.missionUseUnderground = v end,
+		})
+		gbL:AddToggle("DH_MissionHideWait", {
+			Text = "Hide While Waiting", Default = true,
+			Tooltip = "Stays underground in hostile overworlds so mobs cannot tag you",
+			Callback = function(v) Cfg.missionHideWhileWait = v end,
+		})
+		gbL:AddToggle("DH_MissionAutoSkip", {
+			Text = "Skip Loading Screen", Default = true,
+			Tooltip = "Clicks Skip during autoload server hops",
+			Callback = function(v) Cfg.missionAutoSkipLoad = v end,
+		})
+		gbL:AddToggle("DH_MissionAutoUnstuck", {
+			Text = "Unstuck NPC Watchdog", Default = true,
+			Tooltip = "Fires UnstuckNPCEvent if mission progress stalls",
+			Callback = function(v) Cfg.missionAutoUnstuck = v end,
+		})
+
+		ui.pillMission = gbR:AddStatusPill("Mission", "off", false)
+		ui.lblMissionStatus = gbR:AddLabel("Off", true)
+		ui.lblMissionMode = gbR:AddLabel("Gamemode: - | Phase: Off", true)
+		gbR:AddButton({
+			Text = "Queue Mission Now",
+			Func = function()
+				if AutoMission and AutoMission.triggerQueueNow() then
+					ClientCtx.notify("Auto Mission", "Called Crow / mission queue.", 3)
+				end
+			end,
+		})
+		gbR:AddButton({
+			Text = "Unstuck Mission NPC",
+			Func = function()
+				if AutoMission and AutoMission.triggerUnstuckNow() then
+					ClientCtx.notify("Auto Mission", "Sent UnstuckNPCEvent.", 3)
+				end
+			end,
+		})
+	end
+
+	-- // VISUAL \\ --
+	do
+		local tab = modVisual:AddSubTab("Visual", "eye", "Player and NPC ESP")
+		local gbL = tab:AddGroupbox({ Side = "Left",  Name = "ESP",   IconName = "eye" })
+		local gbR = tab:AddGroupbox({ Side = "Right", Name = "Range", IconName = "gauge" })
+
+		gbL:AddToggle("DH_EspPlayers", {
+			Text = "Player ESP", Default = false,
+			Callback = function(v) Cfg.espPlayers = v end,
+		}):AddKeyPicker("DH_Key_EspPlayers", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "Player ESP" })
+		gbL:AddToggle("DH_EspNpcs", {
+			Text = "NPC / Boss ESP", Default = false,
+			Callback = function(v) Cfg.espNpcs = v end,
+		}):AddKeyPicker("DH_Key_EspNpcs", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "NPC / Boss ESP" })
+		ui.lblEsp = gbR:AddLabel("0 tracked", true)
+	end
+
+	-- // MOVEMENT \\ --
+	do
+		local tab = modMove:AddSubTab("Movement", "zap", "Fly and high speed")
+		local gbL = tab:AddGroupbox({ Side = "Left",  Name = "Fly",  IconName = "wind" })
+		local gbR = tab:AddGroupbox({ Side = "Right", Name = "High Speed", IconName = "footprints" })
+
+		gbL:AddToggle("DH_Fly", {
+			Text = "Fly (WASD + Space/Ctrl)", Default = false,
+			Callback = function(v) Cfg.flyEnabled = v end,
+		}):AddKeyPicker("DH_Key_Fly", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "Fly" })
+		gbL:AddSlider("DH_FlySpeed", {
+			Text = "Fly Speed", Default = Cfg.flySpeed, Min = 30, Max = 350, Rounding = 0, Suffix = " st/s",
+			Callback = function(v) Cfg.flySpeed = v end,
+		})
+		gbR:AddToggle("DH_Speed", {
+			Text = "High Speed", Default = false,
+			Callback = function(v) Cfg.speedEnabled = v end,
+		}):AddKeyPicker("DH_Key_Speed", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "High Speed" })
+		gbR:AddSlider("DH_WalkSpeed", {
+			Text = "Walk Speed", Default = Cfg.walkSpeed, Min = 24, Max = 220, Rounding = 0, Suffix = " st/s",
+			Callback = function(v) Cfg.walkSpeed = v end,
+		})
+		ui.pillMove = gbR:AddStatusPill("Speed", "off", false)
+	end
+
+	-- // SETTINGS \\ --
+	do
+		local tabGeneral = modSettings:AddSubTab("General", "sliders-horizontal", "Menu bind and unload")
+		local tabCfg     = modSettings:AddSubTab("Themes & Configs", "palette", "Themes and saved profiles")
+
+		local gbMenu = tabGeneral:AddGroupbox({ Side = "Left",  Name = "Menu",  IconName = "sliders-horizontal" })
+		local gbInfo = tabGeneral:AddGroupbox({ Side = "Right", Name = "Build", IconName = "cpu" })
+
+		if Library.KeybindFrame then
+			Library.KeybindFrame.Visible = false
+		end
+		gbMenu:AddLabel("Menu Keybind"):AddKeyPicker("MenuKeybind", { Default = "RightShift", NoUI = true, Text = "Menu keybind" })
+		if Library.Options and Library.Options.MenuKeybind then
+			Library.ToggleKeybind = Library.Options.MenuKeybind
+		end
+		gbMenu:AddButton({
+			Text = "Unload Script", Risky = true,
+			Func = function()
+				if type(ClientCtx.Unload) == "function" then ClientCtx.Unload() end
+			end,
+		})
+
+		ui.lblBuild = gbInfo:AddLabel(("PlaceVersion %d"):format(game.PlaceVersion), true)
+		ui.lblBuild2 = gbInfo:AddLabel(("%d moves, %d VFX"):format(nAttacks, nPackets), true)
+
+		if ThemeManager then
+			pcall(function()
+				ThemeManager:SetLibrary(Library)
+				ThemeManager:SetFolder("Fluffy")
+				ThemeManager:ApplyToTab(tabCfg, "palette")
+			end)
+		end
+		if SaveManager then
+			pcall(function()
+				SaveManager:SetLibrary(Library)
+				SaveManager:IgnoreThemeSettings()
+				SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
+				SaveManager:SetFolder("Fluffy/demon-hunter")
+				SaveManager:BuildConfigSection(tabCfg, "folder-cog")
+				SaveManager:LoadAutoloadConfig()
+			end)
+		end
+		ClientCtx.SaveManager  = SaveManager
+		ClientCtx.ThemeManager = ThemeManager
+
+		ClientCtx.regCleanup(function()
+			pcall(function() Library:Unload() end)
 		end)
+	end
+
+	-- // HEARTBEAT (diff-throttled) \\ --
+	local curFps = 60
+	ClientCtx.regConn(RunService.RenderStepped:Connect(function(dt)
+		if dt > 0.001 then curFps = curFps * 0.9 + (1 / dt) * 0.1 end
 	end))
 
-	-- ------------------------------------------------------------------------
-	-- TAB 3: AUTO MISSION (Cross-Server Autoload-Safe Mission Runner)
-	-- ------------------------------------------------------------------------
-	local AutoMission  = DH.AutoMission
-	local tabMission   = Window:AddTab("Mission", "compass")
-	local leftMission  = tabMission:AddLeftGroupbox("Auto Mission")
-	local rightMission = tabMission:AddRightGroupbox("Status & Controls")
+	local function setLbl(lbl, text)
+		if lbl and lbl.Text ~= text then
+			pcall(lbl.SetText, lbl, text)
+		end
+	end
 
-	leftMission:AddToggle("DH_AutoMission", {
-		Text = "Auto Mission",
-		Default = false,
-		Tooltip = "Full auto mission loop (queue at night, solve objectives, autoload-safe across teleports)",
-		Callback = function(v) Cfg.autoMissionEnabled = v end,
-	}):AddKeyPicker("DH_Key_AutoMission", {
-		Default = "None",
-		Mode = "Toggle",
-		SyncToggleState = true,
-		Text = "Auto Mission",
-	})
-	leftMission:AddToggle("DH_MissionAutoQueue", {
-		Text = "Auto Queue (Crow)",
-		Default = true,
-		Tooltip = "Automatically calls Crow & confirms Mission popup at night in overworld",
-		Callback = function(v) Cfg.missionAutoQueue = v end,
-	})
-	leftMission:AddToggle("DH_MissionAutoAttack", {
-		Text = "Auto Attack Targets",
-		Default = true,
-		Tooltip = "Equips Combat & M1s mission NPCs / Totems (yields to Auto-Parry)",
-		Callback = function(v) Cfg.missionAutoAttack = v end,
-	})
-	leftMission:AddToggle("DH_MissionUnderground", {
-		Text = "Underground Transit",
-		Default = true,
-		Tooltip = "Travels underground between markers & attaches below mission enemies",
-		Callback = function(v) Cfg.missionUseUnderground = v end,
-	})
-	leftMission:AddToggle("DH_MissionHideWait", {
-		Text = "Hide Underground While Waiting",
-		Default = true,
-		Tooltip = "Stays underground in hostile overworlds while waiting for night/queue so mobs cannot combat-tag you",
-		Callback = function(v) Cfg.missionHideWhileWait = v end,
-	})
-	leftMission:AddToggle("DH_MissionAutoSkip", {
-		Text = "Auto Skip Loading Screen",
-		Default = true,
-		Tooltip = "Automatically clicks Skip on LoadingScreen during autoload server hops",
-		Callback = function(v) Cfg.missionAutoSkipLoad = v end,
-	})
-	leftMission:AddToggle("DH_MissionAutoUnstuck", {
-		Text = "Auto Unstuck NPC Watchdog",
-		Default = true,
-		Tooltip = "Fires UnstuckNPCEvent & refreshes checkpoints if mission progress stalls",
-		Callback = function(v) Cfg.missionAutoUnstuck = v end,
-	})
+	local function setPill(pill, text, active)
+		if pill then pcall(pill.Set, pill, text, active and true or false) end
+	end
 
-	local lblMissionStatus = rightMission:AddLabel("Status: Off", true)
-	local lblMissionMode   = rightMission:AddLabel("Mode: -", true)
-	rightMission:AddDivider()
-	rightMission:AddButton({
-		Text = "Queue Mission Now",
-		Func = function()
-			if AutoMission and AutoMission.triggerQueueNow() then
-				DH.notify("Auto Mission", "Called Crow / Mission Queue.", 3)
-			end
-		end,
-	})
-	rightMission:AddButton({
-		Text = "Unstuck Mission NPC",
-		Func = function()
-			if AutoMission and AutoMission.triggerUnstuckNow() then
-				DH.notify("Auto Mission", "Sent UnstuckNPCEvent to server.", 3)
-			end
-		end,
-	})
-	rightMission:AddLabel(
-		"Autoload Tip:\nEnable Auto Mission + Save Config -> Set as Autoload.\nPut loader.lua in your executor autoexec folder.",
-		true
-	)
-
-	local lastMissionLblTick = 0
-	DH.regConn(RunService.Heartbeat:Connect(function()
-		if not DH.isAlive() or not AutoMission or not lblMissionStatus then return end
+	local lastTick = 0
+	local function tickUi()
+		if not ClientCtx.isAlive() or not Window then return end
 		local now = os.clock()
-		if now - lastMissionLblTick < 0.25 then return end
-		lastMissionLblTick = now
+		if now - lastTick < 0.5 then return end
+		lastTick = now
 		pcall(function()
-			lblMissionStatus:SetText("Status: " .. tostring(AutoMission.StatusText or "Off"))
-			local gm = (AutoMission.ActiveGamemode ~= "" and AutoMission.ActiveGamemode) or "-"
-			lblMissionMode:SetText(("Gamemode: %s | Phase: %s"):format(gm, tostring(AutoMission.Phase or "Off")))
+			Window:SetFooterRight(("v%s · %dfps"):format(ClientCtx.Version, math.floor(curFps + 0.5)))
+			Window:SetScriptStatus(Cfg.enabled and "Running" or "Idle", "Demon Hunter")
 		end)
+		if Library.Toggled == false then return end
+		local st = Engine.Stats
+		setPill(ui.pillParry, Cfg.enabled and "on" or "off", Cfg.enabled)
+		setLbl(ui.lblParry, ("%d parries, %d dodges, %d misses"):format(st.parriesTriggered, st.dodgesTriggered, #Engine.MissLog))
+		local farmOn = Cfg.farmPriorityEnabled or Cfg.farmMobEnabled or Cfg.farmBossEnabled or Cfg.farmRoamEnabled
+		setPill(ui.pillFarm, farmOn and "on" or "off", farmOn)
+		local Movement = ClientCtx.Movement
+		setLbl(ui.lblFarmStatus, tostring((Movement and Movement.StatusText) or "Idle"))
+		local AutoMission = ClientCtx.AutoMission
+		local missOn = Cfg.autoMissionEnabled == true
+		setPill(ui.pillMission, missOn and "on" or "off", missOn)
+		setLbl(ui.lblMissionStatus, tostring((AutoMission and AutoMission.StatusText) or "Off"))
+		setLbl(ui.lblMissionMode, ("%s | %s"):format(tostring((AutoMission and AutoMission.ActiveGamemode) or "-"), tostring((AutoMission and AutoMission.Phase) or "Off")))
+		setLbl(ui.lblEsp, ("%d players, %d NPCs"):format(#Players:GetPlayers(), #workspace:GetChildren()))
+		setPill(ui.pillMove, Cfg.speedEnabled and "on" or "off", Cfg.speedEnabled)
+	end
+
+	ClientCtx.regConn(RunService.Heartbeat:Connect(function()
+		local ok, err = pcall(tickUi)
+		if not ok then warn("[DH_AP] ui tick: " .. tostring(err)) end
 	end))
-
-	-- ------------------------------------------------------------------------
-	-- TAB 4: VISUAL (ESP & Combat Hitbox Visualizer — all OFF by default)
-	-- ------------------------------------------------------------------------
-	local tabVisual   = Window:AddTab("Visual", "eye")
-	local leftVisual  = tabVisual:AddLeftGroupbox("ESP")
-	local rightVisual = tabVisual:AddRightGroupbox("Combat Visuals")
-
-	leftVisual:AddToggle("DH_EspPlayers", {
-		Text = "Player ESP",
-		Default = false,
-		Callback = function(v) Cfg.espPlayers = v end,
-	}):AddKeyPicker("DH_Key_EspPlayers", {
-		Default = "None",
-		Mode = "Toggle",
-		SyncToggleState = true,
-		Text = "Player ESP",
-	})
-	leftVisual:AddToggle("DH_EspNpcs", {
-		Text = "NPC / Boss ESP",
-		Default = false,
-		Callback = function(v) Cfg.espNpcs = v end,
-	}):AddKeyPicker("DH_Key_EspNpcs", {
-		Default = "None",
-		Mode = "Toggle",
-		SyncToggleState = true,
-		Text = "NPC / Boss ESP",
-	})
-	rightVisual:AddToggle("DH_Hitbox3D", {
-		Text = "Hitbox Visualizer (3D)",
-		Default = false,
-		Callback = function(v) Cfg.showHitbox3D = v end,
-	}):AddKeyPicker("DH_Key_Hitbox3D", {
-		Default = "None",
-		Mode = "Toggle",
-		SyncToggleState = true,
-		Text = "Hitbox 3D",
-	})
-
-	-- ------------------------------------------------------------------------
-	-- TAB 4: MOVEMENT (Fly & High Speed — separate from Auto-Farm)
-	-- ------------------------------------------------------------------------
-	local tabMove   = Window:AddTab("Movement", "zap")
-	local leftMove  = tabMove:AddLeftGroupbox("Fly")
-	local rightMove = tabMove:AddRightGroupbox("High Speed")
-
-	leftMove:AddToggle("DH_Fly", {
-		Text = "Fly (WASD + Space/Ctrl)",
-		Default = false,
-		Callback = function(v) Cfg.flyEnabled = v end,
-	}):AddKeyPicker("DH_Key_Fly", {
-		Default = "None",
-		Mode = "Toggle",
-		SyncToggleState = true,
-		Text = "Fly",
-	})
-	leftMove:AddSlider("DH_FlySpeed", {
-		Text = "Fly Speed",
-		Default = Cfg.flySpeed,
-		Min = 30,
-		Max = 350,
-		Rounding = 0,
-		Suffix = " st/s",
-		Callback = function(v) Cfg.flySpeed = v end,
-	})
-	rightMove:AddToggle("DH_Speed", {
-		Text = "High Speed",
-		Default = false,
-		Callback = function(v) Cfg.speedEnabled = v end,
-	}):AddKeyPicker("DH_Key_Speed", {
-		Default = "None",
-		Mode = "Toggle",
-		SyncToggleState = true,
-		Text = "High Speed",
-	})
-	rightMove:AddSlider("DH_WalkSpeed", {
-		Text = "Walk Speed",
-		Default = Cfg.walkSpeed,
-		Min = 24,
-		Max = 220,
-		Rounding = 0,
-		Suffix = " st/s",
-		Callback = function(v) Cfg.walkSpeed = v end,
-	})
-
-	-- ------------------------------------------------------------------------
-	-- TAB 5: CONFIG (BeverlyLIB SaveManager + ThemeManager + Menu Controls)
-	-- ------------------------------------------------------------------------
-	local tabConfig = Window:AddTab("Config", "settings")
-	local menuBox   = tabConfig:AddLeftGroupbox("Menu")
-
-	if Library.KeybindFrame then
-		Library.KeybindFrame.Visible = false
-	end
-	menuBox:AddToggle("DH_ShowKeybinds", {
-		Text = "Show Keybind List",
-		Default = false,
-		Callback = function(v)
-			if Library.KeybindFrame then
-				Library.KeybindFrame.Visible = v
-			end
-		end,
-	})
-	menuBox:AddLabel("Menu bind"):AddKeyPicker("MenuKeybind", {
-		Default = "RightShift",
-		NoUI = true,
-		Text = "Menu keybind",
-	})
-	if Library.Options and Library.Options.MenuKeybind then
-		Library.ToggleKeybind = Library.Options.MenuKeybind
-	end
-	menuBox:AddButton({
-		Text = "Unload Script",
-		Func = function()
-			if type(DH.Unload) == "function" then DH.Unload() end
-		end,
-	})
-
-	if ThemeManager then
-		pcall(function()
-			ThemeManager:SetLibrary(Library)
-			ThemeManager:SetFolder("Fluffy")
-			ThemeManager:ApplyToTab(tabConfig)
-		end)
-	end
-	if SaveManager then
-		pcall(function()
-			SaveManager:SetLibrary(Library)
-			SaveManager:IgnoreThemeSettings()
-			SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
-			SaveManager:SetFolder("Fluffy/demon-hunter")
-			SaveManager:BuildConfigSection(tabConfig)
-			SaveManager:LoadAutoloadConfig()
-		end)
-	end
-	DH.SaveManager  = SaveManager
-	DH.ThemeManager = ThemeManager
-
-	DH.regCleanup(function()
-		pcall(function() Library:Unload() end)
-	end)
 end
 
 -- ============================================================================
 -- UNLOAD HANDLER & PUBLIC API EXPORT
 -- ============================================================================
-function DH.Unload()
-	if DH.Unloaded then return end
-	DH.Unloading = true
-	DH.Unloaded = true
-	for _, th in ipairs(DH.Threads) do pcall(task.cancel, th) end
-	for _, fn in ipairs(DH.Cleanups) do pcall(fn) end
-	for _, conn in ipairs(DH.Connections) do pcall(function() conn:Disconnect() end) end
-	table.clear(DH.Threads)
-	table.clear(DH.Cleanups)
-	table.clear(DH.Connections)
+function ClientCtx.Unload()
+	if ClientCtx.Unloaded then return end
+	ClientCtx.Unloading = true
+	ClientCtx.Unloaded = true
+	for _, th in ipairs(ClientCtx.Threads) do pcall(task.cancel, th) end
+	for _, fn in ipairs(ClientCtx.Cleanups) do pcall(fn) end
+	for _, conn in ipairs(ClientCtx.Connections) do pcall(function() conn:Disconnect() end) end
+	table.clear(ClientCtx.Threads)
+	table.clear(ClientCtx.Cleanups)
+	table.clear(ClientCtx.Connections)
 end
 
--- Expose clean SiL & debug handle on _G.DH_AP
 _G.DH_AP = {
-	Version    = DH.Version,
-	Config     = DH.Cfg,
-	Physics    = DH.Physics,
-	Adapter    = DH.Adapter,
-	Catalogs   = DH.Catalogs,
-	Geometry   = DH.Geometry,
-	Engine      = DH.Engine,
-	ESP         = DH.ESP,
-	Movement    = DH.Movement,
-	AutoMission = DH.AutoMission,
-	Stats       = DH.Engine.Stats,
-	Unload     = DH.Unload,
+	Version    = ClientCtx.Version,
+	Config     = ClientCtx.Cfg,
+	Physics    = ClientCtx.Physics,
+	Adapter    = ClientCtx.Adapter,
+	Catalogs   = ClientCtx.Catalogs,
+	Geometry   = ClientCtx.Geometry,
+	Engine     = ClientCtx.Engine,
+	ESP        = ClientCtx.ESP,
+	Movement   = ClientCtx.Movement,
+	AutoMission = ClientCtx.AutoMission,
+	Stats      = ClientCtx.Engine.Stats,
+	Unload     = ClientCtx.Unload,
 	SetSiLMode = function(enabled, stationaryDodge)
-		DH.SiLMode = enabled == true
-		DH.SiLStationaryDodge = stationaryDodge == true
+		ClientCtx.SiLMode = enabled == true
+		ClientCtx.SiLStationaryDodge = stationaryDodge == true
 	end,
 	Counts     = {
 		attacks    = nAttacks,
@@ -8909,10 +8856,11 @@ _G.DH_AP = {
 	},
 }
 
--- Start engine, ESP & movement immediately, then load UI asynchronously so Auto-Parry is active on frame 1!
+-- Start engine, ESP and movement immediately, then build the UI async so
+-- auto-parry is live on frame 1.
 Engine.start()
-if DH.ESP then DH.ESP.start() end
-if DH.Movement then DH.Movement.start() end
-if DH.AutoMission then DH.AutoMission.start() end
+if ClientCtx.ESP then ClientCtx.ESP.start() end
+if ClientCtx.Movement then ClientCtx.Movement.start() end
+if ClientCtx.AutoMission then ClientCtx.AutoMission.start() end
 task.spawn(initUI)
-DH.notify("Demon Hunter AP v" .. DH.Version, ("Loaded (%d Attacks, %d VFX)"):format(nAttacks, nPackets), 4)
+ClientCtx.notify("Demon Hunter AP v" .. ClientCtx.Version, ("Loaded (%d attacks, %d VFX)"):format(nAttacks, nPackets), 4)

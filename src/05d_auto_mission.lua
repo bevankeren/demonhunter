@@ -18,22 +18,22 @@
 --                 stale-queue recycle, and seamless cross-server autoload handoff.
 -- ============================================================================
 do
-	local DH = rawget(_G, "__DH_AP_NS")
-	assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 05d_auto_mission.lua")
+	local ClientCtx = rawget(_G, "__ClientCtxNS")
+	assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 05d_auto_mission.lua")
 
-	local Players           = DH.Services.Players
-	local RunService        = DH.Services.RunService
-	local Workspace         = DH.Services.Workspace
-	local ReplicatedStorage = DH.Services.ReplicatedStorage
+	local Players           = ClientCtx.Services.Players
+	local RunService        = ClientCtx.Services.RunService
+	local Workspace         = ClientCtx.Services.Workspace
+	local ReplicatedStorage = ClientCtx.Services.ReplicatedStorage
 	local CollectionService = game:GetService("CollectionService")
 	local PathfindingSvc    = game:GetService("PathfindingService")
 	local VirtualInputMgr   = nil
 	pcall(function() VirtualInputMgr = game:GetService("VirtualInputManager") end)
 
-	local LocalPlayer = DH.Services.LocalPlayer
-	local Cfg         = DH.Cfg
-	local Adapter     = DH.Adapter
-	local Movement    = DH.Movement
+	local LocalPlayer = ClientCtx.Services.LocalPlayer
+	local Cfg         = ClientCtx.Cfg
+	local Adapter     = ClientCtx.Adapter
+	local Movement    = ClientCtx.Movement
 
 	local EVENTS             = nil
 	local FamiliarsFolder    = nil
@@ -1564,8 +1564,8 @@ do
 		bindGameRefs()
 		if (not _crowHooked) and CrowMissionEvent and CrowMissionEvent:IsA("RemoteEvent") then
 			_crowHooked = true
-			DH.regConn(CrowMissionEvent.OnClientEvent:Connect(function(cmd, a, b)
-				if not DH.isAlive() then return end
+			ClientCtx.regConn(CrowMissionEvent.OnClientEvent:Connect(function(cmd, a, b)
+				if not ClientCtx.isAlive() then return end
 				if cmd == "startCrow" then
 					AutoMission._crowActive = true
 					AutoMission._crowFrozen = false
@@ -1590,8 +1590,8 @@ do
 		end
 		if (not _eyeHooked) and DemonEyeReconEvent and DemonEyeReconEvent:IsA("RemoteEvent") then
 			_eyeHooked = true
-			DH.regConn(DemonEyeReconEvent.OnClientEvent:Connect(function(cmd, a, b)
-				if not DH.isAlive() then return end
+			ClientCtx.regConn(DemonEyeReconEvent.OnClientEvent:Connect(function(cmd, a, b)
+				if not ClientCtx.isAlive() then return end
 				-- Verified remote name from DemonEyeReconClient.luau:1018 ("startEye", NOT "startGroundMovement")
 				if cmd == "startEye" or cmd == "resumeEye" then
 					AutoMission._eyeActive = true
@@ -1638,7 +1638,7 @@ do
 	-- MAIN HEARTBEAT CONTROLLER
 	-- ========================================================================
 	local function stepMissionHeartbeat(dt)
-		if not DH.isAlive() then return end
+		if not ClientCtx.isAlive() then return end
 		if (not FamiliarToggle) or (not _crowHooked) or (not DayNightWheel) then
 			ensureRemoteHooks()
 		end
@@ -2391,9 +2391,9 @@ do
 		AutoMission._lastProgressAt = os.clock()
 
 		ensureRemoteHooks()
-		DH.regConn(RunService.Heartbeat:Connect(stepMissionHeartbeat))
+		ClientCtx.regConn(RunService.Heartbeat:Connect(stepMissionHeartbeat))
 
-		DH.regCleanup(function()
+		ClientCtx.regCleanup(function()
 			releaseFlightKeys()
 			AutoMission.Running = false
 			AutoMission._needNoclip = false
@@ -2402,5 +2402,5 @@ do
 		end)
 	end
 
-	DH.AutoMission = AutoMission
+	ClientCtx.AutoMission = AutoMission
 end

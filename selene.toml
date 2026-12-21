@@ -1,0 +1,18 @@
+std = "demonhunter"
+
+[lints]
+shadowing = "allow"
+unscoped_variables = "allow"
+global_usage = "allow"
+duplicate_keys = "allow"
+if_same_then_else = "allow"
+if_not_else = "allow"
+unused_variable = "allow"
+almost_swapped = "allow"
+high_cyclomatic_complexity = "allow"
+multiple_statements = "allow"
+undefined_variable = "allow"
+incorrect_standard_library_use = "allow"
+manual_table_clone = "allow"
+empty_if = "allow"
+parent_instance_usage = "allow"

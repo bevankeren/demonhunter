@@ -3,13 +3,13 @@
 -- Decouples Demon Hunter remotes/character flags from the universal parry engine.
 -- Every remote name and character flag verified on Tokyo PlaceVersion 1869.
 -- ============================================================================
-local DH = rawget(_G, "__DH_AP_NS")
-assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 02_game_adapter.lua")
+local ClientCtx = rawget(_G, "__ClientCtxNS")
+assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 02_game_adapter.lua")
 
-local Players           = DH.Services.Players
-local Workspace         = DH.Services.Workspace
-local ReplicatedStorage = DH.Services.ReplicatedStorage
-local LocalPlayer       = DH.Services.LocalPlayer
+local Players           = ClientCtx.Services.Players
+local Workspace         = ClientCtx.Services.Workspace
+local ReplicatedStorage = ClientCtx.Services.ReplicatedStorage
+local LocalPlayer       = ClientCtx.Services.LocalPlayer
 
 local EVENTS       = ReplicatedStorage:WaitForChild("EVENTS", 10)
 local BlockRemote  = EVENTS and EVENTS:FindFirstChild("Block")
@@ -111,9 +111,9 @@ function Adapter.resolveWeaponStyle(model)
 end
 
 function Adapter.resolveWeaponReachMult(model)
-	if not DH.Cfg.useWeaponScale then return 1.0 end
+	if not ClientCtx.Cfg.useWeaponScale then return 1.0 end
 	local style = Adapter.resolveWeaponStyle(model)
-	local tbl = DH.Catalogs and DH.Catalogs.WEAPON_REACH_MULT
+	local tbl = ClientCtx.Catalogs and ClientCtx.Catalogs.WEAPON_REACH_MULT
 	return (tbl and tbl[style]) or 1.0
 end
 
@@ -124,7 +124,7 @@ function Adapter.isHostile(model)
 	if not model:IsA("Model") then return false end
 
 	-- Allow Live SiL test dummy when explicitly flagged & SiLMode is active
-	if DH.SiLMode and model:GetAttribute("__DH_SIL_DUMMY") == true then
+	if ClientCtx.SiLMode and model:GetAttribute("__DH_SIL_DUMMY") == true then
 		return true
 	end
 
@@ -161,7 +161,7 @@ function Adapter.isHostile(model)
 				return false
 			end
 		end
-		if DH.Cfg.ignoreSameRace and myRace and model:GetAttribute("Race") == myRace then
+		if ClientCtx.Cfg.ignoreSameRace and myRace and model:GetAttribute("Race") == myRace then
 			return false
 		end
 	end
@@ -220,8 +220,8 @@ function Adapter.getDefenseState()
 	local postureMax = (postObj and postObj.MaxValue and postObj.MaxValue > 0) and postObj.MaxValue or 150
 	local posturePct = math.clamp(posture / postureMax, 0, 1)
 
-	local phys = DH.Physics
-	local inFlightWin = DH.getPingSec() * 1.45 + 0.16
+	local phys = ClientCtx.Physics
+	local inFlightWin = ClientCtx.getPingSec() * 1.45 + 0.16
 	local pressInFlight   = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
 	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
 	if Adapter._pressInFlight and not pressInFlight then Adapter._pressInFlight = false end
@@ -289,7 +289,7 @@ function Adapter.pressBlock()
 	local char = LocalPlayer.Character
 	if not char then return false end
 	local now = os.clock()
-	local inFlightWin = DH.getPingSec() * 1.45 + 0.16
+	local inFlightWin = ClientCtx.getPingSec() * 1.45 + 0.16
 	local pressInFlight = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
 	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
 
@@ -320,7 +320,7 @@ function Adapter.releaseBlock()
 	local char = LocalPlayer.Character
 	if not char then return false end
 	local now = os.clock()
-	local inFlightWin = DH.getPingSec() * 1.45 + 0.16
+	local inFlightWin = ClientCtx.getPingSec() * 1.45 + 0.16
 	local pressInFlight = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
 	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
 
@@ -341,8 +341,8 @@ function Adapter.releaseBlock()
 		if not Adapter._watchdogRunning then
 			Adapter._watchdogRunning = true
 			task.spawn(function()
-				local deadline = os.clock() + DH.getPingSec() * 1.6 + 0.28
-				while DH.isAlive() and (not Adapter.blockDesired) and os.clock() < deadline do
+				local deadline = os.clock() + ClientCtx.getPingSec() * 1.6 + 0.28
+				while ClientCtx.isAlive() and (not Adapter.blockDesired) and os.clock() < deadline do
 					local c = LocalPlayer.Character
 					if c and c:FindFirstChild("Blocking") and (not Adapter._releaseInFlight) then
 						local tNow = os.clock()
@@ -426,7 +426,7 @@ function Adapter.fireDodge(threatOrigin, forcedDir)
 	local char, hrp, hum = Adapter.getLocalCharacter()
 	if not char then return false, nil end
 
-	local phys = DH.Physics
+	local phys = ClientCtx.Physics
 	local dirName = forcedDir or Adapter.solveRollDirection(hrp, threatOrigin)
 	local dashLen = phys.dashLength
 	local wasBlocking = (char:FindFirstChild("Blocking") ~= nil) or Adapter.blockDesired
@@ -436,7 +436,7 @@ function Adapter.fireDodge(threatOrigin, forcedDir)
 
 	-- Apply matching physical dash impulse (capped well below LaunchGuard 600 limit)
 	-- Skip physical BodyVelocity in SiL mode if caller requests stationary oracle testing
-	if not (DH.SiLMode and DH.SiLStationaryDodge) then
+	if not (ClientCtx.SiLMode and ClientCtx.SiLStationaryDodge) then
 		local dirVec = ({
 			Front = hrp.CFrame.LookVector,
 			Back  = -hrp.CFrame.LookVector,
@@ -460,7 +460,7 @@ function Adapter.fireDodge(threatOrigin, forcedDir)
 	-- Verified in Tahap 1: dashDuringBlock keeps Blocking true, so cleanly release Block afterward
 	if wasBlocking then
 		task.delay(0.08, function()
-			if DH.isAlive() and not Adapter.blockDesired then
+			if ClientCtx.isAlive() and not Adapter.blockDesired then
 				Adapter.releaseBlock()
 			end
 		end)
@@ -481,7 +481,7 @@ function Adapter.tapFeintAsync(onReadyAfterFeint)
 		return
 	end
 	task.spawn(function()
-		local phys = DH.Physics
+		local phys = ClientCtx.Physics
 		-- Fire immediately so on 200-350ms RTT the packet lands inside server's ~216ms feintTrigger window!
 		Adapter.lastFeintSendAt = os.clock()
 		FeintRemote:FireServer()
@@ -489,7 +489,7 @@ function Adapter.tapFeintAsync(onReadyAfterFeint)
 		local t0 = os.clock()
 		local retrySent = false
 		local waitTotal = phys.feintBlockGap or 0.14
-		while DH.isAlive() and (os.clock() - t0) < waitTotal do
+		while ClientCtx.isAlive() and (os.clock() - t0) < waitTotal do
 			local c = LocalPlayer.Character
 			if c and (not retrySent) and (not c:FindFirstChild("FeintCD")) and (not c:FindFirstChild("Feinting")) then
 				if (c:FindFirstChild("feintTrigger") or c:FindFirstChild("feintMove")) and (os.clock() - t0) >= 0.04 then
@@ -500,7 +500,7 @@ function Adapter.tapFeintAsync(onReadyAfterFeint)
 			end
 			task.wait(0.015)
 		end
-		if DH.isAlive() and onReadyAfterFeint then
+		if ClientCtx.isAlive() and onReadyAfterFeint then
 			onReadyAfterFeint(true)
 		end
 	end)
@@ -630,7 +630,7 @@ local function bindCharacterOracle(char)
 		table.insert(Adapter._charConns, localAn.AnimationPlayed:Connect(function(tr)
 			local anim = tr and tr.Animation
 			local id = anim and tostring(anim.AnimationId or ""):match("(%d+)")
-			if id and DH.Catalogs and DH.Catalogs.ATTACKS and DH.Catalogs.ATTACKS[id] then
+			if id and ClientCtx.Catalogs and ClientCtx.Catalogs.ATTACKS and ClientCtx.Catalogs.ATTACKS[id] then
 				Adapter.lastLocalAttackAt = os.clock()
 			end
 		end))
@@ -651,15 +651,15 @@ function Adapter.bindServerOracle(cb)
 	if LocalPlayer.Character then
 		bindCharacterOracle(LocalPlayer.Character)
 	end
-	DH.regConn(LocalPlayer.CharacterAdded:Connect(function(c)
+	ClientCtx.regConn(LocalPlayer.CharacterAdded:Connect(function(c)
 		task.defer(bindCharacterOracle, c)
 	end))
-	DH.regConn(DH.Services.UserInputService.InputBegan:Connect(function(input, gp)
+	ClientCtx.regConn(ClientCtx.Services.UserInputService.InputBegan:Connect(function(input, gp)
 		if not gp and input.UserInputType == Enum.UserInputType.MouseButton1 then
 			Adapter.lastM1FireAt = os.clock()
 		end
 	end))
-	DH.regCleanup(function()
+	ClientCtx.regCleanup(function()
 		for _, c in ipairs(Adapter._charConns) do pcall(function() c:Disconnect() end) end
 		table.clear(Adapter._charConns)
 		-- Ensure we never leave the player stuck holding Block on unload
@@ -673,25 +673,25 @@ end
 -- Channel B VFX / Network Packet binding
 function Adapter.bindVisualPackets(onPacket)
 	if EffectsRem and EffectsRem:IsA("RemoteEvent") then
-		DH.regConn(EffectsRem.OnClientEvent:Connect(function(name, data)
-			if DH.isAlive() then pcall(onPacket, "Effects", name, data) end
+		ClientCtx.regConn(EffectsRem.OnClientEvent:Connect(function(name, data)
+			if ClientCtx.isAlive() then pcall(onPacket, "Effects", name, data) end
 		end))
 	end
 	if EffectLocal and EffectLocal:IsA("BindableEvent") then
-		DH.regConn(EffectLocal.Event:Connect(function(name, data)
-			if DH.isAlive() then pcall(onPacket, "EffectLocal", name, data) end
+		ClientCtx.regConn(EffectLocal.Event:Connect(function(name, data)
+			if ClientCtx.isAlive() then pcall(onPacket, "EffectLocal", name, data) end
 		end))
 	end
 	if UpdateBall and UpdateBall:IsA("RemoteEvent") then
-		DH.regConn(UpdateBall.OnClientEvent:Connect(function(owner, pos)
-			if DH.isAlive() then pcall(onPacket, "UpdateBallPos", owner, pos) end
+		ClientCtx.regConn(UpdateBall.OnClientEvent:Connect(function(owner, pos)
+			if ClientCtx.isAlive() then pcall(onPacket, "UpdateBallPos", owner, pos) end
 		end))
 	end
 	if FruitFXRem and FruitFXRem:IsA("RemoteEvent") then
-		DH.regConn(FruitFXRem.OnClientEvent:Connect(function(kind, a, b)
-			if DH.isAlive() then pcall(onPacket, "FruitFX", kind, { a = a, b = b }) end
+		ClientCtx.regConn(FruitFXRem.OnClientEvent:Connect(function(kind, a, b)
+			if ClientCtx.isAlive() then pcall(onPacket, "FruitFX", kind, { a = a, b = b }) end
 		end))
 	end
 end
 
-DH.Adapter = Adapter
+ClientCtx.Adapter = Adapter

@@ -4,14 +4,14 @@
 -- live Parry/Block/Stun state tags, and distance using native Drawing API.
 -- Automatically filters out static/non-target display NPCs verified on Tokyo PV1876.
 -- ============================================================================
-local DH = rawget(_G, "__DH_AP_NS")
-assert(type(DH) == "table", "[DH_AP] 01_config.lua must load before 05b_esp.lua")
+local ClientCtx = rawget(_G, "__ClientCtxNS")
+assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 05b_esp.lua")
 
-local Players     = DH.Services.Players
-local RunService  = DH.Services.RunService
-local Workspace   = DH.Services.Workspace
-local LocalPlayer = DH.Services.LocalPlayer
-local Cfg         = DH.Cfg
+local Players     = ClientCtx.Services.Players
+local RunService  = ClientCtx.Services.RunService
+local Workspace   = ClientCtx.Services.Workspace
+local LocalPlayer = ClientCtx.Services.LocalPlayer
+local Cfg         = ClientCtx.Cfg
 
 local HAS_DRAWING = (type(Drawing) == "table" or type(Drawing) == "userdata")
 	and pcall(function() return Drawing.new end)
@@ -78,7 +78,7 @@ function ESP.classifyModel(model)
 		local bda = (bdaObj and bdaObj:IsA("StringValue") and bdaObj.Value ~= "") and bdaObj.Value
 			or tostring(model:GetAttribute("StyleBDA") or "")
 		local lvl = tonumber(model:GetAttribute("trueLVL"))
-		local staffRole = DH.StaffUserIds and DH.StaffUserIds[plr.UserId]
+		local staffRole = ClientCtx.StaffUserIds and ClientCtx.StaffUserIds[plr.UserId]
 
 		local style = (race == "Demon") and (bda ~= "" and bda or "Demon")
 			or (breath ~= "" and breath or (race ~= "" and race or "Player"))
@@ -241,7 +241,7 @@ local function refreshEntries()
 end
 
 local function stepESP()
-	if not DH.isAlive() or not HAS_DRAWING then return end
+	if not ClientCtx.isAlive() or not HAS_DRAWING then return end
 
 	local wantPlayers = Cfg.espPlayers == true
 	local wantNpcs    = Cfg.espNpcs == true
@@ -364,23 +364,23 @@ function ESP.start()
 	refreshEntries()
 	local live = Workspace:FindFirstChild("Live")
 	if live then
-		DH.regConn(live.ChildAdded:Connect(function(ch)
-			if DH.isAlive() and ch:IsA("Model") then
+		ClientCtx.regConn(live.ChildAdded:Connect(function(ch)
+			if ClientCtx.isAlive() and ch:IsA("Model") then
 				task.delay(0.15, function()
-					if DH.isAlive() and ch.Parent and not ESP._entries[ch] then
+					if ClientCtx.isAlive() and ch.Parent and not ESP._entries[ch] then
 						local meta = ESP.classifyModel(ch)
 						if meta then createEntry(ch, meta) end
 					end
 				end)
 			end
 		end))
-		DH.regConn(live.ChildRemoved:Connect(function(ch)
+		ClientCtx.regConn(live.ChildRemoved:Connect(function(ch)
 			destroyEntry(ch)
 		end))
 	end
 
-	DH.regConn(RunService.RenderStepped:Connect(stepESP))
-	DH.regCleanup(function()
+	ClientCtx.regConn(RunService.RenderStepped:Connect(stepESP))
+	ClientCtx.regCleanup(function()
 		ESP.Running = false
 		ESP.ActiveCount = 0
 		ESP.VisibleCount = 0
@@ -390,4 +390,4 @@ function ESP.start()
 	end)
 end
 
-DH.ESP = ESP
+ClientCtx.ESP = ESP
