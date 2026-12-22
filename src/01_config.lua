@@ -74,11 +74,11 @@ do
 end
 
 local ClientCtx = {
-	Version        = "2.6",
+	Version        = "2.8",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
-		[14220581641] = { name = "Forest", version = 1055 },
+		[14220581641] = { name = "Forest", version = 1066 },
 		[14220581884] = { name = "Plains", version = 996 },
 		[15240226383] = { name = "Slayer Village", version = 0 },
 		[14970367103] = { name = "Mount Fuji", version = 0 },
@@ -86,7 +86,6 @@ local ClientCtx = {
 		[82773233023080] = { name = "Outskirts", version = 0 },
 		[14220582083] = { name = "Infinity Fortress", version = 0 },
 	},
-	Epoch          = EPOCH,
 	Unloading      = false,
 	Unloaded       = false,
 	SiLMode        = false, -- true during automated Live SiL dummy testing
@@ -112,24 +111,20 @@ local ClientCtx = {
 -- ============================================================================
 ClientCtx.Physics = {
 	-- EVENTS.Block:FireServer() is a server toggle: 1st call adds Parry (~231-295ms),
-	-- PingParry (~289-327ms), Blocking, NLCDSABL; 2nd call removes Blocking (NLCDSABL lingers ~215ms).
-	blockIsToggle          = true,
-	parryWindow            = 0.24,  -- conservative core Parry window (measured 231-295ms)
-	pingParryWindow        = 0.30,  -- measured PingParry window (289-327ms)
-	parryCooldown          = 1.02,  -- conservative full server ParryCD (~0.95-1.15s); falls back cleanly to Dodge during CD
-	nlcdPostRelease        = 0.22,  -- measured NLCDSABL removal ~215ms after Blocking removal
+	-- PingParry (~289-327ms) and Blocking.
+	parryCooldown          = 1.02,  -- a missed press keeps Blocking about this long, however early we let go
 	-- EVENTS.playerEvents.dash:FireServer(dir, dashLen) grants Dodge (~294ms) & BigDodge (~468ms).
-	dodgeIFrame            = 0.29,  -- measured Dodge window (~294ms)
-	bigDodgeIFrame         = 0.45,  -- measured BigDodge window (~442-468ms)
 	dodgeCooldown          = 1.05,  -- measured fail@0.71s, pass@1.015s
-	dashLength             = 0.35,  -- verified from MovementController/init.luau:8
-	dashSpeed              = 55.0,  -- verified from MovementController/init.luau:9 (well below LaunchGuard 600 limit!)
-	dashWorksWhileBlocking = true,  -- verified live: dashDuringBlock = { gotDodge=true, stillBlocking=true }
+	dashLength             = 0.35,  -- MovementController/init.luau:8
+	dashSpeed              = 55.0,  -- MovementController/init.luau:9, LaunchGuard reacts at 600
 	-- Feint -> Block fires immediately on swing start (mirroring PlayerControls:Feint(true)) so packet lands inside server's 216ms feintTrigger window even at 300ms RTT.
-	feintBlockGap          = 0.14,  -- verified live: Feint@306ms -> Block@468ms -> server Feinting + Parry/PingParry!
-	feintWaitMax           = 0.10,  -- low-ping fallback window if feintTrigger arrives after initial tap
-	-- LaunchGuard safety ceiling (StarterCharacterScripts/LaunchGuard.luau: max velocity 600)
+	feintBlockGap          = 0.14,  -- measured: Feint at 306 ms, Block at 468 ms, the server parried
+	-- LaunchGuard (live character script) only checks AssemblyLinearVelocity: >600 horizontal, >600 up,
+	-- >150 angular or NaN, skipped 1s after UsingSkill/PauseCharacter/Hit/Stun/Ragdoll/Grabbed/KnockbackImmunity.
 	maxSafeVelocity        = 120.0,
+	-- Fastest total speed the server left alone (tests/live_rubberband.lua, Plains, 170 ms ping): 40 st/s held for
+	-- 1000 studs one way. 45 was pulled back 25 studs after 5 s, 70 every second, with or without the game's sprint.
+	legalSpeed             = 40.0,
 }
 
 -- ============================================================================
@@ -148,10 +143,10 @@ ClientCtx.Cfg = {
 	-- Timing & Latency (calibrated from PV1055 live miss forensics @ 100-200ms RTT + PV1876 491-anim SiL)
 	leadBiasMs        = 0,     -- fine-tune lead (+ms triggers earlier, -ms later)
 	parryLeadBase     = 0.105, -- centers real server activation inside 230-300ms Parry/PingParry window
-	dodgeLeadBase     = 0.120, -- centers real server activation inside 294-468ms Dodge/BigDodge window
-	pingCompScale     = 0.85,  -- balanced 2-way RTT comp (avoids firing too early at 100-150ms ping)
+	dodgeLeadBase     = 0.170, -- server i-frames last 294-468ms: start early enough to absorb a hit time that is off by ~0.12s
+	pingCompScale     = 1.0,   -- the whole round trip; at 0.85 the slack fell from 115 to 78 ms at 250 ms ping and parries came late
 	silDummyPingScale = 0.62,  -- local client-side SiL dummy has 0ms anim download delay
-	maxPingComp       = 0.42,  -- supports up to ~450ms RTT cleanly
+	maxPingComp       = 0.42,  -- enough for a round trip of about 450 ms
 	minHoldSec        = 0.25,  -- minimum block hold duration before auto-release toggle
 	maxHoldSec        = 0.45,  -- max dynamic hold duration
 	-- Spatial & Hitbox
@@ -163,7 +158,6 @@ ClientCtx.Cfg = {
 	avoidGuardbreak   = true,  -- Dodge unparryables/guardbreaks & low-posture attacks
 	lowPosturePct     = 0.25,  -- below 25% posture, prefer Dodge over raw Block fallback
 	dodgeGrabs        = true,  -- prioritize Dodge against grabs (ScytheGrab, ChokeSlam, Feast, etc.)
-	respectCounters   = true,  -- track COUNTER_STANCES and never false-parry on stance
 	feintOwnSwing     = true,  -- 2-layer mid-swing Feint -> 0.12s -> Block/Dodge
 	blockFallback     = true,  -- allow raw Block fallback when both Parry & Dodge are on CD
 	ignoreSameRace    = false, -- keep false by default so PvP sparring / same-race duels still parry
@@ -175,11 +169,13 @@ ClientCtx.Cfg = {
 	espNpcs           = false,
 	espPlayerMaxDist  = 3500,
 	espNpcMaxDist     = 900,
-	-- Movement (strictly below LaunchGuard 600 velocity ceiling; OFF on fresh exec)
+	-- Movement (every CFrame mover is clamped by Nav.speedCap; OFF on fresh exec)
+	speedCap          = 40,    -- global st/s ceiling, never above Physics.legalSpeed
+	navMode           = "Path", -- "Path" = walk a real path, glide when none exists | "Underground" = capped underground glide
 	flyEnabled        = false,
-	flySpeed          = 120,   -- studs/s (clamped 30..350)
+	flySpeed          = 40,    -- studs/s, clamped to speedCap
 	speedEnabled      = false,
-	walkSpeed         = 70,    -- studs/s via smooth CFrame nudge (works alongside UpdateSpeeds.luau)
+	walkSpeed         = 40,    -- studs/s via smooth CFrame nudge (works alongside UpdateSpeeds.luau)
 	-- Auto-Farm (Standalone Mob / Boss-Raid / Roam toggles + Dedicated 4-Slot Auto Priority Farm)
 	farmMobEnabled      = false,      -- standalone Auto-Farm Mob (Nearest / Selected Mob)
 	farmMobMode         = "Nearest",  -- "Nearest" | "Selected Mob"
@@ -197,7 +193,7 @@ ClientCtx.Cfg = {
 	instaKillRadius     = 60,         -- studs scan radius around player
 	instaKillHpPct      = 100,        -- only targets at or below this HP %
 	farmOrbitSpeed      = 3.2,        -- rad/s in Orbit mode
-	farmTravelSpeed     = 220,        -- studs/s approach/roam speed (< 600 LaunchGuard cap)
+	farmTravelSpeed     = 40,         -- studs/s approach/roam speed, clamped to speedCap
 	farmAutoM1          = false,      -- auto-equip Combat & M1 when attached (yields during AP parry/dodge)
 	farmTargetMode      = "HostileNPC", -- "HostileNPC" | "AllCombatNPC"
 	farmPrio1           = "Selected Boss", -- "Selected Boss" | "Selected Mob" | "Nearest" | "Roam Farm" | "None"
@@ -207,7 +203,7 @@ ClientCtx.Cfg = {
 	farmSelectedBosses  = {},         -- multi-select map: { ["Rui"] = true, ... }
 	farmSelectedMobs    = {},         -- multi-select map: { ["Spider Demon"] = true, ... }
 	-- Auto Mission (cross-server autoload-safe mission automation; toggle OFF on fresh exec)
-	autoMissionEnabled    = false,    -- master toggle (save to Autoload in Config for seamless multi-server loop)
+	autoMissionEnabled    = false,    -- master toggle; saved with the config so it continues after a teleport
 	missionAutoQueue      = true,     -- auto-queue via FamiliarToggle at night when in overworld
 	missionAutoSkipLoad   = true,     -- auto-skip LoadingScreen after 3.5s on teleport/autoload
 	missionHideWhileWait  = true,     -- float underground in hostile overworld worlds while waiting for night/queue
@@ -267,16 +263,6 @@ function ClientCtx.regCleanup(fn)
 	if type(fn) == "function" then
 		ClientCtx.Cleanups[#ClientCtx.Cleanups + 1] = fn
 	end
-end
-
-function ClientCtx.spawnLoop(fn)
-	local th = task.spawn(function()
-		xpcall(fn, function(err)
-			warn("[DH_AP] Thread error: " .. tostring(err) .. "\n" .. debug.traceback())
-		end)
-	end)
-	ClientCtx.Threads[#ClientCtx.Threads + 1] = th
-	return th
 end
 
 function ClientCtx.getPingSec()

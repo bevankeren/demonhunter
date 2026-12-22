@@ -1,6 +1,6 @@
 -- ============================================================================
 -- FLUFFY (DEMON HUNTER) — 04 PURE 3D HITBOX, TRAJECTORY & 3D VISUALIZER
--- 100% deterministic math (lane OBB, circle+groundOnly, cone, ray, lockon,
+-- Pure geometry (lane box, circle, cone, ray, lock-on,
 -- Point-Blank XZ cross-up guard, 3D swept CPA projectile intercept, track time).
 -- ============================================================================
 local ClientCtx = rawget(_G, "__ClientCtxNS")
@@ -11,18 +11,28 @@ local Geometry = {}
 local COS_MAX_LANE_ANGLE = math.cos(math.rad(105)) -- reject attackers facing >105 deg away
 
 -- Computes remaining real-time seconds until `targetTime` on an AnimationTrack
--- Handles speed scaling, reverse speed, and near-zero speed cleanly.
-function Geometry.computeTrackRemainingSec(timePos, targetTime, speed, trackLen)
+-- Handles scaled, reversed and near-zero playback speed.
+-- `release` = { windup, at, speed }: the swing plays at `windup` speed and jumps to `speed` at track position `at`.
+-- The first frame still reports full speed (the slow-down replicates a moment later), hence the min().
+function Geometry.computeTrackRemainingSec(timePos, targetTime, speed, release)
 	local spd = tonumber(speed) or 1.0
 	if spd < 0.05 then
 		return nil -- paused or reversed
 	end
-	local dtAnim = targetTime - (tonumber(timePos) or 0)
+	local tp = tonumber(timePos) or 0
+	local dtAnim = targetTime - tp
 	if dtAnim < -0.08 then
 		return nil -- already past this hit point
 	end
+	if release and targetTime > release.at then
+		local windup = math.max(release.at - tp, 0) / math.min(spd, release.windup)
+		return windup + (targetTime - math.max(tp, release.at)) / math.max(spd, release.speed)
+	end
 	return dtAnim / spd
 end
+
+-- Measured on PV1066: NPC punches landed on us while we were 10.0 studs straight below them.
+local DEFAULT_Y_TOL = 11
 
 -- Pure 3D spatial hitbox evaluation
 -- originCF: attacker HRP CFrame (predicted or current)
@@ -30,13 +40,14 @@ end
 -- spec:     { reach, width, shape, yTol, coneHalfDeg, groundOnly }
 -- pad:      extra studs from user config
 -- reachMult: weapon scale multiplier (from Info/Weapons.luau)
+-- lunge:    studs the attacker still travels forward before the hit
 -- Returns: inHitbox (bool), dist3D (number), reason (string)
-function Geometry.evalHitbox(spec, originCF, myPos, pad, reachMult)
+function Geometry.evalHitbox(spec, originCF, myPos, pad, reachMult, lunge)
 	local p = tonumber(pad) or 0
 	local mult = tonumber(reachMult) or 1.0
-	local effReach = (spec.reach or 11.5) * mult
+	local effReach = (spec.reach or 11.5) * mult + (lunge or 0)
 	local effWidth = (spec.width or 7.5) * (0.5 + 0.5 * mult)
-	local yTol = spec.yTol or 7.5
+	local yTol = spec.yTol or DEFAULT_Y_TOL
 	local shape = spec.shape or "lane"
 
 	local originPos = originCF.Position
@@ -57,7 +68,7 @@ function Geometry.evalHitbox(spec, originCF, myPos, pad, reachMult)
 	end
 
 	-- Point-Blank XZ Cross-Up Guard ("Stay Below" / "Hover Above" / body overlap):
-	-- Two colliding R15/R6 characters stand ~2.4-3.0 studs center-to-center; parry regardless of facing!
+	-- Two bodies in contact are 2.4 to 3.0 studs apart; in reach whatever the facing
 	local pbRadius = 3.2 + 0.25 * p
 	if horizDist <= pbRadius and math.abs(dy) <= yTol then
 		return true, dist3D, "point_blank_xz"
@@ -132,7 +143,16 @@ function Geometry.predictPositions(originCF, originVel, myPos, myVel, dt)
 	return predOriginCF, predMyPos
 end
 
--- 3D Swept Projectile Closest Point of Approach (CPA) supporting linear AND accelerating/gravity trajectories!
+-- Where the server judges the hit from: we are still `rtt` plus the interpolation buffer behind our own screen,
+-- while the attacker keeps chasing until impact. Measured: a punch landed at 20.6 studs on screen while running away.
+local INTERP_BUFFER = 0.1
+function Geometry.serverPositions(originCF, originVel, myPos, myVel, dt, rtt)
+	local lag = math.clamp(rtt, 0, 0.3) + INTERP_BUFFER
+	local chase = Vector3.new(originVel.X, 0, originVel.Z) * math.clamp(dt, 0, 0.35)
+	return originCF + chase, myPos - Vector3.new(myVel.X, 0, myVel.Z) * lag
+end
+
+-- When and how close a projectile passes, for straight and accelerating paths
 -- p0: projectile start/current position
 -- v0: projectile velocity (studs/s)
 -- a0: projectile acceleration (e.g. Vector3.new(0, -gravity, 0) or Vector3.zero)
@@ -148,7 +168,7 @@ function Geometry.computeProjectileIntercept(p0, v0, a0, myPos, myVel, radius, m
 	local rVel = v0 - myVel
 	local acc = a0 or Vector3.zero
 
-	-- Already inside hit sphere!
+	-- Already inside
 	local curDistSq = rPos.X * rPos.X + rPos.Y * rPos.Y + rPos.Z * rPos.Z
 	if curDistSq <= rSq then
 		return true, 0, math.sqrt(curDistSq)
@@ -229,7 +249,7 @@ function Geometry.drawDebugHitbox(spec, originCF, pad, reachMult, color, ttl)
 	local mult = tonumber(reachMult) or 1.0
 	local effReach = (spec.reach or 11.5) * mult + p
 	local effWidth = (spec.width or 7.5) * (0.5 + 0.5 * mult) + p
-	local yTol = (spec.yTol or 7.5) * 1.2
+	local yTol = (spec.yTol or DEFAULT_Y_TOL) * 1.2
 
 	local part = Instance.new("Part")
 	part.Name = "HB"

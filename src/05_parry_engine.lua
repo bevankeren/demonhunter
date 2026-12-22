@@ -7,11 +7,19 @@ local ClientCtx = rawget(_G, "__ClientCtxNS")
 assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 05_parry_engine.lua")
 
 local RunService  = ClientCtx.Services.RunService
-local HttpService = ClientCtx.Services.HttpService
 local LocalPlayer = ClientCtx.Services.LocalPlayer
 local Adapter     = ClientCtx.Adapter
 local Catalogs    = ClientCtx.Catalogs
 local Geometry    = ClientCtx.Geometry
+local Cal         = ClientCtx.ParryCal
+local HitLearn    = ClientCtx.HitLearn
+
+-- Only swings this close can hurt us, so only they are worth learning from.
+local CAL_RANGE = 40
+local THREAT_MARGIN = 6 -- studs beyond an attack's reach that still count as threatened
+local FEINT_REPEAT = 0.6 -- seconds one feint is trusted to have ended our swing
+local TOO_LATE_SHARE = 0.7 -- of the round trip; a second press with less time left comes after the hit
+local MIN_HIT_DAMAGE = 3 -- less is bleeding or poison, not a hit
 
 local Engine = {
 	Running           = false,
@@ -47,6 +55,7 @@ local Engine = {
 	_blockReleaseAt   = 0,
 	_emaLagDt         = 0.016,
 	_lastDefenseAt    = 0,
+	_threatUntil      = 0, -- when the last attack that can reach us lands
 	_lastDefenseKind  = "",
 	_hbConn           = nil,
 }
@@ -95,18 +104,6 @@ function Engine.getRecentEvents(n)
 		if T.buf[idx] then out[#out + 1] = T.buf[idx] end
 	end
 	return out
-end
-
-function Engine.exportTelemetryJson()
-	return HttpService:JSONEncode({
-		version = ClientCtx.Version,
-		placeId = game.PlaceId,
-		placeVersion = game.PlaceVersion,
-		pingMs = math.floor(ClientCtx.getPingSec() * 1000),
-		stats = Engine.Stats,
-		misses = Engine.MissLog,
-		events = Engine.getRecentEvents(128),
-	})
 end
 
 function Engine.exportForensicReport()
@@ -183,7 +180,7 @@ function Engine.chooseAction(spec, defState, cfg)
 		return nil
 	end
 	if defState.isParrying or defState.isDodging then
-		return nil -- already protected by active server frames!
+		return nil -- already protected
 	end
 
 	local wantDodge = (spec.resp == "dodge")
@@ -201,19 +198,33 @@ function Engine.chooseAction(spec, defState, cfg)
 		return nil
 	end
 
-	-- Standard parryable threat: Parry -> Dodge -> Block
+	-- Parryable threat: Parry -> Block -> Dodge. The dash has the longest cooldown and is the only answer to an
+	-- unblockable that may not be visible yet, so an ordinary hit spends it last (parry lab mutant "last dodge not
+	-- kept for the unblockable"). Low posture is the exception: a block could break the guard, so dash first.
+	local postureOk = (not cfg.avoidGuardbreak) or (defState.posturePct > cfg.lowPosturePct)
+	-- A guard that is already up answers this hit; the caller extends its hold. Spending the dash here is what
+	-- the live SiL test caught: the second swing of a pair was dodged while the first parry's guard was still held.
+	if defState.isBlocking and spec.blockable ~= false and postureOk then
+		return nil
+	end
 	if defState.canParry then
 		return "parry"
+	end
+	local canBlock = cfg.blockFallback and spec.blockable ~= false and defState.canBlock
+	if canBlock and postureOk then
+		return "block"
 	end
 	if defState.canDodge then
 		return "dodge"
 	end
-	if cfg.blockFallback and spec.blockable ~= false and defState.canBlock then
-		if (not cfg.avoidGuardbreak) or (defState.posturePct > cfg.lowPosturePct) then
-			return "block"
-		end
-	end
 	return nil
+end
+
+-- chooseAction returns nil while our own guard is up: keep that guard raised until the hit has landed.
+local function keepGuard(spec, rem)
+	if Adapter.blockDesired and spec.blockable ~= false and not spec.guardbreak then
+		Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, os.clock() + math.max(rem, 0) + 0.12)
+	end
 end
 
 -- Computes total lead time (seconds before impact when input must be sent)
@@ -223,12 +234,21 @@ function Engine.computeLeadSec(actionKind, isSwinging, isLocalDummy, hasFeintCD)
 	local cfg = ClientCtx.Cfg
 	local base = (actionKind == "dodge") and cfg.dodgeLeadBase or cfg.parryLeadBase
 	local rtt = ClientCtx.getPingSec()
-	local scale = isLocalDummy and (cfg.silDummyPingScale or 0.62) or (cfg.pingCompScale or 0.85)
+	local scale = isLocalDummy and (cfg.silDummyPingScale or 0.62) or (cfg.pingCompScale or 1)
 	local pingComp = math.min(rtt * scale, cfg.maxPingComp or 0.42)
 	local lagComp = math.clamp(Engine._emaLagDt * 1.25, 0.01, 0.08)
 	local bias = (tonumber(cfg.leadBiasMs) or 0) / 1000
 	local feintExtra = (isSwinging and cfg.feintOwnSwing and (not hasFeintCD)) and (ClientCtx.Physics.feintBlockGap or 0.14) or 0
 	return math.clamp(base + pingComp + lagComp + bias + feintExtra, 0.05, 0.72)
+end
+
+-- Ends our own swing as soon as an attack that can reach us starts. Feinting only when the parry is already due was
+-- too late: the server then took the guard up to 350 ms after the press instead of about 80.
+local function feintEarly(name)
+	Engine._feintBusy = true
+	Engine.Stats.feintsTriggered += 1
+	Engine.recordEvent({ kind = "FEINT_EARLY", name = name, remMs = 0 })
+	Adapter.tapFeintAsync(function() Engine._feintBusy = false end)
 end
 
 -- Executes a defensive action (handles 2-layer mid-swing Feint, FeintCD fallback, and dynamic block hold)
@@ -238,7 +258,7 @@ local function executeDefense(actionKind, threatName, remSec, threatOrigin, anim
 	local def = Adapter.getDefenseState()
 	if not def.alive or def.isStunned then return false end
 
-	-- Smart Mid-Swing handling: if swinging AND FeintCD is active, never waste a blocked Parry mid-swing!
+	-- Mid-swing with the feint on cooldown a parry would be blocked by the server
 	if cfg.feintOwnSwing and def.isSwinging and def.hasFeintCD then
 		if def.canDodge then
 			local okD, dir = Adapter.fireDodge(threatOrigin)
@@ -289,11 +309,12 @@ local function executeDefense(actionKind, threatName, remSec, threatOrigin, anim
 			end)
 			return true
 		end
-		-- Otherwise animFX is already 0 (swing ended) -> fall through to immediate Parry with zero 140ms delay!
+		-- Otherwise the swing is over: parry without waiting
 	end
 
 	-- 2-layer mid-swing Feint before Block/Dodge (only when FeintCD is NOT active!)
-	if cfg.feintOwnSwing and def.isSwinging and (not def.hasFeintCD) and (not Engine._feintBusy) then
+	if cfg.feintOwnSwing and def.isSwinging and (not def.hasFeintCD) and (not Engine._feintBusy)
+		and now - Adapter.lastFeintSendAt > FEINT_REPEAT then
 		Engine._feintBusy = true
 		Engine.Stats.feintsTriggered += 1
 		Engine.recordEvent({
@@ -382,10 +403,10 @@ end
 -- ============================================================================
 local function registerTrack(model, uid, track)
 	if not track or not model or not model.Parent then return end
-	if not Adapter.isHostile(model) then return end
-
 	local animId = extractAnimId(track)
 	if not animId or animId == "0" then return end
+	if Catalogs.ATTACKS[animId] then HitLearn.watch(model, track, animId, Catalogs.ATTACKS[animId]) end
+	if not Adapter.isHostile(model) then return end
 
 	-- O(1) Counter Stance check
 	local counterSpec = Catalogs.COUNTER_STANCES[animId]
@@ -410,7 +431,8 @@ local function registerTrack(model, uid, track)
 	local now = os.clock()
 	local spd = math.max(track.Speed or 1, 0.05)
 	local tp = track.TimePosition or 0
-	local hits = spec.multiHits or { spec.hitAt }
+	local learned = HitLearn.hits(animId)
+	local hits = learned or spec.multiHits or { spec.hitAt }
 
 	local entry = {
 		key       = key,
@@ -420,19 +442,24 @@ local function registerTrack(model, uid, track)
 		animId    = animId,
 		spec      = spec,
 		hits      = hits,
+		learned   = learned ~= nil,
 		fired     = {}, -- [hitIdx] = true
+		held      = {}, -- [hitIdx] = true while our guard was already up for another hit
+		lunges    = {}, -- [hitIdx] = Cal.watchLunge view
 		t0        = now - (tp / spd),
 		lastSpd   = spd,
 		loopCount = 0,
 		conns     = {},
 	}
 
-	-- Re-anchor cleanly on DidLoop for looping boss/barrage attacks
+	-- Looping attacks start over on DidLoop
 	local okLoop, loopSig = pcall(function() return track.DidLoop end)
 	if okLoop and loopSig then
 		entry.conns[#entry.conns + 1] = loopSig:Connect(function()
 			entry.loopCount += 1
 			table.clear(entry.fired)
+			table.clear(entry.held)
+			table.clear(entry.lunges)
 			local s = math.max(track.Speed or 1, 0.05)
 			entry.t0 = os.clock() - ((track.TimePosition or 0) / s)
 			entry.lastSpd = s
@@ -502,6 +529,15 @@ local function bindModel(model)
 
 	local rec = { model = model, conns = {}, animators = {} }
 	Engine._boundModels[uid] = rec
+	task.spawn(function()
+		local hum = model:WaitForChild("Humanoid", 5)
+		if not hum or not hum:IsA("Humanoid") or Engine._boundModels[uid] ~= rec then return end
+		local last = hum.Health
+		rec.conns[#rec.conns + 1] = hum.HealthChanged:Connect(function(health)
+			if last - health >= MIN_HIT_DAMAGE then HitLearn.hitLanded(model) end
+			last = health
+		end)
+	end)
 
 	-- Scan ALL existing Animators & AnimationControllers (handles multi-animator boss rigs!)
 	for _, desc in ipairs(model:GetDescendants()) do
@@ -551,7 +587,7 @@ local function handleVisualPacket(source, name, data)
 
 	-- Special remote: UpdateBallPos(owner, pos) for Wind-ball tracking
 	if source == "UpdateBallPos" then
-		local owner, pos = name, data
+		local owner, pos = Adapter.resolveObjects(name), data
 		if typeof(owner) == "Instance" and owner ~= myChar and typeof(pos) == "Vector3" then
 			local now = os.clock()
 			local prev = Engine._windBalls[owner]
@@ -574,22 +610,25 @@ local function handleVisualPacket(source, name, data)
 	end
 
 	local rawName = tostring(name)
-	-- Normalize spaces -> hyphens so Roblox module names ("Parry Effect", "Flame Call", "Full AOE Spin") match hyphenated catalog keys!
+	-- Module names use spaces, catalog keys use hyphens
 	local pspec = Catalogs.PACKETS[rawName] or Catalogs.PACKETS[rawName:gsub(" ", "-")]
 	if not pspec then return end
-	if type(data) ~= "table" then data = {} end
+	data = type(data) == "table" and Adapter.resolveObjects(data) or {}
 
 	-- 1. Real Server Outcome Oracles
 	if pspec.kind == "oracle_parry" then
 		local targetChar = data.character or data.Character or data.target
 		local st = tostring(data.state or data.State or "")
+		if typeof(targetChar) == "Instance" then HitLearn.hitLanded(targetChar) end
 		if targetChar == myChar then
+			-- Only a confirmation: the guard can stay up after a spark, so its state comes from the character itself
 			if st == "Parry" or st == "" then
 				Engine.Stats.oracleParrySparks += 1
-				Adapter.onServerParrySuccess()
+				Cal.resolve(os.clock())
 				Engine.recordEvent({ kind = "ORACLE_PARRY_SPARK", name = Engine.Stats.lastThreatName, remMs = 0, note = "state=" .. st })
 			elseif st == "Block" or st == "BlockWeapon" then
 				Engine.Stats.oracleBlockSparks += 1
+				Cal.resolve(os.clock())
 				Engine.recordEvent({ kind = "ORACLE_BLOCK_SPARK", name = Engine.Stats.lastThreatName, remMs = 0, note = "state=" .. st })
 			end
 		end
@@ -692,7 +731,7 @@ local function handleVisualPacket(source, name, data)
 		return
 	end
 
-	-- 4. HeelCrush multi-ring ground eruptions (verified from LocalEffectModules/HeelCrush.luau)
+	-- 4. HeelCrush rings (HeelCrush.luau)
 	if pspec.kind == "heel_rings" then
 		local positions = data.positions
 		local speed = tonumber(data.speed) or 0.25
@@ -794,7 +833,7 @@ local function handleVisualPacket(source, name, data)
 		return
 	end
 
-	-- 8. Enmu Monster Boss exact server VFX timeline (verified from EnmuBoss.luau)
+	-- 8. Enmu's monster form (EnmuBoss.luau)
 	if pspec.kind == "enmu_boss" then
 		local act = data.action
 		local pos = typeof(data.position) == "Vector3" and data.position
@@ -817,6 +856,35 @@ end
 -- ============================================================================
 -- MAIN HEARTBEAT EVALUATION LOOP (UNIFIED CHANNEL A + CHANNEL B)
 -- ============================================================================
+-- Glide, fly, speed and some lunges move a character by CFrame with zero physics velocity, so the engine could not
+-- see anyone entering a hitbox. Measure the horizontal speed from the position; a respawn or teleport is no speed.
+local TELEPORT_SPEED = 250
+local motions = setmetatable({}, { __mode = "k" }) -- [root part] = { pos, at, vel }
+
+local function measureVelocity(root, now)
+	local pos, physics = root.Position, root.AssemblyLinearVelocity
+	local m = motions[root]
+	if not m or now - m.at > 0.2 then
+		motions[root] = { pos = pos, at = now, vel = physics }
+		return physics
+	end
+	local elapsed = now - m.at
+	if elapsed < 0.004 then return m.vel end
+	local moved = Vector3.new(pos.X - m.pos.X, 0, pos.Z - m.pos.Z) / elapsed
+	if moved.Magnitude < TELEPORT_SPEED then
+		local flat = Vector3.new(m.vel.X, 0, m.vel.Z):Lerp(moved, 0.5)
+		m.vel = Vector3.new(flat.X, physics.Y, flat.Z)
+	end
+	m.pos, m.at = pos, now
+	return m.vel
+end
+
+-- Replicated physics velocity is smoother than positions, so an attacker is only measured when it has none.
+local function attackerVelocity(root, now)
+	local measured, physics = measureVelocity(root, now), root.AssemblyLinearVelocity
+	return physics.Magnitude > 1 and physics or measured
+end
+
 local function stepEngine(dt)
 	if not ClientCtx.isAlive() then return end
 
@@ -839,7 +907,7 @@ local function stepEngine(dt)
 	local myChar, myHrp, myHum = Adapter.getLocalCharacter()
 	if not myChar then return end
 	local myPos = myHrp.Position
-	local myVel = myHrp.AssemblyLinearVelocity
+	local myVel = measureVelocity(myHrp, now)
 	local defState = Adapter.getDefenseState()
 	local cfg = ClientCtx.Cfg
 
@@ -875,27 +943,59 @@ local function stepEngine(dt)
 					if trLen > 0 then
 						local spec = entry.spec
 						local reachMult = spec.weaponScale and Adapter.resolveWeaponReachMult(model) or 1.0
-						local originVel = hrp.AssemblyLinearVelocity
+						local originVel = attackerVelocity(hrp, now)
+						local look = hrp.CFrame.LookVector
+						local forward = Vector3.new(look.X, 0, look.Z)
+						forward = forward.Magnitude > 0.01 and forward.Unit or Vector3.zAxis
 
 						for hitIdx, hitAt in ipairs(entry.hits) do
+							-- Watched even after we answered it, because the swing still teaches us its travel
+							local untilHit = Geometry.computeTrackRemainingSec(tp, hitAt, spd, spec.release)
+							if untilHit then
+								entry.lunges[hitIdx] = Cal.watchLunge(entry.lunges[hitIdx], entry.animId, untilHit, hrp.Position, forward, originVel)
+							end
 							if not entry.fired[hitIdx] then
-								local rem = Geometry.computeTrackRemainingSec(tp, hitAt, spd, spec.len)
+								local rem = untilHit
 								if rem ~= nil then
+									local lunge = Cal.lungeAhead(entry.lunges[hitIdx], entry.animId, rem, hrp.Position, originVel)
 									-- Also cross-check against T0 anchor to eliminate replication jitter
-									local remT0 = (entry.t0 + (hitAt / math.max(spd, 0.05))) - now
-									rem = math.min(rem, remT0 + 0.02)
+									local remT0 = Geometry.computeTrackRemainingSec(
+										(now - entry.t0) * math.max(spd, 0.05), hitAt, spd, spec.release)
+									if remT0 then rem = math.min(rem, remT0 + 0.02) end
+
+									-- Offsets were measured against the catalog time, so they do not apply to a learned one.
+									if not entry.learned then
+										if distNow <= CAL_RANGE then
+											Cal.predict(key .. "#" .. hitIdx, entry.animId, now + rem, now)
+										end
+										rem += Cal.offset(entry.animId)
+									end
+									if rem < 1.5 and distNow <= (spec.reach or 11.5) * reachMult + lunge + THREAT_MARGIN then
+										Engine._threatUntil = math.max(Engine._threatUntil, now + rem)
+										if cfg.feintOwnSwing and rem > 0.1 and defState.isSwinging and not defState.hasFeintCD
+											and not Engine._feintBusy and now - Adapter.lastFeintSendAt > FEINT_REPEAT then
+											feintEarly(spec.name)
+										end
+									end
 
 									local actionKind = Engine.chooseAction(spec, defState, cfg)
 									local isDummy = ClientCtx.SiLMode and (model:GetAttribute("__DH_SIL_DUMMY") == true)
 									local lead = Engine.computeLeadSec(actionKind or "parry", defState.isSwinging, isDummy, defState.hasFeintCD)
 
-									if rem <= lead and rem >= -0.06 then
+									-- A second press that reaches the server after the hit only locks the guard for 0.9 s
+									if entry.held[hitIdx] and defState.canParry and rem < ClientCtx.getPingSec() * TOO_LATE_SHARE then
+										entry.fired[hitIdx] = true
+									elseif rem <= lead and rem >= -0.06 then
 										-- Predict positions at impact if enabled
 										local evalCF, evalMyPos = hrp.CFrame, myPos
 										if cfg.useVelPrediction and rem > 0 then
 											evalCF, evalMyPos = Geometry.predictPositions(hrp.CFrame, originVel, myPos, myVel, rem)
 										end
-										local inHb, _, reason = Geometry.evalHitbox(spec, evalCF, evalMyPos, cfg.rangePad, reachMult)
+										local inHb = Geometry.evalHitbox(spec, evalCF, evalMyPos, cfg.rangePad, reachMult, lunge)
+										if not inHb then
+											local serverCF, serverPos = Geometry.serverPositions(hrp.CFrame, originVel, myPos, myVel, rem, ClientCtx.getPingSec())
+											inHb = Geometry.evalHitbox(spec, serverCF, serverPos, cfg.rangePad, reachMult, lunge)
+										end
 										if inHb then
 											Geometry.drawDebugHitbox(spec, evalCF, cfg.rangePad, reachMult,
 												(actionKind == "dodge") and Color3.fromRGB(255, 190, 40) or Color3.fromRGB(255, 70, 70), 0.30)
@@ -909,9 +1009,10 @@ local function stepEngine(dt)
 													onFire     = function() entry.fired[hitIdx] = true end,
 												}
 											elseif (not actionKind) and Adapter.blockDesired and spec.blockable ~= false and (not spec.guardbreak) then
-												-- Extend active hold for rapid multi-hit / 2v1 follow-up!
-												Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, now + 0.24)
-												entry.fired[hitIdx] = true
+												-- Our guard is up for another hit. Hold it, but keep this one open: the server drops the
+												-- guard as soon as the other hit is parried, and then this one needs a press of its own.
+												keepGuard(spec, rem)
+												entry.held[hitIdx] = true
 											end
 										end
 									elseif rem < -0.06 then
@@ -954,7 +1055,9 @@ local function stepEngine(dt)
 					local pspec = { name = p.label, resp = p.resp, blockable = true }
 					local actionKind = Engine.chooseAction(pspec, defState, cfg)
 					local lead = Engine.computeLeadSec(actionKind or "parry")
-					if tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
+					if tEnter <= lead and not actionKind then
+						keepGuard(pspec, tEnter)
+					elseif tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
 						bestCandidate = {
 							rem        = tEnter,
 							actionKind = actionKind,
@@ -981,7 +1084,9 @@ local function stepEngine(dt)
 				local pspec = { name = "Wind Ball", resp = "parry", blockable = true }
 				local actionKind = Engine.chooseAction(pspec, defState, cfg)
 				local lead = Engine.computeLeadSec(actionKind or "parry")
-				if tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
+				if tEnter <= lead and not actionKind then
+					keepGuard(pspec, tEnter)
+				elseif tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
 					bestCandidate = {
 						rem        = tEnter,
 						actionKind = actionKind,
@@ -1009,7 +1114,9 @@ local function stepEngine(dt)
 				if willHit and tEnter ~= nil then
 					local actionKind = Engine.chooseAction(pkt.spec, defState, cfg)
 					local lead = Engine.computeLeadSec(actionKind or "parry")
-					if tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
+					if tEnter <= lead and not actionKind then
+						keepGuard(pkt.spec, tEnter)
+					elseif tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
 						bestCandidate = {
 							rem        = tEnter,
 							actionKind = actionKind,
@@ -1040,7 +1147,9 @@ local function stepEngine(dt)
 						local inHb = Geometry.evalHitbox(pkt.spec, originCF, myPos, cfg.rangePad, 1.0)
 						if inHb then
 							Geometry.drawDebugHitbox(pkt.spec, originCF, cfg.rangePad, 1.0, Color3.fromRGB(80, 210, 255), 0.30)
-							if actionKind and ((not bestCandidate) or rem < bestCandidate.rem) then
+							if not actionKind then
+								keepGuard(pkt.spec, rem)
+							elseif (not bestCandidate) or rem < bestCandidate.rem then
 								bestCandidate = {
 									rem        = rem,
 									actionKind = actionKind,
@@ -1078,7 +1187,7 @@ function Engine.start()
 	local function captureMissForensics(flagName)
 		local now = os.clock()
 		local tRounded = math.floor(now * 100) / 100
-		-- Deduplicate Stun + Hit firing within 35ms of each other into one combined miss entry!
+		-- Stun and Hit within 35 ms are one miss
 		local prevRec = Engine.MissLog[#Engine.MissLog]
 		if prevRec and prevRec._rawT and (now - prevRec._rawT) <= 0.035 then
 			if not tostring(prevRec.flag):find(tostring(flagName), 1, true) then
@@ -1134,7 +1243,7 @@ function Engine.start()
 														local inHb, _, reason = Geometry.evalHitbox(sp, hrp.CFrame, myPos, ClientCtx.Cfg.rangePad, sp.weaponScale and rMult or 1.0)
 														hbReason = (inHb and "IN:" or "OUT:") .. tostring(reason)
 														if not inHb and dist <= 22 then sawRejectedReason = reason end
-														local rSec = Geometry.computeTrackRemainingSec(tr.TimePosition or 0, sp.hitAt, tr.Speed or 1, sp.len)
+														local rSec = Geometry.computeTrackRemainingSec(tr.TimePosition or 0, sp.hitAt, tr.Speed or 1, sp.release)
 														if rSec then remMs = math.floor(rSec * 1000) end
 													elseif Catalogs.COUNTER_STANCES[aid] then
 														status = "COUNTER:" .. Catalogs.COUNTER_STANCES[aid].name

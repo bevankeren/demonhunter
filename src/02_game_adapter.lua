@@ -28,7 +28,6 @@ local Adapter = {
 	lastBlockReleaseSendAt = 0,
 	lastParryStartAt       = 0,
 	lastParryEndAt         = 0,
-	lastBlockReleaseAt     = 0,
 	lastDodgeSendAt        = 0,
 	lastFeintSendAt        = 0,
 	lastM1FireAt           = 0,
@@ -188,7 +187,7 @@ function Adapter.getDefenseState()
 	local isDodging   = (char:FindFirstChild("Dodge") ~= nil) or (char:FindFirstChild("BigDodge") ~= nil)
 	local hasNLCD     = char:FindFirstChild("NLCDSABL") ~= nil
 
-	-- Stun / lock states verified from SharedFunctions/IsNotStunned.luau & LaunchGuard.luau
+	-- Stun and lock states (IsNotStunned.luau, LaunchGuard.luau)
 	local isStunned = (char:FindFirstChild("Stun") ~= nil)
 		or (char:FindFirstChild("Ragdoll") ~= nil)
 		or (char:FindFirstChild("Grabbed") ~= nil)
@@ -207,7 +206,7 @@ function Adapter.getDefenseState()
 	local hasFeintTrig = (char:FindFirstChild("feintTrigger") ~= nil) or (char:FindFirstChild("feintMove") ~= nil)
 	local hasFeintCD   = char:FindFirstChild("FeintCD") ~= nil
 	local animFXCount  = Adapter.activeAnimFXCount or 0
-	-- Tight swing detection: actual live AnimationFX_* / feintTrigger / very recent M1 (<0.22s), never stale 0.45s ghost locks!
+	-- A swing counts only while its effect, a feintTrigger or an M1 from the last 0.22 s is there
 	local isSwinging   = (swingBool == true)
 		or (animFXCount > 0)
 		or hasFeintTrig
@@ -227,8 +226,9 @@ function Adapter.getDefenseState()
 	if Adapter._pressInFlight and not pressInFlight then Adapter._pressInFlight = false end
 	if Adapter._releaseInFlight and not releaseInFlight then Adapter._releaseInFlight = false end
 
-	local parryCdRem = math.max(0, phys.parryCooldown - (now - Adapter.lastParryStartAt))
-	local nlcdRem    = math.max(0, phys.nlcdPostRelease - (now - Adapter.lastBlockReleaseAt))
+	-- Blocking is the server's own lock: about 0.9 s after a miss, gone 10 ms after a parry that landed. The next press
+	-- is accepted as soon as it is gone, so the remaining time is only an estimate for the log.
+	local parryCdRem = isBlocking and math.max(0, phys.parryCooldown - (now - Adapter.lastParryStartAt)) or 0
 	local dodgeCdRem = math.max(0, phys.dodgeCooldown - (now - Adapter.lastDodgeSendAt))
 
 	local parryReady = (not isStunned)
@@ -236,8 +236,6 @@ function Adapter.getDefenseState()
 		and (not hasNLCD)
 		and (not pressInFlight)
 		and (not releaseInFlight)
-		and (parryCdRem <= 0)
-		and (nlcdRem <= 0)
 
 	local blockReady = (not isStunned)
 		and (not isBlocking)
@@ -324,7 +322,7 @@ function Adapter.releaseBlock()
 	local pressInFlight = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
 	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
 
-	-- Guard against sending a second toggle while our release is already in flight over RTT!
+	-- Do not send a second toggle while the release is still on its way
 	if releaseInFlight then
 		return true
 	end
@@ -332,7 +330,6 @@ function Adapter.releaseBlock()
 	if char:FindFirstChild("Blocking") then
 		Adapter._releaseInFlight = true
 		Adapter._pressInFlight = false
-		Adapter.lastBlockReleaseAt = now
 		Adapter.lastBlockReleaseSendAt = now
 		Adapter.lastBlockSendAt = now
 		BlockRemote:FireServer()
@@ -348,7 +345,6 @@ function Adapter.releaseBlock()
 						local tNow = os.clock()
 						Adapter._releaseInFlight = true
 						Adapter._pressInFlight = false
-						Adapter.lastBlockReleaseAt = tNow
 						Adapter.lastBlockReleaseSendAt = tNow
 						Adapter.lastBlockSendAt = tNow
 						BlockRemote:FireServer()
@@ -407,7 +403,7 @@ function Adapter.solveRollDirection(hrp, threatOrigin)
 			if away.Magnitude > 0.1 then
 				local dot = hvec:Dot(away)
 				if dot > 0.25 then alignScore = 5.0
-				elseif dot > -0.35 then alignScore = 6.5 -- perpendicular strafe is strongest!
+				elseif dot > -0.35 then alignScore = 6.5 -- sideways is best
 				else alignScore = -4.0 end
 			end
 			local score = clearDist + groundBonus + alignScore
@@ -457,7 +453,7 @@ function Adapter.fireDodge(threatOrigin, forcedDir)
 		game:GetService("Debris"):AddItem(bv, dashLen)
 	end
 
-	-- Verified in Tahap 1: dashDuringBlock keeps Blocking true, so cleanly release Block afterward
+	-- A dash keeps Blocking on, so release it afterwards
 	if wasBlocking then
 		task.delay(0.08, function()
 			if ClientCtx.isAlive() and not Adapter.blockDesired then
@@ -482,7 +478,7 @@ function Adapter.tapFeintAsync(onReadyAfterFeint)
 	end
 	task.spawn(function()
 		local phys = ClientCtx.Physics
-		-- Fire immediately so on 200-350ms RTT the packet lands inside server's ~216ms feintTrigger window!
+		-- Send at once: at 200 to 350 ms ping it still has to fit the server's 216 ms feintTrigger window
 		Adapter.lastFeintSendAt = os.clock()
 		FeintRemote:FireServer()
 		-- On low ping (<150ms), if feintTrigger appears shortly after and FeintCD hasn't fired, send a follow-up tap
@@ -504,15 +500,6 @@ function Adapter.tapFeintAsync(onReadyAfterFeint)
 			onReadyAfterFeint(true)
 		end
 	end)
-end
-
--- Called when server confirms a successful Parry clash (resets client ParryCD immediately for back-to-back chains!)
-function Adapter.onServerParrySuccess()
-	Adapter.lastParryStartAt = 0
-	Adapter.lastBlockReleaseAt = 0
-	Adapter.blockDesired = false
-	Adapter._pressInFlight = false
-	Adapter._releaseInFlight = false
 end
 
 -- Real Server-Oracle binding on LocalPlayer.Character (ChildAdded / ChildRemoved)
@@ -585,27 +572,15 @@ local function bindCharacterOracle(char)
 			local durMs = Adapter.lastParryOnAt > 0 and math.floor((now - Adapter.lastParryOnAt) * 1000) or 0
 			Adapter.lastParryDurMs = durMs
 			if not char:FindFirstChild("PingParry") then Adapter.serverParryActive = false end
-			-- Early server Parry termination (<215ms) alongside Blocking drop indicates a real server Parry clash -> reset client ParryCD!
-			if durMs > 0 and durMs < 215 and (not char:FindFirstChild("Blocking")) and (not char:FindFirstChild("Stun")) then
-				Adapter.onServerParrySuccess()
-				emit("PARRY_OFF", n, ("CLASH_RESET dur=%dms"):format(durMs))
-			else
-				emit("PARRY_OFF", n, ("dur=%dms"):format(durMs))
-			end
+			emit("PARRY_OFF", n, ("dur=%dms"):format(durMs))
 		elseif n == "PingParry" then
 			if not char:FindFirstChild("Parry") then Adapter.serverParryActive = false end
 			emit("PARRY_OFF", n)
 		elseif n == "Blocking" then
 			Adapter.serverBlockActive = false
 			Adapter._releaseInFlight = false
-			Adapter.lastBlockReleaseAt = now
 			if not Adapter._pressInFlight then
 				Adapter.blockDesired = false
-			end
-			-- If server dropped Blocking while Parry was freshly active (<215ms) without Stun/Hit, that's a Parry clash!
-			local durMs = Adapter.lastParryOnAt > 0 and math.floor((now - Adapter.lastParryOnAt) * 1000) or 999
-			if durMs > 0 and durMs < 215 and (not char:FindFirstChild("Stun")) and (not char:FindFirstChild("Hit")) then
-				Adapter.onServerParrySuccess()
 			end
 			emit("BLOCK_OFF", n)
 		elseif n == "Dodge" or n == "BigDodge" then
@@ -636,7 +611,7 @@ local function bindCharacterOracle(char)
 		end))
 	end
 
-	-- Also track local player's M1 clicks so Layer-2 feint detection is zero-latency
+	-- Our own M1 clicks, for feint detection
 	local states = char:FindFirstChild("States")
 	local m1State = states and states:FindFirstChild("M1")
 	if m1State and m1State:IsA("BoolValue") then
@@ -668,6 +643,23 @@ function Adapter.bindServerOracle(cb)
 			pcall(function() BlockRemote:FireServer() end)
 		end
 	end)
+end
+
+-- Effect packets no longer carry objects themselves but { __EffectObjectReference = name }, the name of an ObjectValue
+-- in ReplicatedStorage.Runtime.EffectObjectReferences (Modules/EffectObjectReference.luau). May wait briefly for it.
+local REFERENCE_WAIT = 0.25
+function Adapter.resolveObjects(value)
+	if type(value) ~= "table" then return value end
+	local name = value.__EffectObjectReference
+	if type(name) == "string" then
+		local runtime = ClientCtx.Services.ReplicatedStorage:FindFirstChild("Runtime")
+		local folder = runtime and runtime:FindFirstChild("EffectObjectReferences")
+		local holder = folder and (folder:FindFirstChild(name) or folder:WaitForChild(name, REFERENCE_WAIT))
+		return holder and holder.Value
+	end
+	local resolved = {}
+	for key, item in pairs(value) do resolved[key] = Adapter.resolveObjects(item) end
+	return resolved
 end
 
 -- Channel B VFX / Network Packet binding

@@ -1,3 +1,4 @@
+do -- 01_config.lua
 -- ============================================================================
 -- FLUFFY (DEMON HUNTER) — 01 CONFIG, LIFECYCLE, STAFF GUARD & PHYSICS CONSTANTS
 -- Verified Build: Tokyo (PlaceId = 14220581261, GameId = 4127666953, PlaceVersion = 1869)
@@ -74,11 +75,11 @@ do
 end
 
 local ClientCtx = {
-	Version        = "2.6",
+	Version        = "2.8",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
-		[14220581641] = { name = "Forest", version = 1055 },
+		[14220581641] = { name = "Forest", version = 1066 },
 		[14220581884] = { name = "Plains", version = 996 },
 		[15240226383] = { name = "Slayer Village", version = 0 },
 		[14970367103] = { name = "Mount Fuji", version = 0 },
@@ -86,7 +87,6 @@ local ClientCtx = {
 		[82773233023080] = { name = "Outskirts", version = 0 },
 		[14220582083] = { name = "Infinity Fortress", version = 0 },
 	},
-	Epoch          = EPOCH,
 	Unloading      = false,
 	Unloaded       = false,
 	SiLMode        = false, -- true during automated Live SiL dummy testing
@@ -112,24 +112,20 @@ local ClientCtx = {
 -- ============================================================================
 ClientCtx.Physics = {
 	-- EVENTS.Block:FireServer() is a server toggle: 1st call adds Parry (~231-295ms),
-	-- PingParry (~289-327ms), Blocking, NLCDSABL; 2nd call removes Blocking (NLCDSABL lingers ~215ms).
-	blockIsToggle          = true,
-	parryWindow            = 0.24,  -- conservative core Parry window (measured 231-295ms)
-	pingParryWindow        = 0.30,  -- measured PingParry window (289-327ms)
-	parryCooldown          = 1.02,  -- conservative full server ParryCD (~0.95-1.15s); falls back cleanly to Dodge during CD
-	nlcdPostRelease        = 0.22,  -- measured NLCDSABL removal ~215ms after Blocking removal
+	-- PingParry (~289-327ms) and Blocking.
+	parryCooldown          = 1.02,  -- a missed press keeps Blocking about this long, however early we let go
 	-- EVENTS.playerEvents.dash:FireServer(dir, dashLen) grants Dodge (~294ms) & BigDodge (~468ms).
-	dodgeIFrame            = 0.29,  -- measured Dodge window (~294ms)
-	bigDodgeIFrame         = 0.45,  -- measured BigDodge window (~442-468ms)
 	dodgeCooldown          = 1.05,  -- measured fail@0.71s, pass@1.015s
-	dashLength             = 0.35,  -- verified from MovementController/init.luau:8
-	dashSpeed              = 55.0,  -- verified from MovementController/init.luau:9 (well below LaunchGuard 600 limit!)
-	dashWorksWhileBlocking = true,  -- verified live: dashDuringBlock = { gotDodge=true, stillBlocking=true }
+	dashLength             = 0.35,  -- MovementController/init.luau:8
+	dashSpeed              = 55.0,  -- MovementController/init.luau:9, LaunchGuard reacts at 600
 	-- Feint -> Block fires immediately on swing start (mirroring PlayerControls:Feint(true)) so packet lands inside server's 216ms feintTrigger window even at 300ms RTT.
-	feintBlockGap          = 0.14,  -- verified live: Feint@306ms -> Block@468ms -> server Feinting + Parry/PingParry!
-	feintWaitMax           = 0.10,  -- low-ping fallback window if feintTrigger arrives after initial tap
-	-- LaunchGuard safety ceiling (StarterCharacterScripts/LaunchGuard.luau: max velocity 600)
+	feintBlockGap          = 0.14,  -- measured: Feint at 306 ms, Block at 468 ms, the server parried
+	-- LaunchGuard (live character script) only checks AssemblyLinearVelocity: >600 horizontal, >600 up,
+	-- >150 angular or NaN, skipped 1s after UsingSkill/PauseCharacter/Hit/Stun/Ragdoll/Grabbed/KnockbackImmunity.
 	maxSafeVelocity        = 120.0,
+	-- Fastest total speed the server left alone (tests/live_rubberband.lua, Plains, 170 ms ping): 40 st/s held for
+	-- 1000 studs one way. 45 was pulled back 25 studs after 5 s, 70 every second, with or without the game's sprint.
+	legalSpeed             = 40.0,
 }
 
 -- ============================================================================
@@ -148,10 +144,10 @@ ClientCtx.Cfg = {
 	-- Timing & Latency (calibrated from PV1055 live miss forensics @ 100-200ms RTT + PV1876 491-anim SiL)
 	leadBiasMs        = 0,     -- fine-tune lead (+ms triggers earlier, -ms later)
 	parryLeadBase     = 0.105, -- centers real server activation inside 230-300ms Parry/PingParry window
-	dodgeLeadBase     = 0.120, -- centers real server activation inside 294-468ms Dodge/BigDodge window
-	pingCompScale     = 0.85,  -- balanced 2-way RTT comp (avoids firing too early at 100-150ms ping)
+	dodgeLeadBase     = 0.170, -- server i-frames last 294-468ms: start early enough to absorb a hit time that is off by ~0.12s
+	pingCompScale     = 1.0,   -- the whole round trip; at 0.85 the slack fell from 115 to 78 ms at 250 ms ping and parries came late
 	silDummyPingScale = 0.62,  -- local client-side SiL dummy has 0ms anim download delay
-	maxPingComp       = 0.42,  -- supports up to ~450ms RTT cleanly
+	maxPingComp       = 0.42,  -- enough for a round trip of about 450 ms
 	minHoldSec        = 0.25,  -- minimum block hold duration before auto-release toggle
 	maxHoldSec        = 0.45,  -- max dynamic hold duration
 	-- Spatial & Hitbox
@@ -163,7 +159,6 @@ ClientCtx.Cfg = {
 	avoidGuardbreak   = true,  -- Dodge unparryables/guardbreaks & low-posture attacks
 	lowPosturePct     = 0.25,  -- below 25% posture, prefer Dodge over raw Block fallback
 	dodgeGrabs        = true,  -- prioritize Dodge against grabs (ScytheGrab, ChokeSlam, Feast, etc.)
-	respectCounters   = true,  -- track COUNTER_STANCES and never false-parry on stance
 	feintOwnSwing     = true,  -- 2-layer mid-swing Feint -> 0.12s -> Block/Dodge
 	blockFallback     = true,  -- allow raw Block fallback when both Parry & Dodge are on CD
 	ignoreSameRace    = false, -- keep false by default so PvP sparring / same-race duels still parry
@@ -175,11 +170,13 @@ ClientCtx.Cfg = {
 	espNpcs           = false,
 	espPlayerMaxDist  = 3500,
 	espNpcMaxDist     = 900,
-	-- Movement (strictly below LaunchGuard 600 velocity ceiling; OFF on fresh exec)
+	-- Movement (every CFrame mover is clamped by Nav.speedCap; OFF on fresh exec)
+	speedCap          = 40,    -- global st/s ceiling, never above Physics.legalSpeed
+	navMode           = "Path", -- "Path" = walk a real path, glide when none exists | "Underground" = capped underground glide
 	flyEnabled        = false,
-	flySpeed          = 120,   -- studs/s (clamped 30..350)
+	flySpeed          = 40,    -- studs/s, clamped to speedCap
 	speedEnabled      = false,
-	walkSpeed         = 70,    -- studs/s via smooth CFrame nudge (works alongside UpdateSpeeds.luau)
+	walkSpeed         = 40,    -- studs/s via smooth CFrame nudge (works alongside UpdateSpeeds.luau)
 	-- Auto-Farm (Standalone Mob / Boss-Raid / Roam toggles + Dedicated 4-Slot Auto Priority Farm)
 	farmMobEnabled      = false,      -- standalone Auto-Farm Mob (Nearest / Selected Mob)
 	farmMobMode         = "Nearest",  -- "Nearest" | "Selected Mob"
@@ -197,7 +194,7 @@ ClientCtx.Cfg = {
 	instaKillRadius     = 60,         -- studs scan radius around player
 	instaKillHpPct      = 100,        -- only targets at or below this HP %
 	farmOrbitSpeed      = 3.2,        -- rad/s in Orbit mode
-	farmTravelSpeed     = 220,        -- studs/s approach/roam speed (< 600 LaunchGuard cap)
+	farmTravelSpeed     = 40,         -- studs/s approach/roam speed, clamped to speedCap
 	farmAutoM1          = false,      -- auto-equip Combat & M1 when attached (yields during AP parry/dodge)
 	farmTargetMode      = "HostileNPC", -- "HostileNPC" | "AllCombatNPC"
 	farmPrio1           = "Selected Boss", -- "Selected Boss" | "Selected Mob" | "Nearest" | "Roam Farm" | "None"
@@ -207,7 +204,7 @@ ClientCtx.Cfg = {
 	farmSelectedBosses  = {},         -- multi-select map: { ["Rui"] = true, ... }
 	farmSelectedMobs    = {},         -- multi-select map: { ["Spider Demon"] = true, ... }
 	-- Auto Mission (cross-server autoload-safe mission automation; toggle OFF on fresh exec)
-	autoMissionEnabled    = false,    -- master toggle (save to Autoload in Config for seamless multi-server loop)
+	autoMissionEnabled    = false,    -- master toggle; saved with the config so it continues after a teleport
 	missionAutoQueue      = true,     -- auto-queue via FamiliarToggle at night when in overworld
 	missionAutoSkipLoad   = true,     -- auto-skip LoadingScreen after 3.5s on teleport/autoload
 	missionHideWhileWait  = true,     -- float underground in hostile overworld worlds while waiting for night/queue
@@ -269,16 +266,6 @@ function ClientCtx.regCleanup(fn)
 	end
 end
 
-function ClientCtx.spawnLoop(fn)
-	local th = task.spawn(function()
-		xpcall(fn, function(err)
-			warn("[DH_AP] Thread error: " .. tostring(err) .. "\n" .. debug.traceback())
-		end)
-	end)
-	ClientCtx.Threads[#ClientCtx.Threads + 1] = th
-	return th
-end
-
 function ClientCtx.getPingSec()
 	-- Prefer LocalPlayer:GetNetworkPing() (in seconds, one-way on some engines / RTT on others —
 	-- compare with DataPing ms from Stats to stay exact)
@@ -330,7 +317,9 @@ do
 	_G.__ClientCtxNS = ClientCtx
 	shared.__ClientCtxNS = ClientCtx
 end
+end
 
+do -- 02_game_adapter.lua
 -- ============================================================================
 -- FLUFFY (DEMON HUNTER) — 02 GAME ADAPTER (SERVER STATE, INPUTS & ORACLES)
 -- Decouples Demon Hunter remotes/character flags from the universal parry engine.
@@ -361,7 +350,6 @@ local Adapter = {
 	lastBlockReleaseSendAt = 0,
 	lastParryStartAt       = 0,
 	lastParryEndAt         = 0,
-	lastBlockReleaseAt     = 0,
 	lastDodgeSendAt        = 0,
 	lastFeintSendAt        = 0,
 	lastM1FireAt           = 0,
@@ -521,7 +509,7 @@ function Adapter.getDefenseState()
 	local isDodging   = (char:FindFirstChild("Dodge") ~= nil) or (char:FindFirstChild("BigDodge") ~= nil)
 	local hasNLCD     = char:FindFirstChild("NLCDSABL") ~= nil
 
-	-- Stun / lock states verified from SharedFunctions/IsNotStunned.luau & LaunchGuard.luau
+	-- Stun and lock states (IsNotStunned.luau, LaunchGuard.luau)
 	local isStunned = (char:FindFirstChild("Stun") ~= nil)
 		or (char:FindFirstChild("Ragdoll") ~= nil)
 		or (char:FindFirstChild("Grabbed") ~= nil)
@@ -540,7 +528,7 @@ function Adapter.getDefenseState()
 	local hasFeintTrig = (char:FindFirstChild("feintTrigger") ~= nil) or (char:FindFirstChild("feintMove") ~= nil)
 	local hasFeintCD   = char:FindFirstChild("FeintCD") ~= nil
 	local animFXCount  = Adapter.activeAnimFXCount or 0
-	-- Tight swing detection: actual live AnimationFX_* / feintTrigger / very recent M1 (<0.22s), never stale 0.45s ghost locks!
+	-- A swing counts only while its effect, a feintTrigger or an M1 from the last 0.22 s is there
 	local isSwinging   = (swingBool == true)
 		or (animFXCount > 0)
 		or hasFeintTrig
@@ -560,8 +548,9 @@ function Adapter.getDefenseState()
 	if Adapter._pressInFlight and not pressInFlight then Adapter._pressInFlight = false end
 	if Adapter._releaseInFlight and not releaseInFlight then Adapter._releaseInFlight = false end
 
-	local parryCdRem = math.max(0, phys.parryCooldown - (now - Adapter.lastParryStartAt))
-	local nlcdRem    = math.max(0, phys.nlcdPostRelease - (now - Adapter.lastBlockReleaseAt))
+	-- Blocking is the server's own lock: about 0.9 s after a miss, gone 10 ms after a parry that landed. The next press
+	-- is accepted as soon as it is gone, so the remaining time is only an estimate for the log.
+	local parryCdRem = isBlocking and math.max(0, phys.parryCooldown - (now - Adapter.lastParryStartAt)) or 0
 	local dodgeCdRem = math.max(0, phys.dodgeCooldown - (now - Adapter.lastDodgeSendAt))
 
 	local parryReady = (not isStunned)
@@ -569,8 +558,6 @@ function Adapter.getDefenseState()
 		and (not hasNLCD)
 		and (not pressInFlight)
 		and (not releaseInFlight)
-		and (parryCdRem <= 0)
-		and (nlcdRem <= 0)
 
 	local blockReady = (not isStunned)
 		and (not isBlocking)
@@ -657,7 +644,7 @@ function Adapter.releaseBlock()
 	local pressInFlight = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
 	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
 
-	-- Guard against sending a second toggle while our release is already in flight over RTT!
+	-- Do not send a second toggle while the release is still on its way
 	if releaseInFlight then
 		return true
 	end
@@ -665,7 +652,6 @@ function Adapter.releaseBlock()
 	if char:FindFirstChild("Blocking") then
 		Adapter._releaseInFlight = true
 		Adapter._pressInFlight = false
-		Adapter.lastBlockReleaseAt = now
 		Adapter.lastBlockReleaseSendAt = now
 		Adapter.lastBlockSendAt = now
 		BlockRemote:FireServer()
@@ -681,7 +667,6 @@ function Adapter.releaseBlock()
 						local tNow = os.clock()
 						Adapter._releaseInFlight = true
 						Adapter._pressInFlight = false
-						Adapter.lastBlockReleaseAt = tNow
 						Adapter.lastBlockReleaseSendAt = tNow
 						Adapter.lastBlockSendAt = tNow
 						BlockRemote:FireServer()
@@ -740,7 +725,7 @@ function Adapter.solveRollDirection(hrp, threatOrigin)
 			if away.Magnitude > 0.1 then
 				local dot = hvec:Dot(away)
 				if dot > 0.25 then alignScore = 5.0
-				elseif dot > -0.35 then alignScore = 6.5 -- perpendicular strafe is strongest!
+				elseif dot > -0.35 then alignScore = 6.5 -- sideways is best
 				else alignScore = -4.0 end
 			end
 			local score = clearDist + groundBonus + alignScore
@@ -790,7 +775,7 @@ function Adapter.fireDodge(threatOrigin, forcedDir)
 		game:GetService("Debris"):AddItem(bv, dashLen)
 	end
 
-	-- Verified in Tahap 1: dashDuringBlock keeps Blocking true, so cleanly release Block afterward
+	-- A dash keeps Blocking on, so release it afterwards
 	if wasBlocking then
 		task.delay(0.08, function()
 			if ClientCtx.isAlive() and not Adapter.blockDesired then
@@ -815,7 +800,7 @@ function Adapter.tapFeintAsync(onReadyAfterFeint)
 	end
 	task.spawn(function()
 		local phys = ClientCtx.Physics
-		-- Fire immediately so on 200-350ms RTT the packet lands inside server's ~216ms feintTrigger window!
+		-- Send at once: at 200 to 350 ms ping it still has to fit the server's 216 ms feintTrigger window
 		Adapter.lastFeintSendAt = os.clock()
 		FeintRemote:FireServer()
 		-- On low ping (<150ms), if feintTrigger appears shortly after and FeintCD hasn't fired, send a follow-up tap
@@ -837,15 +822,6 @@ function Adapter.tapFeintAsync(onReadyAfterFeint)
 			onReadyAfterFeint(true)
 		end
 	end)
-end
-
--- Called when server confirms a successful Parry clash (resets client ParryCD immediately for back-to-back chains!)
-function Adapter.onServerParrySuccess()
-	Adapter.lastParryStartAt = 0
-	Adapter.lastBlockReleaseAt = 0
-	Adapter.blockDesired = false
-	Adapter._pressInFlight = false
-	Adapter._releaseInFlight = false
 end
 
 -- Real Server-Oracle binding on LocalPlayer.Character (ChildAdded / ChildRemoved)
@@ -918,27 +894,15 @@ local function bindCharacterOracle(char)
 			local durMs = Adapter.lastParryOnAt > 0 and math.floor((now - Adapter.lastParryOnAt) * 1000) or 0
 			Adapter.lastParryDurMs = durMs
 			if not char:FindFirstChild("PingParry") then Adapter.serverParryActive = false end
-			-- Early server Parry termination (<215ms) alongside Blocking drop indicates a real server Parry clash -> reset client ParryCD!
-			if durMs > 0 and durMs < 215 and (not char:FindFirstChild("Blocking")) and (not char:FindFirstChild("Stun")) then
-				Adapter.onServerParrySuccess()
-				emit("PARRY_OFF", n, ("CLASH_RESET dur=%dms"):format(durMs))
-			else
-				emit("PARRY_OFF", n, ("dur=%dms"):format(durMs))
-			end
+			emit("PARRY_OFF", n, ("dur=%dms"):format(durMs))
 		elseif n == "PingParry" then
 			if not char:FindFirstChild("Parry") then Adapter.serverParryActive = false end
 			emit("PARRY_OFF", n)
 		elseif n == "Blocking" then
 			Adapter.serverBlockActive = false
 			Adapter._releaseInFlight = false
-			Adapter.lastBlockReleaseAt = now
 			if not Adapter._pressInFlight then
 				Adapter.blockDesired = false
-			end
-			-- If server dropped Blocking while Parry was freshly active (<215ms) without Stun/Hit, that's a Parry clash!
-			local durMs = Adapter.lastParryOnAt > 0 and math.floor((now - Adapter.lastParryOnAt) * 1000) or 999
-			if durMs > 0 and durMs < 215 and (not char:FindFirstChild("Stun")) and (not char:FindFirstChild("Hit")) then
-				Adapter.onServerParrySuccess()
 			end
 			emit("BLOCK_OFF", n)
 		elseif n == "Dodge" or n == "BigDodge" then
@@ -969,7 +933,7 @@ local function bindCharacterOracle(char)
 		end))
 	end
 
-	-- Also track local player's M1 clicks so Layer-2 feint detection is zero-latency
+	-- Our own M1 clicks, for feint detection
 	local states = char:FindFirstChild("States")
 	local m1State = states and states:FindFirstChild("M1")
 	if m1State and m1State:IsA("BoolValue") then
@@ -1003,6 +967,23 @@ function Adapter.bindServerOracle(cb)
 	end)
 end
 
+-- Effect packets no longer carry objects themselves but { __EffectObjectReference = name }, the name of an ObjectValue
+-- in ReplicatedStorage.Runtime.EffectObjectReferences (Modules/EffectObjectReference.luau). May wait briefly for it.
+local REFERENCE_WAIT = 0.25
+function Adapter.resolveObjects(value)
+	if type(value) ~= "table" then return value end
+	local name = value.__EffectObjectReference
+	if type(name) == "string" then
+		local runtime = ClientCtx.Services.ReplicatedStorage:FindFirstChild("Runtime")
+		local folder = runtime and runtime:FindFirstChild("EffectObjectReferences")
+		local holder = folder and (folder:FindFirstChild(name) or folder:WaitForChild(name, REFERENCE_WAIT))
+		return holder and holder.Value
+	end
+	local resolved = {}
+	for key, item in pairs(value) do resolved[key] = Adapter.resolveObjects(item) end
+	return resolved
+end
+
 -- Channel B VFX / Network Packet binding
 function Adapter.bindVisualPackets(onPacket)
 	if EffectsRem and EffectsRem:IsA("RemoteEvent") then
@@ -1028,18 +1009,25 @@ function Adapter.bindVisualPackets(onPacket)
 end
 
 ClientCtx.Adapter = Adapter
+end
 
+do -- 03_catalogs.lua
 -- ============================================================================
--- DEMON HUNTER AUTO-PARRY — 03 CATALOGS (100% VERIFIED PlaceVersion 1869)
--- Sourced from live ReplicatedStorage.Assets.Animations + KeyframeSequence
--- markers/kinematics + Info/Components.luau + Info/Weapons.luau + LocalEffectModules
+-- DEMON HUNTER AUTO-PARRY — 03 CATALOGS
+-- Sourced from ReplicatedStorage.Assets.Animations (PlaceVersion 1869), Info/Components.luau,
+-- Info/Weapons.luau and LocalEffectModules. Animations without hit markers have an estimated hitAt
+-- (arm kinematics). Entries measured against a real attacker say so.
 -- ============================================================================
 local ClientCtx = rawget(_G, "__ClientCtxNS")
 assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 03_catalogs.lua")
 
 local Catalogs = {}
 
--- Weapon style hitbox scale multipliers (verified from Info/Weapons.luau)
+-- Speed curve of the common demon punches, measured over 44 live swings (PV1066):
+-- 0.6x until track position 0.21-0.35 (median 0.26), then 1.0x until the hit.
+local NPC_RELEASE = { windup = 0.6, at = 0.26, speed = 1 }
+
+-- Weapon hitbox scale (Info/Weapons.luau)
 Catalogs.WEAPON_REACH_MULT = {
 	["Tanto"]                 = 0.80,
 	["Tanto and Shotgun"]     = 0.85,
@@ -1639,6 +1627,7 @@ Catalogs.NON_THREATS = {
 
 -- Verified attack animations (per-AnimID timing, multiHits, hitbox geometry, flags)
 Catalogs.ATTACKS = {
+	["131527328533039"] = { name = "SwampDomainLunge", cat = "bda", hitAt = 0.592, len = 1.083, reach = 18.0, width = 9.0, shape = "lane" },
 	["78278065055566"] = { name = "AirLunge", cat = "bda", hitAt = 0.36, len = 1.169, reach = 18.0, width = 9.0, shape = "lane" },
 	["115811373840994"] = { name = "GroundLunge", cat = "bda", hitAt = 0.34, len = 2.933, reach = 18.0, width = 9.0, shape = "lane" },
 	["119363116513686"] = { name = "GyokkoFish Shoot1", cat = "bda", hitAt = 0.275, len = 0.583, reach = 32.0, width = 8.0, shape = "ray" },
@@ -1651,7 +1640,7 @@ Catalogs.ATTACKS = {
 	["71396316517368"] = { name = "FX Speed Clones Animation2", cat = "bda", hitAt = 0.358, len = 0.833, reach = 20.0, width = 12.0, shape = "lane" },
 	["118722335179354"] = { name = "ShoulderBash Bash", cat = "bda", hitAt = 0.35, len = 0.649, reach = 14.0, width = 8.5, shape = "lane" },
 	["117584575203141"] = { name = "ShoulderBash Bash_", cat = "bda", hitAt = 0.35, len = 0.6, reach = 14.0, width = 8.5, shape = "lane" },
-	["96957897890995"] = { name = "360\\xC2\\xB0 Slash", cat = "bda", hitAt = 0.558, len = 1.066, reach = 16.0, width = 10.0, shape = "lane" },
+	["96957897890995"] = { name = "360° Slash", cat = "bda", hitAt = 0.332, len = 1.066, reach = 16.0, width = 10.0, shape = "circle" },
 	["72563736191373"] = { name = "8LayeredObi", cat = "bda", hitAt = 0.41, len = 1.066, reach = 24.0, width = 12.0, shape = "cone", coneHalfDeg = 45 },
 	["120156202736827"] = { name = "AkazaBarrage", cat = "bda", hitAt = 0.56, len = 1.933, reach = 16.0, width = 9.0, shape = "lane", multiHits = { 0.56, 0.84, 1.24, 1.48 } },
 	["118609756944691"] = { name = "Barrage", cat = "bda", hitAt = 0.45, len = 2.833, reach = 18.0, width = 10.0, shape = "lane", multiHits = { 0.45, 0.7, 1.04, 1.37, 1.7, 2.36 } },
@@ -1818,7 +1807,7 @@ Catalogs.ATTACKS = {
 	["88619624852658"] = { name = "Beast Initiate", cat = "breathing", hitAt = 0.26, len = 0.583, reach = 18.0, width = 10.0, shape = "lane", isGrab = true, resp = "dodge" },
 	["89794269701587"] = { name = "Beast Saw", cat = "breathing", hitAt = 0.58, len = 5.316, reach = 16.0, width = 16.0, shape = "circle", multiHits = { 0.58, 1.0, 1.45, 2.33, 3.0, 3.58, 4.25 } },
 	["81141273169812"] = { name = "Bisection", cat = "breathing", hitAt = 0.22, len = 0.983, reach = 13.9, width = 9.4, shape = "lane", weaponScale = true },
-	["120798496842118"] = { name = "Blade Screen", cat = "breathing", hitAt = 0.3, len = 1.149, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
+	["120798496842118"] = { name = "Blade Screen", cat = "breathing", hitAt = 0.338, len = 1.149, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
 	["118184796138330"] = { name = "BreathlessFeast", cat = "breathing", hitAt = 0.36, len = 0.8, reach = 13.0, width = 8.0, shape = "lane", isGrab = true, resp = "dodge" },
 	["134968671761863"] = { name = "BreathlessGrabStartUp", cat = "breathing", hitAt = 0.42, len = 0.8, reach = 14.0, width = 8.5, shape = "lane", isGrab = true, resp = "dodge" },
 	["107645984826464"] = { name = "BreathlessShoot1", cat = "breathing", hitAt = 0.38, len = 0.683, reach = 28.0, width = 8.0, shape = "cone", coneHalfDeg = 28 },
@@ -1827,127 +1816,127 @@ Catalogs.ATTACKS = {
 	["89817371365365"] = { name = "Cleave", cat = "breathing", hitAt = 0.28, len = 0.983, reach = 14.8, width = 10.1, shape = "lane", weaponScale = true },
 	["92506149922959"] = { name = "Constant Flux Attack", cat = "breathing", hitAt = 0.45, len = 4.0, reach = 22.0, width = 12.0, shape = "lane", multiHits = { 0.45, 0.77, 1.22, 1.94, 3.44 } },
 	["90911407805938"] = { name = "Constant Flux Trigger", cat = "breathing", hitAt = 0.82, len = 1.566, reach = 22.0, width = 11.0, shape = "lane" },
-	["137849748189124"] = { name = "Dashing Draw", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 19.6, width = 14.0, shape = "lane", weaponScale = true },
+	["137849748189124"] = { name = "Dashing Draw", cat = "breathing", hitAt = 0.529, len = 0.983, reach = 19.6, width = 14.0, shape = "lane", weaponScale = true },
 	["86538140927802"] = { name = "Dashing Strike", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 14.2, width = 9.6, shape = "lane", weaponScale = true },
-	["93668794419491"] = { name = "Dashing Vertical Strike", cat = "breathing", hitAt = 0.267, len = 0.983, reach = 14.8, width = 10.1, shape = "lane", weaponScale = true },
+	["93668794419491"] = { name = "Dashing Vertical Strike", cat = "breathing", hitAt = 0.517, len = 0.983, reach = 14.8, width = 10.1, shape = "lane", weaponScale = true },
 	["118385876741193"] = { name = "Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 10.4, width = 8.6, shape = "lane", weaponScale = true },
 	["135126991448456"] = { name = "Fancy Draw", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 14.8, width = 10.1, shape = "lane", weaponScale = true },
 	["121892521405281"] = { name = "Slash", cat = "breathing", hitAt = 0.14, len = 0.733, reach = 18.0, width = 10.0, shape = "lane" },
 	["119123536369877"] = { name = "FlameUltimate", cat = "breathing", hitAt = 1.18, len = 1.666, reach = 24.0, width = 14.0, shape = "lane", guardbreak = true, resp = "dodge" },
 	["73411127351583"] = { name = "FlowerStrike", cat = "breathing", hitAt = 0.22, len = 0.816, reach = 16.0, width = 9.0, shape = "lane" },
 	["107694643687594"] = { name = "GunBash", cat = "breathing", hitAt = 0.3, len = 0.55, reach = 11.5, width = 7.5, shape = "lane" },
-	["70850582197552"] = { name = "Horizontal Cut", cat = "breathing", hitAt = 0.32, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
+	["70850582197552"] = { name = "Horizontal Cut", cat = "breathing", hitAt = 0.414, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
 	["112042992590979"] = { name = "Insect Super", cat = "breathing", hitAt = 0.75, len = 5.766, reach = 20.0, width = 10.0, shape = "lane", multiHits = { 0.75, 1.47, 1.74, 2.0, 2.27, 2.55, 2.8, 3.39 } },
 	["81142631458201"] = { name = "InsectUltimate", cat = "breathing", hitAt = 1.95, len = 5.983, reach = 22.0, width = 12.0, shape = "lane" },
 	["94974349145857"] = { name = "Leap Cut", cat = "breathing", hitAt = 0.47, len = 1.149, reach = 19.6, width = 14.0, shape = "lane", weaponScale = true },
 	["83954113772334"] = { name = "Left Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.766, reach = 10.4, width = 8.6, shape = "lane", weaponScale = true },
 	["92483985212649"] = { name = "Left Blade Sweep", cat = "breathing", hitAt = 0.25, len = 0.983, reach = 12.3, width = 10.1, shape = "lane", weaponScale = true },
 	["124081542432422"] = { name = "Log Throw", cat = "breathing", hitAt = 1.1, len = 1.983, reach = 45.0, width = 9.0, shape = "ray" },
-	["73300071471229"] = { name = "Low Sweep", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
+	["73300071471229"] = { name = "Low Sweep", cat = "breathing", hitAt = 0.344, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
 	["93425934290786"] = { name = "MistCounter", cat = "breathing", hitAt = 0.78, len = 5.066, reach = 18.0, width = 14.0, shape = "circle", multiHits = { 0.78, 1.12, 1.58, 2.3, 3.18 } },
 	["131437321411676"] = { name = "MistCounter_2", cat = "breathing", hitAt = 0.78, len = 2.983, reach = 18.0, width = 14.0, shape = "circle", multiHits = { 0.78, 1.07, 1.32, 1.57, 1.82, 2.32, 2.57 } },
 	["83271627029817"] = { name = "PuncturingStab", cat = "breathing", hitAt = 0.29, len = 0.566, reach = 14.0, width = 7.0, shape = "lane" },
 	["109862351425934"] = { name = "Razor Slash", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
-	["77377502968818"] = { name = "Reverse Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 10.4, width = 8.6, shape = "lane", weaponScale = true },
+	["77377502968818"] = { name = "Reverse Deflecting Slash", cat = "breathing", hitAt = 0.271, len = 1.0, reach = 10.4, width = 8.6, shape = "lane", weaponScale = true },
 	["122967157784719"] = { name = "Right Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.766, reach = 10.4, width = 8.6, shape = "lane", weaponScale = true },
 	["72522149225706"] = { name = "Right Blade Sweep", cat = "breathing", hitAt = 0.25, len = 0.983, reach = 12.3, width = 10.1, shape = "lane", weaponScale = true },
 	["100436114818064"] = { name = "Rising Vertical Slash", cat = "breathing", hitAt = 0.25, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
-	["72320572966654"] = { name = "Shifting Thrust", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 13.9, width = 9.4, shape = "lane", weaponScale = true },
+	["72320572966654"] = { name = "Shifting Thrust", cat = "breathing", hitAt = 0.300, len = 0.983, reach = 13.9, width = 9.4, shape = "lane", weaponScale = true },
 	["116634767170748"] = { name = "Skyscraper", cat = "breathing", hitAt = 0.28, len = 0.75, reach = 14.2, width = 11.7, shape = "lane", weaponScale = true },
 	["126671933936816"] = { name = "StoneUlt1", cat = "breathing", hitAt = 0.66, len = 1.166, reach = 22.0, width = 12.0, shape = "lane" },
 	["78261294631140"] = { name = "StoneUlt2", cat = "breathing", hitAt = 0.28, len = 0.666, reach = 20.0, width = 12.0, shape = "lane" },
 	["113851423559354"] = { name = "StoneUlt3", cat = "breathing", hitAt = 1.65, len = 2.549, reach = 24.0, width = 24.0, shape = "circle", guardbreak = true, resp = "dodge" },
 	["85283772458880"] = { name = "String Performance, Bursting Bloom Attack", cat = "breathing", hitAt = 0.54, len = 1.049, reach = 20.0, width = 14.0, shape = "circle" },
 	["71957187089045"] = { name = "String Performance, Bursting Bloom Startup", cat = "breathing", hitAt = 0.45, len = 0.816, reach = 20.0, width = 12.0, shape = "lane" },
-	["110459686571998"] = { name = "Surface Slash", cat = "breathing", hitAt = 0.5, len = 0.983, reach = 16.8, width = 11.7, shape = "lane", weaponScale = true },
-	["110295561450800"] = { name = "Thrust", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 12.3, width = 10.1, shape = "lane", weaponScale = true },
+	["110459686571998"] = { name = "Surface Slash", cat = "breathing", hitAt = 0.542, len = 0.983, reach = 16.8, width = 11.7, shape = "lane", weaponScale = true },
+	["110295561450800"] = { name = "Thrust", cat = "breathing", hitAt = 0.329, len = 0.983, reach = 12.3, width = 10.1, shape = "lane", weaponScale = true },
 	["75626377405623"] = { name = "Thunderclap and Flash", cat = "breathing", hitAt = 0.68, len = 1.666, reach = 38.0, width = 11.0, shape = "ray", multiHits = { 0.68, 1.3 } },
 	["92450137405039"] = { name = "Vertical Slash", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
 	["92022596098087"] = { name = "Water Dragon Attack", cat = "breathing", hitAt = 2.52, len = 3.666, reach = 26.0, width = 14.0, shape = "lane" },
 	["95201557692619"] = { name = "Water Dragon Trigger", cat = "breathing", hitAt = 1.2, len = 1.566, reach = 24.0, width = 12.0, shape = "lane" },
 	["96650971986904"] = { name = "Wheelcut", cat = "breathing", hitAt = 0.187, len = 0.866, reach = 16.8, width = 11.7, shape = "lane", weaponScale = true, multiHits = { 0.187, 0.297, 0.407, 0.517 } },
 	["134511187868427"] = { name = "Whirling Rising Slash", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 16.8, width = 11.7, shape = "lane", weaponScale = true },
-	["102228076842817"] = { name = "Axe and Flail: 360\\xC2\\xB0 Slash", cat = "breathing", hitAt = 0.558, len = 1.166, reach = 23.1, width = 14.8, shape = "lane" },
+	["102228076842817"] = { name = "Axe and Flail: 360° Slash", cat = "breathing", hitAt = 0.325, len = 1.166, reach = 23.1, width = 14.8, shape = "circle" },
 	["102034180660717"] = { name = "Axe and Flail: Bisection", cat = "breathing", hitAt = 0.22, len = 1.0, reach = 20.7, width = 14.3, shape = "lane" },
-	["136209992367906"] = { name = "Axe and Flail: Blade Screen", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 18.2, width = 14.3, shape = "lane" },
-	["84790596028656"] = { name = "Axe and Flail: Charged Strike", cat = "breathing", hitAt = 0.6, len = 1.5, reach = 18.2, width = 14.3, shape = "lane", unparryable = true, guardbreak = true, blockable = false, resp = "dodge" },
+	["136209992367906"] = { name = "Axe and Flail: Blade Screen", cat = "breathing", hitAt = 0.338, len = 1.0, reach = 18.2, width = 14.3, shape = "lane" },
+	["84790596028656"] = { name = "Axe and Flail: Charged Strike", cat = "breathing", hitAt = 0.72, len = 1.5, reach = 18.2, width = 14.3, shape = "lane", unparryable = true, guardbreak = true, blockable = false, resp = "dodge" },
 	["78549063320103"] = { name = "Axe and Flail: Cleave", cat = "breathing", hitAt = 0.28, len = 1.166, reach = 22.2, width = 15.4, shape = "lane" },
-	["95133925911240"] = { name = "Axe and Flail: Dashing Draw", cat = "breathing", hitAt = 0.3, len = 1.016, reach = 29.8, width = 21.4, shape = "lane" },
+	["95133925911240"] = { name = "Axe and Flail: Dashing Draw", cat = "breathing", hitAt = 0.531, len = 1.016, reach = 29.8, width = 21.4, shape = "lane" },
 	["124068894263063"] = { name = "Axe and Flail: Dashing Strike", cat = "breathing", hitAt = 0.35, len = 1.333, reach = 21.2, width = 14.6, shape = "lane" },
-	["126605606669012"] = { name = "Axe and Flail: Dashing Vertical Strike", cat = "breathing", hitAt = 0.2, len = 1.0, reach = 22.2, width = 15.4, shape = "lane" },
+	["126605606669012"] = { name = "Axe and Flail: Dashing Vertical Strike", cat = "breathing", hitAt = 0.32, len = 1.0, reach = 22.2, width = 15.4, shape = "lane" },
 	["116596541271857"] = { name = "Axe and Flail: Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 16.7, width = 13.1, shape = "lane" },
 	["121030390212655"] = { name = "Axe and Flail: Fancy Draw", cat = "breathing", hitAt = 0.35, len = 1.0, reach = 22.2, width = 15.4, shape = "lane" },
-	["120878668112112"] = { name = "Axe and Flail: Horizontal Cut", cat = "breathing", hitAt = 0.32, len = 1.149, reach = 18.2, width = 14.3, shape = "lane" },
+	["120878668112112"] = { name = "Axe and Flail: Horizontal Cut", cat = "breathing", hitAt = 0.414, len = 1.149, reach = 18.2, width = 14.3, shape = "lane" },
 	["119377552211100"] = { name = "Axe and Flail: Leap Cut", cat = "breathing", hitAt = 0.47, len = 1.366, reach = 29.8, width = 21.4, shape = "lane" },
 	["73869668635578"] = { name = "Axe and Flail: Left Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.75, reach = 16.7, width = 13.1, shape = "lane" },
 	["103235478978957"] = { name = "Axe and Flail: Left Blade Sweep", cat = "breathing", hitAt = 0.25, len = 1.016, reach = 19.7, width = 15.4, shape = "lane" },
-	["99754666846218"] = { name = "Axe and Flail: Low Sweep", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 18.2, width = 14.3, shape = "lane" },
+	["99754666846218"] = { name = "Axe and Flail: Low Sweep", cat = "breathing", hitAt = 0.344, len = 1.0, reach = 18.2, width = 14.3, shape = "lane" },
 	["123174663833735"] = { name = "Axe and Flail: Razor Slash", cat = "breathing", hitAt = 0.35, len = 1.016, reach = 18.2, width = 14.3, shape = "lane" },
-	["75600176467906"] = { name = "Axe and Flail: Reverse Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 16.7, width = 13.1, shape = "lane" },
+	["75600176467906"] = { name = "Axe and Flail: Reverse Deflecting Slash", cat = "breathing", hitAt = 0.271, len = 1.0, reach = 16.7, width = 13.1, shape = "lane" },
 	["123366598899761"] = { name = "Axe and Flail: Right Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.75, reach = 16.7, width = 13.1, shape = "lane" },
 	["106561048957795"] = { name = "Axe and Flail: Right Blade Sweep", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 19.7, width = 15.4, shape = "lane" },
 	["133808293054177"] = { name = "Axe and Flail: Rising Vertical Slash", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 18.2, width = 14.3, shape = "lane" },
-	["78571525189903"] = { name = "Axe and Flail: Shifting Thrust", cat = "breathing", hitAt = 0.35, len = 1.0, reach = 20.7, width = 14.3, shape = "lane" },
+	["78571525189903"] = { name = "Axe and Flail: Shifting Thrust", cat = "breathing", hitAt = 0.300, len = 1.0, reach = 20.7, width = 14.3, shape = "lane" },
 	["101376356487138"] = { name = "Axe and Flail: Skyscraper", cat = "breathing", hitAt = 0.28, len = 1.0, reach = 22.8, width = 17.8, shape = "lane" },
-	["92637237945434"] = { name = "Axe and Flail: Surface Slash", cat = "breathing", hitAt = 0.5, len = 1.216, reach = 25.3, width = 17.8, shape = "lane" },
-	["112409007112838"] = { name = "Axe and Flail: Thrust", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 19.7, width = 15.4, shape = "lane" },
+	["92637237945434"] = { name = "Axe and Flail: Surface Slash", cat = "breathing", hitAt = 0.542, len = 1.216, reach = 25.3, width = 17.8, shape = "lane" },
+	["112409007112838"] = { name = "Axe and Flail: Thrust", cat = "breathing", hitAt = 0.329, len = 1.0, reach = 19.7, width = 15.4, shape = "lane" },
 	["80024788239977"] = { name = "Axe and Flail: Vertical Slash", cat = "breathing", hitAt = 0.35, len = 1.166, reach = 18.2, width = 14.3, shape = "lane" },
 	["73848868615467"] = { name = "Axe and Flail: Wheelcut", cat = "breathing", hitAt = 0.187, len = 1.666, reach = 25.3, width = 17.8, shape = "lane", multiHits = { 0.187, 0.297, 0.407, 0.517 } },
 	["83430322556601"] = { name = "Axe and Flail: Whirling Rising Slash", cat = "breathing", hitAt = 0.3, len = 0.85, reach = 25.3, width = 17.8, shape = "lane" },
-	["138006268699237"] = { name = "Dual Katanas: 360\\xC2\\xB0 Slash", cat = "breathing", hitAt = 0.558, len = 1.066, reach = 14.7, width = 9.5, shape = "lane" },
+	["138006268699237"] = { name = "Dual Katanas: 360° Slash", cat = "breathing", hitAt = 0.325, len = 1.066, reach = 14.7, width = 9.5, shape = "circle" },
 	["94875958382680"] = { name = "Dual Katanas: Bisection", cat = "breathing", hitAt = 0.22, len = 0.983, reach = 14.1, width = 9.1, shape = "lane" },
-	["132752614630493"] = { name = "Dual Katanas: Blade Screen", cat = "breathing", hitAt = 0.3, len = 1.149, reach = 11.6, width = 9.1, shape = "lane" },
+	["132752614630493"] = { name = "Dual Katanas: Blade Screen", cat = "breathing", hitAt = 0.338, len = 1.149, reach = 11.6, width = 9.1, shape = "lane" },
 	["78276636693839"] = { name = "Dual Katanas: Charged Strike", cat = "breathing", hitAt = 0.6, len = 1.149, reach = 11.6, width = 9.1, shape = "lane", unparryable = true, guardbreak = true, blockable = false, resp = "dodge" },
 	["92533536977293"] = { name = "Dual Katanas: Cleave", cat = "breathing", hitAt = 0.28, len = 0.983, reach = 15.1, width = 9.8, shape = "lane" },
 	["105864439668467"] = { name = "Dual Katanas: Crosscut", cat = "breathing", hitAt = 0.625, len = 0.833, reach = 14.7, width = 9.5, shape = "lane" },
-	["116351523989705"] = { name = "Dual Katanas: Dashing Draw", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 19.9, width = 13.6, shape = "lane" },
+	["116351523989705"] = { name = "Dual Katanas: Dashing Draw", cat = "breathing", hitAt = 0.531, len = 0.983, reach = 19.9, width = 13.6, shape = "lane" },
 	["112945367118544"] = { name = "Dual Katanas: Dashing Strike", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 14.4, width = 9.3, shape = "lane" },
-	["139566551106205"] = { name = "Dual Katanas: Dashing Vertical Strike", cat = "breathing", hitAt = 0.2, len = 0.983, reach = 15.1, width = 9.8, shape = "lane" },
+	["139566551106205"] = { name = "Dual Katanas: Dashing Vertical Strike", cat = "breathing", hitAt = 0.337, len = 0.983, reach = 15.1, width = 9.8, shape = "lane" },
 	["85621954061666"] = { name = "Dual Katanas: Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 10.6, width = 8.3, shape = "lane" },
 	["97663328200199"] = { name = "Dual Katanas: Fancy Draw", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 15.1, width = 9.8, shape = "lane" },
-	["127889462510427"] = { name = "Dual Katanas: Horizontal Cut", cat = "breathing", hitAt = 0.32, len = 0.983, reach = 11.6, width = 9.1, shape = "lane" },
+	["127889462510427"] = { name = "Dual Katanas: Horizontal Cut", cat = "breathing", hitAt = 0.426, len = 0.983, reach = 11.6, width = 9.1, shape = "lane" },
 	["93502856786121"] = { name = "Dual Katanas: LateralWheel", cat = "breathing", hitAt = 0.658, len = 2.033, reach = 14.7, width = 9.5, shape = "lane" },
 	["128496462597825"] = { name = "Dual Katanas: Leap Cut", cat = "breathing", hitAt = 0.47, len = 1.149, reach = 19.9, width = 13.6, shape = "lane" },
 	["72642790606502"] = { name = "Dual Katanas: Left Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.766, reach = 10.6, width = 8.3, shape = "lane" },
 	["123489467717732"] = { name = "Dual Katanas: Left Blade Sweep", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 12.6, width = 9.8, shape = "lane" },
-	["88296764957898"] = { name = "Dual Katanas: Low Sweep", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 11.6, width = 9.1, shape = "lane" },
+	["88296764957898"] = { name = "Dual Katanas: Low Sweep", cat = "breathing", hitAt = 0.344, len = 1.0, reach = 11.6, width = 9.1, shape = "lane" },
 	["129979814269477"] = { name = "Dual Katanas: Razor Slash", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 11.6, width = 9.1, shape = "lane" },
-	["105055975605365"] = { name = "Dual Katanas: Reverse Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 10.6, width = 8.3, shape = "lane" },
+	["105055975605365"] = { name = "Dual Katanas: Reverse Deflecting Slash", cat = "breathing", hitAt = 0.271, len = 1.0, reach = 10.6, width = 8.3, shape = "lane" },
 	["118458817131541"] = { name = "Dual Katanas: Right Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.766, reach = 10.6, width = 8.3, shape = "lane" },
 	["83477095064393"] = { name = "Dual Katanas: Right Blade Sweep", cat = "breathing", hitAt = 0.25, len = 0.983, reach = 12.6, width = 9.8, shape = "lane" },
 	["109723145745607"] = { name = "Dual Katanas: Rising Vertical Slash", cat = "breathing", hitAt = 0.25, len = 0.983, reach = 11.6, width = 9.1, shape = "lane" },
-	["111262299858742"] = { name = "Dual Katanas: Shifting Thrust", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 14.1, width = 9.1, shape = "lane" },
-	["80812885747182"] = { name = "Dual Katanas: Surface Slash", cat = "breathing", hitAt = 0.5, len = 0.983, reach = 17.0, width = 11.3, shape = "lane" },
-	["119743876975903"] = { name = "Dual Katanas: Thrust", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 12.6, width = 9.8, shape = "lane" },
+	["111262299858742"] = { name = "Dual Katanas: Shifting Thrust", cat = "breathing", hitAt = 0.300, len = 0.983, reach = 14.1, width = 9.1, shape = "lane" },
+	["80812885747182"] = { name = "Dual Katanas: Surface Slash", cat = "breathing", hitAt = 0.525, len = 0.983, reach = 17.0, width = 11.3, shape = "lane" },
+	["119743876975903"] = { name = "Dual Katanas: Thrust", cat = "breathing", hitAt = 0.329, len = 0.983, reach = 12.6, width = 9.8, shape = "lane" },
 	["104594614993155"] = { name = "Dual Katanas: Vertical Slash", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 11.6, width = 9.1, shape = "lane" },
 	["102688228343773"] = { name = "Dual Katanas: Wheelcut", cat = "breathing", hitAt = 0.187, len = 0.866, reach = 17.0, width = 11.3, shape = "lane", multiHits = { 0.187, 0.297, 0.407, 0.517 } },
 	["139827274631896"] = { name = "Dual Katanas: Whirling Rising Slash", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 17.0, width = 11.3, shape = "lane" },
-	["78347753088902"] = { name = "Whip Blade: 360\\xC2\\xB0 Slash", cat = "breathing", hitAt = 0.517, len = 1.166, reach = 23.8, width = 15.3, shape = "lane" },
+	["78347753088902"] = { name = "Whip Blade: 360° Slash", cat = "breathing", hitAt = 0.517, len = 1.166, reach = 23.8, width = 15.3, shape = "circle" },
 	["89148937225339"] = { name = "Whip Blade: Bisection", cat = "breathing", hitAt = 0.22, len = 1.0, reach = 21.3, width = 14.7, shape = "lane" },
-	["78984170407095"] = { name = "Whip Blade: Blade Screen", cat = "breathing", hitAt = 0.3, len = 1.166, reach = 18.8, width = 14.7, shape = "lane" },
+	["78984170407095"] = { name = "Whip Blade: Blade Screen", cat = "breathing", hitAt = 0.338, len = 1.166, reach = 18.8, width = 14.7, shape = "lane" },
 	["93768214650846"] = { name = "Whip Blade: Charged Strike", cat = "breathing", hitAt = 0.6, len = 1.333, reach = 18.8, width = 14.7, shape = "lane", unparryable = true, guardbreak = true, blockable = false, resp = "dodge" },
 	["100430706050141"] = { name = "Whip Blade: Cleave", cat = "breathing", hitAt = 0.28, len = 1.0, reach = 22.8, width = 15.9, shape = "lane" },
 	["119133808259426"] = { name = "Whip Blade: Crosscut", cat = "breathing", hitAt = 0.641, len = 0.833, reach = 23.8, width = 15.3, shape = "lane" },
-	["76726735762666"] = { name = "Whip Blade: Dashing Draw", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 30.7, width = 22.0, shape = "lane" },
+	["76726735762666"] = { name = "Whip Blade: Dashing Draw", cat = "breathing", hitAt = 0.531, len = 1.0, reach = 30.7, width = 22.0, shape = "lane" },
 	["80501132033501"] = { name = "Whip Blade: Dashing Strike", cat = "breathing", hitAt = 0.35, len = 1.666, reach = 21.7, width = 15.1, shape = "lane" },
 	["139452747541837"] = { name = "Whip Blade: Dashing Vertical Strike", cat = "breathing", hitAt = 0.2, len = 1.0, reach = 22.8, width = 15.9, shape = "lane" },
 	["137443115523738"] = { name = "Whip Blade: Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 17.2, width = 13.5, shape = "lane" },
 	["76288603637672"] = { name = "Whip Blade: Fancy Draw", cat = "breathing", hitAt = 0.35, len = 1.0, reach = 22.8, width = 15.9, shape = "lane" },
-	["126984020707739"] = { name = "Whip Blade: Horizontal Cut", cat = "breathing", hitAt = 0.32, len = 1.0, reach = 18.8, width = 14.7, shape = "lane" },
+	["126984020707739"] = { name = "Whip Blade: Horizontal Cut", cat = "breathing", hitAt = 0.414, len = 1.0, reach = 18.8, width = 14.7, shape = "lane" },
 	["135183753909148"] = { name = "Whip Blade: LateralWheel", cat = "breathing", hitAt = 0.675, len = 2.033, reach = 23.8, width = 15.3, shape = "lane" },
 	["114187419844994"] = { name = "Whip Blade: Leap Cut", cat = "breathing", hitAt = 0.47, len = 1.666, reach = 30.7, width = 22.0, shape = "lane" },
 	["135873959411814"] = { name = "Whip Blade: Left Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.75, reach = 17.2, width = 13.5, shape = "lane" },
 	["97931451183476"] = { name = "Whip Blade: Left Blade Sweep", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 20.3, width = 15.9, shape = "lane" },
-	["100515622257002"] = { name = "Whip Blade: Low Sweep", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 18.8, width = 14.7, shape = "lane" },
+	["100515622257002"] = { name = "Whip Blade: Low Sweep", cat = "breathing", hitAt = 0.344, len = 1.0, reach = 18.8, width = 14.7, shape = "lane" },
 	["93606523254327"] = { name = "Whip Blade: Razor Slash", cat = "breathing", hitAt = 0.35, len = 1.0, reach = 18.8, width = 14.7, shape = "lane" },
-	["111643235450282"] = { name = "Whip Blade: Reverse Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 17.2, width = 13.5, shape = "lane" },
+	["111643235450282"] = { name = "Whip Blade: Reverse Deflecting Slash", cat = "breathing", hitAt = 0.271, len = 1.0, reach = 17.2, width = 13.5, shape = "lane" },
 	["122351283248619"] = { name = "Whip Blade: Right Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.75, reach = 17.2, width = 13.5, shape = "lane" },
 	["108901078044840"] = { name = "Whip Blade: Right Blade Sweep", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 20.3, width = 15.9, shape = "lane" },
 	["136281912863528"] = { name = "Whip Blade: Rising Vertical Slash", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 18.8, width = 14.7, shape = "lane" },
-	["100990285405088"] = { name = "Whip Blade: Shifting Thrust", cat = "breathing", hitAt = 0.35, len = 1.0, reach = 21.3, width = 14.7, shape = "lane" },
-	["95400068788207"] = { name = "Whip Blade: Surface Slash", cat = "breathing", hitAt = 0.5, len = 1.216, reach = 26.0, width = 18.4, shape = "lane" },
-	["134020577619971"] = { name = "Whip Blade: Thrust", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 20.3, width = 15.9, shape = "lane" },
-	["131224529193765"] = { name = "Whip Blade: Thrust", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 20.3, width = 15.9, shape = "lane" },
+	["100990285405088"] = { name = "Whip Blade: Shifting Thrust", cat = "breathing", hitAt = 0.300, len = 1.0, reach = 21.3, width = 14.7, shape = "lane" },
+	["95400068788207"] = { name = "Whip Blade: Surface Slash", cat = "breathing", hitAt = 0.542, len = 1.216, reach = 26.0, width = 18.4, shape = "lane" },
+	["134020577619971"] = { name = "Whip Blade: Thrust", cat = "breathing", hitAt = 0.329, len = 1.0, reach = 20.3, width = 15.9, shape = "lane" },
+	["131224529193765"] = { name = "Whip Blade: Thrust", cat = "breathing", hitAt = 0.329, len = 1.0, reach = 20.3, width = 15.9, shape = "lane" },
 	["82067081765871"] = { name = "Whip Blade: Wheelcut", cat = "breathing", hitAt = 0.187, len = 1.666, reach = 26.0, width = 18.4, shape = "lane", multiHits = { 0.187, 0.297, 0.407, 0.517 } },
 	["97482492158334"] = { name = "Whip Blade: Whirling Rising Slash", cat = "breathing", hitAt = 0.3, len = 0.85, reach = 26.0, width = 18.4, shape = "lane" },
 	["78755473676699"] = { name = "NPC CrawlerDemon ChargeRoar", cat = "npc", hitAt = 1.075, len = 2.0, reach = 18.0, width = 18.0, shape = "circle" },
@@ -1959,7 +1948,9 @@ Catalogs.ATTACKS = {
 	["89840346428051"] = { name = "NPC FishDemon Swing 1", cat = "npc", hitAt = 0.55, len = 1.0, reach = 15.0, width = 9.5, shape = "lane" },
 	["112155766524595"] = { name = "NPC FishDemon Swing 2", cat = "npc", hitAt = 0.381, len = 1.0, reach = 15.0, width = 9.5, shape = "lane" },
 	["95893358311161"] = { name = "NPC FishDemon SwingHeavy", cat = "npc", hitAt = 0.791, len = 1.416, reach = 17.5, width = 12.5, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
-	["12479234506"] = { name = "NPC Hand_Demon ChargeRoar", cat = "npc", hitAt = 1.041, len = 2.0, reach = 20.5, width = 19.5, shape = "circle" },
+	-- Measured on PV1066: damage ticks from track position 0.65 to 1.73. The server ends any guard after ~0.9 s,
+	-- so one block cannot cover it: dash out on the first tick and block what still reaches us.
+	["12479234506"] = { name = "NPC Hand_Demon ChargeRoar", cat = "npc", hitAt = 0.69, multiHits = { 0.69, 0.95, 1.2, 1.45, 1.7 }, len = 2.0, reach = 20.5, width = 19.5, shape = "circle", resp = "dodge" },
 	["82165133143657"] = { name = "NPC HeadlessDemon ChargeRoar", cat = "npc", hitAt = 0.958, len = 2.0, reach = 18.0, width = 18.0, shape = "circle" },
 	["130642179790781"] = { name = "NPC HeadlessDemon Swing 1", cat = "npc", hitAt = 0.275, len = 0.5, reach = 12.5, width = 8.0, shape = "lane" },
 	["104624076057366"] = { name = "NPC HeadlessDemon Swing 2", cat = "npc", hitAt = 0.291, len = 0.5, reach = 12.5, width = 8.0, shape = "lane" },
@@ -1989,12 +1980,13 @@ Catalogs.ATTACKS = {
 	["127692314562393"] = { name = "NPC TongueDemon Swing 1", cat = "npc", hitAt = 0.391, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
 	["72892713377575"] = { name = "NPC TongueDemon Swing 2", cat = "npc", hitAt = 0.133, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
 	["77211261155160"] = { name = "NPC TongueDemon SwingHeavy", cat = "npc", hitAt = 0.375, len = 1.0, reach = 16.0, width = 12.0, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
-	["12378289241"] = { name = "NPC 1 Swing 1", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane" },
-	["12378293285"] = { name = "NPC 1 Swing 2", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane" },
+	["12378289241"] = { name = "NPC 1 Swing 1", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane", release = NPC_RELEASE },
+	["12378293285"] = { name = "NPC 1 Swing 2", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane", release = NPC_RELEASE },
 	["12471770267"] = { name = "NPC 1 SwingHeavy", cat = "npc", hitAt = 0.380, len = 1.0, reach = 16.0, width = 12.0, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
-	["12934301557"] = { name = "NPC 2 Swing 1", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane" },
-	["12934303610"] = { name = "NPC 2 Swing 2", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane" },
-	["12934568935"] = { name = "NPC 2 SwingHeavy", cat = "npc", hitAt = 0.474, len = 1.0, reach = 16.0, width = 12.0, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
+	["12934301557"] = { name = "NPC 2 Swing 1", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane", release = NPC_RELEASE },
+	["12934303610"] = { name = "NPC 2 Swing 2", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane", release = NPC_RELEASE },
+	-- Measured on Fat Savage Demon, PV1066: damage at track position 0.378 and 0.401 (was a 0.474 kinematic guess).
+	["12934568935"] = { name = "NPC 2 SwingHeavy", cat = "npc", hitAt = 0.385, len = 1.0, reach = 16.0, width = 12.0, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
 	["114963944500430"] = { name = "Akaza Swing 1", cat = "weapon", hitAt = 0.275, len = 0.5, reach = 11.5, width = 7.0, shape = "lane", weaponScale = true },
 	["140516316607535"] = { name = "Akaza Swing 2", cat = "weapon", hitAt = 0.275, len = 0.5, reach = 11.5, width = 7.0, shape = "lane", weaponScale = true },
 	["110422029540939"] = { name = "Akaza Swing 3", cat = "weapon", hitAt = 0.316, len = 0.833, reach = 11.5, width = 7.0, shape = "lane", weaponScale = true },
@@ -2024,9 +2016,9 @@ Catalogs.ATTACKS = {
 	["106512854050219"] = { name = "Dual Chained Cleavers Swing 1", cat = "weapon", hitAt = 0.325, len = 0.833, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
 	["98407683592963"] = { name = "Dual Chained Cleavers Swing 2", cat = "weapon", hitAt = 0.308, len = 0.833, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
 	["107780513052787"] = { name = "Dual Chained Cleavers Swing 3", cat = "weapon", hitAt = 0.267, len = 0.699, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
-	["128960804765215"] = { name = "Dual Katanas Swing 1", cat = "weapon", hitAt = 0.292, len = 0.833, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
-	["79852390175718"] = { name = "Dual Katanas Swing 2", cat = "weapon", hitAt = 0.292, len = 0.833, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
-	["139523947244480"] = { name = "Dual Katanas Swing 3", cat = "weapon", hitAt = 0.275, len = 0.833, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["128960804765215"] = { name = "Dual Katanas Swing 1", cat = "weapon", hitAt = 0.235, len = 0.833, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["79852390175718"] = { name = "Dual Katanas Swing 2", cat = "weapon", hitAt = 0.255, len = 0.833, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["139523947244480"] = { name = "Dual Katanas Swing 3", cat = "weapon", hitAt = 0.242, len = 0.833, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
 	["104501855908218"] = { name = "Enmu Swing 1", cat = "weapon", hitAt = 0.216, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
 	["108085668986090"] = { name = "Enmu Swing 2", cat = "weapon", hitAt = 0.308, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
 	["109389209093322"] = { name = "Enmu Swing 3", cat = "weapon", hitAt = 0.308, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
@@ -2056,9 +2048,9 @@ Catalogs.ATTACKS = {
 	["120259486116215"] = { name = "Hiasobi Temari Swing 3", cat = "weapon", hitAt = 0.341, len = 0.649, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
 	["94317075057628"] = { name = "Hiasobi Temari Swing 4", cat = "weapon", hitAt = 0.625, len = 0.966, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
 	["130259369625634"] = { name = "Hiasobi Temari Swing 5", cat = "weapon", hitAt = 0.525, len = 1.083, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
-	["96747725033769"] = { name = "Katana Swing 1", cat = "weapon", hitAt = 0.308, len = 0.816, reach = 10.5, width = 6.8, shape = "lane", weaponScale = true },
-	["126497145789890"] = { name = "Katana Swing 2", cat = "weapon", hitAt = 0.192, len = 0.733, reach = 10.5, width = 6.8, shape = "lane", weaponScale = true },
-	["82783009023595"] = { name = "Katana Swing 3", cat = "weapon", hitAt = 0.308, len = 0.816, reach = 10.5, width = 6.8, shape = "lane", weaponScale = true },
+	["96747725033769"] = { name = "Katana Swing 1", cat = "weapon", hitAt = 0.248, len = 0.816, reach = 10.5, width = 6.8, shape = "lane", weaponScale = true },
+	["126497145789890"] = { name = "Katana Swing 2", cat = "weapon", hitAt = 0.233, len = 0.733, reach = 10.5, width = 6.8, shape = "lane", weaponScale = true },
+	["82783009023595"] = { name = "Katana Swing 3", cat = "weapon", hitAt = 0.247, len = 0.816, reach = 10.5, width = 6.8, shape = "lane", weaponScale = true },
 	["86345034464310"] = { name = "KokushiboFF Swing 1", cat = "weapon", hitAt = 0.424, len = 0.716, reach = 14.5, width = 8.5, shape = "lane", weaponScale = true },
 	["94987219493777"] = { name = "KokushiboFF Swing 2", cat = "weapon", hitAt = 0.258, len = 0.55, reach = 14.5, width = 8.5, shape = "lane", weaponScale = true },
 	["77119445485125"] = { name = "KokushiboFF Swing 3", cat = "weapon", hitAt = 0.341, len = 0.699, reach = 14.5, width = 8.5, shape = "lane", weaponScale = true },
@@ -2116,6 +2108,9 @@ Catalogs.ATTACKS = {
 	["105168905236797"] = { name = "Tanto and Shotgun Swing 1", cat = "weapon", hitAt = 0.275, len = 0.55, reach = 9.5, width = 6.5, shape = "lane", weaponScale = true },
 	["99833867695710"] = { name = "Tanto and Shotgun Swing 2", cat = "weapon", hitAt = 0.25, len = 0.583, reach = 9.5, width = 6.5, shape = "lane", weaponScale = true },
 	["115088385557886"] = { name = "Tanto and Shotgun Swing 3", cat = "weapon", hitAt = 0.292, len = 0.6, reach = 9.5, width = 6.5, shape = "lane", weaponScale = true },
+	["121872951497335"] = { name = "Swamp Swing 1", cat = "weapon", hitAt = 0.275, len = 0.8, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["138571528471265"] = { name = "Swamp Swing 2", cat = "weapon", hitAt = 0.242, len = 0.766, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["82021176268032"] = { name = "Swamp Swing 3", cat = "weapon", hitAt = 0.292, len = 0.766, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
 	["77205070699470"] = { name = "Tanto Swing 1", cat = "weapon", hitAt = 0.292, len = 0.666, reach = 9.0, width = 6.0, shape = "lane", weaponScale = true },
 	["128367306934142"] = { name = "Tanto Swing 2", cat = "weapon", hitAt = 0.308, len = 0.666, reach = 9.0, width = 6.0, shape = "lane", weaponScale = true },
 	["131686287650090"] = { name = "Tanto Swing 3", cat = "weapon", hitAt = 0.342, len = 0.666, reach = 9.0, width = 6.0, shape = "lane", weaponScale = true },
@@ -2132,7 +2127,7 @@ Catalogs.ATTACKS = {
 	["103483862078181"] = { name = "Zohakuten Swing 3", cat = "weapon", hitAt = 0.275, len = 0.666, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
 }
 
--- Channel B VFX & live-projectile packet catalog (verified from LocalEffectModules/*.luau)
+-- Effects and projectiles sent to the client (LocalEffectModules/*.luau)
 Catalogs.PACKETS = {
 	-- Live server BasePart projectiles (tracked via RenderStepped velocity + 3D CPA)
 	["Play-Ball-Projectile"]      = { kind = "part_proj", field = "Projectile", radius = 5.5, resp = "parry", cat = "projectiles", label = "Temari Play Ball" },
@@ -2145,7 +2140,7 @@ Catalogs.PACKETS = {
 	["ArrowBlast"]                = { kind = "tween_proj", stateField = "SkillType", fireState = "Blast", cancelState = "Cancel", idField = "ID", duration = 0.35, radius = 6.5, resp = "parry", cat = "projectiles", label = "Arrow Blast" },
 	["ArrowM1Blast"]              = { kind = "tween_proj", intervalField = "Interval", steps = 10, idField = "ID", radius = 5.5, resp = "parry", cat = "projectiles", label = "Arrow M1 Blast" },
 	["enmuBallThrow"]             = { kind = "tween_proj", startField = "startCF", endField = "targetPos", durField = "travel", defaultDur = 0.70, cancelField = "action", cancelVal = "detonate", idField = "id", radius = 7.5, resp = "parry", cat = "projectiles", label = "Enmu Ball Throw" },
-	-- Timed ground / area AoE hazards (exact server delays verified from LocalEffectModules)
+	-- Ground and area hazards with their server delay
 	["HeelCrush"]                 = { kind = "heel_rings", radius = 8.5, groundOnly = true, resp = "dodge", unparryable = false, cat = "vfx", label = "Heel Crush Rings" },
 	["iceShards"]                 = { kind = "timed_aoe", posField = "startPos", hitAt = 0.52, radius = 12.0, resp = "parry", cat = "vfx", label = "Douma Ice Shards" },
 	["iceBuddha"]                 = { kind = "timed_aoe", cfField = "spawnCF", hitAt = 0.96, radius = 26.0, resp = "parry", cat = "vfx", label = "Douma Ice Buddha" },
@@ -2158,7 +2153,7 @@ Catalogs.PACKETS = {
 	["Swamp-Spin"]                = { kind = "char_aoe", state = "Start", cancelState = "End", hitAt = 0.24, radius = 18.0, resp = "parry", cat = "vfx", label = "Swamp Spin" },
 	["Swamp-Undertow"]            = { kind = "char_aoe", state = "Whirlpool", cancelState = "WhirlpoolEnd", hitAt = 0.30, radius = 18.0, resp = "dodge", cat = "vfx", label = "Swamp Undertow" },
 	["Wind-ball"]                 = { kind = "wind_ball", radius = 13.0, resp = "parry", cat = "projectiles", label = "Wind Ball" },
-	-- Enmu Monster Boss VFX exact timings (verified from EnmuBoss.luau)
+	-- Enmu's monster form (EnmuBoss.luau)
 	["EnmuBoss"]                  = { kind = "enmu_boss", cat = "boss", label = "Enmu Monster Boss" },
 	-- Counter VFX signals (reinforce COUNTER_STANCES when VFX arrives)
 	["Hatred-Counter"]            = { kind = "counter_fx", state = "Enable", duration = 2.0 },
@@ -2172,11 +2167,67 @@ Catalogs.PACKETS = {
 	["SuperFeint"]                = { kind = "feint_cancel" },
 }
 
-ClientCtx.Catalogs = Catalogs
+-- R6 bodies play the animation in the "ID" attribute instead of AnimationId (MovementController/Run does the same
+-- swap). Of 416 attacks with such a version 407 have the same length; these differ, so they carry their own timing.
+local R6_TIMING = {
+	["73185032034375"]  = { hitAt = 0.550, len = 1.667 }, -- Axe and Flail: Dashing Strike
+	["77315305386818"]  = { hitAt = 0.275, len = 0.850 }, -- Axe and Flail: Left Ascending Slash
+	["84038699694538"]  = { hitAt = 0.275, len = 0.850 }, -- Axe and Flail: Right Ascending Slash
+	["96994499778218"]  = { hitAt = 0.358, len = 1.167 }, -- Axe and Flail: Blade Screen
+	["73855358335028"]  = { hitAt = 0.792, len = 1.333 }, -- Axe and Flail: Charged Strike
+	["140231244307304"] = { hitAt = 0.225, len = 1.000 }, -- Axe and Flail: Cleave
+	["109273997400301"] = { hitAt = 0.675, len = 1.667 }, -- Axe and Flail: Leap Cut
+	["108128627360541"] = { hitAt = 0.400, len = 1.000 }, -- Axe and Flail: Horizontal Cut
+}
 
+-- Gives every R6 version the entry of its main animation. Listed ids are never overwritten, an attack beats a
+-- non-threat, and when two attacks share an id the earlier hit wins: a guard can be held longer, not sent back.
+function Catalogs.linkR6(root)
+	local attacks, others = {}, {}
+	for _, anim in ipairs(root:GetDescendants()) do
+		local alt = anim:IsA("Animation") and anim:GetAttribute("ID")
+		local altId = type(alt) == "string" and alt:match("%d+")
+		local mainId = altId and anim.AnimationId:match("%d+")
+		local listed = altId and (Catalogs.ATTACKS[altId] or Catalogs.NON_THREATS[altId] or Catalogs.COUNTER_STANCES[altId])
+		if mainId and mainId ~= altId and not listed then
+			local spec = Catalogs.ATTACKS[mainId]
+			if spec then
+				if not attacks[altId] or spec.hitAt < attacks[altId].hitAt then attacks[altId] = spec end
+			elseif Catalogs.COUNTER_STANCES[mainId] then
+				others[altId] = "COUNTER_STANCES"
+			elseif Catalogs.NON_THREATS[mainId] and not others[altId] then
+				others[altId] = "NON_THREATS"
+			end
+		end
+	end
+
+	local linked = 0
+	for altId, spec in pairs(attacks) do
+		local own = R6_TIMING[altId]
+		if own then
+			spec = table.clone(spec)
+			spec.hitAt, spec.len, spec.multiHits = own.hitAt, own.len, nil
+		end
+		Catalogs.ATTACKS[altId] = spec
+		linked += 1
+	end
+	for altId, list in pairs(others) do
+		if not attacks[altId] then
+			Catalogs[list][altId] = (list == "NON_THREATS") or { name = "R6 counter", len = 1.5 }
+		end
+	end
+	Catalogs.R6Linked = linked
+	return linked
+end
+Catalogs.linkR6(ClientCtx.Services.ReplicatedStorage)
+
+ClientCtx.Catalogs = Catalogs
+end
+
+do -- 04_hitbox_trajectory.lua
 -- ============================================================================
 -- FLUFFY (DEMON HUNTER) — 04 PURE 3D HITBOX, TRAJECTORY & 3D VISUALIZER
--- 100% deterministic math (lane OBB, circle+groundOnly, cone, ray, lockon,
+-- Pure geometry (lane box, circle, cone, ray, lock-on,
 -- Point-Blank XZ cross-up guard, 3D swept CPA projectile intercept, track time).
 -- ============================================================================
 local ClientCtx = rawget(_G, "__ClientCtxNS")
@@ -2187,18 +2238,28 @@ local Geometry = {}
 local COS_MAX_LANE_ANGLE = math.cos(math.rad(105)) -- reject attackers facing >105 deg away
 
 -- Computes remaining real-time seconds until `targetTime` on an AnimationTrack
--- Handles speed scaling, reverse speed, and near-zero speed cleanly.
-function Geometry.computeTrackRemainingSec(timePos, targetTime, speed, trackLen)
+-- Handles scaled, reversed and near-zero playback speed.
+-- `release` = { windup, at, speed }: the swing plays at `windup` speed and jumps to `speed` at track position `at`.
+-- The first frame still reports full speed (the slow-down replicates a moment later), hence the min().
+function Geometry.computeTrackRemainingSec(timePos, targetTime, speed, release)
 	local spd = tonumber(speed) or 1.0
 	if spd < 0.05 then
 		return nil -- paused or reversed
 	end
-	local dtAnim = targetTime - (tonumber(timePos) or 0)
+	local tp = tonumber(timePos) or 0
+	local dtAnim = targetTime - tp
 	if dtAnim < -0.08 then
 		return nil -- already past this hit point
 	end
+	if release and targetTime > release.at then
+		local windup = math.max(release.at - tp, 0) / math.min(spd, release.windup)
+		return windup + (targetTime - math.max(tp, release.at)) / math.max(spd, release.speed)
+	end
 	return dtAnim / spd
 end
+
+-- Measured on PV1066: NPC punches landed on us while we were 10.0 studs straight below them.
+local DEFAULT_Y_TOL = 11
 
 -- Pure 3D spatial hitbox evaluation
 -- originCF: attacker HRP CFrame (predicted or current)
@@ -2206,13 +2267,14 @@ end
 -- spec:     { reach, width, shape, yTol, coneHalfDeg, groundOnly }
 -- pad:      extra studs from user config
 -- reachMult: weapon scale multiplier (from Info/Weapons.luau)
+-- lunge:    studs the attacker still travels forward before the hit
 -- Returns: inHitbox (bool), dist3D (number), reason (string)
-function Geometry.evalHitbox(spec, originCF, myPos, pad, reachMult)
+function Geometry.evalHitbox(spec, originCF, myPos, pad, reachMult, lunge)
 	local p = tonumber(pad) or 0
 	local mult = tonumber(reachMult) or 1.0
-	local effReach = (spec.reach or 11.5) * mult
+	local effReach = (spec.reach or 11.5) * mult + (lunge or 0)
 	local effWidth = (spec.width or 7.5) * (0.5 + 0.5 * mult)
-	local yTol = spec.yTol or 7.5
+	local yTol = spec.yTol or DEFAULT_Y_TOL
 	local shape = spec.shape or "lane"
 
 	local originPos = originCF.Position
@@ -2233,7 +2295,7 @@ function Geometry.evalHitbox(spec, originCF, myPos, pad, reachMult)
 	end
 
 	-- Point-Blank XZ Cross-Up Guard ("Stay Below" / "Hover Above" / body overlap):
-	-- Two colliding R15/R6 characters stand ~2.4-3.0 studs center-to-center; parry regardless of facing!
+	-- Two bodies in contact are 2.4 to 3.0 studs apart; in reach whatever the facing
 	local pbRadius = 3.2 + 0.25 * p
 	if horizDist <= pbRadius and math.abs(dy) <= yTol then
 		return true, dist3D, "point_blank_xz"
@@ -2308,7 +2370,16 @@ function Geometry.predictPositions(originCF, originVel, myPos, myVel, dt)
 	return predOriginCF, predMyPos
 end
 
--- 3D Swept Projectile Closest Point of Approach (CPA) supporting linear AND accelerating/gravity trajectories!
+-- Where the server judges the hit from: we are still `rtt` plus the interpolation buffer behind our own screen,
+-- while the attacker keeps chasing until impact. Measured: a punch landed at 20.6 studs on screen while running away.
+local INTERP_BUFFER = 0.1
+function Geometry.serverPositions(originCF, originVel, myPos, myVel, dt, rtt)
+	local lag = math.clamp(rtt, 0, 0.3) + INTERP_BUFFER
+	local chase = Vector3.new(originVel.X, 0, originVel.Z) * math.clamp(dt, 0, 0.35)
+	return originCF + chase, myPos - Vector3.new(myVel.X, 0, myVel.Z) * lag
+end
+
+-- When and how close a projectile passes, for straight and accelerating paths
 -- p0: projectile start/current position
 -- v0: projectile velocity (studs/s)
 -- a0: projectile acceleration (e.g. Vector3.new(0, -gravity, 0) or Vector3.zero)
@@ -2324,7 +2395,7 @@ function Geometry.computeProjectileIntercept(p0, v0, a0, myPos, myVel, radius, m
 	local rVel = v0 - myVel
 	local acc = a0 or Vector3.zero
 
-	-- Already inside hit sphere!
+	-- Already inside
 	local curDistSq = rPos.X * rPos.X + rPos.Y * rPos.Y + rPos.Z * rPos.Z
 	if curDistSq <= rSq then
 		return true, 0, math.sqrt(curDistSq)
@@ -2405,7 +2476,7 @@ function Geometry.drawDebugHitbox(spec, originCF, pad, reachMult, color, ttl)
 	local mult = tonumber(reachMult) or 1.0
 	local effReach = (spec.reach or 11.5) * mult + p
 	local effWidth = (spec.width or 7.5) * (0.5 + 0.5 * mult) + p
-	local yTol = (spec.yTol or 7.5) * 1.2
+	local yTol = (spec.yTol or DEFAULT_Y_TOL) * 1.2
 
 	local part = Instance.new("Part")
 	part.Name = "HB"
@@ -2458,7 +2529,1044 @@ ClientCtx.regCleanup(function()
 end)
 
 ClientCtx.Geometry = Geometry
+end
 
+do -- 04b_nav.lua
+-- ============================================================================
+-- FLUFFY (DEMON HUNTER) - 04b NAVIGATION
+-- PathfindingService walker with stuck recovery, plus the speed governor every
+-- CFrame-driven mover (glide, fly, speed, mission transit) must go through.
+--
+-- Evidence (Forest dump 20261222T102216Z, live PlaceVersion 1066):
+--   * Character/LaunchGuard only looks at AssemblyLinearVelocity (>600 st/s) and
+--     rolls the CFrame back, so velocity-zero CFrame stepping never trips it.
+--   * Server scripts are not in the dump. A server-side anti-cheat command
+--     ("anti-cheat": review / watch / show / dismiss server observations) and
+--     the ServerBoundingBoxShower / ServerLagShower scripts exist, so its
+--     rules are unknown. What it tolerates was measured (Physics.legalSpeed).
+--     The governor keeps the total speed under that and backs off when pulled.
+-- ============================================================================
+local ClientCtx = rawget(_G, "__ClientCtxNS")
+assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 04b_nav.lua")
+
+local PathfindingService = game:GetService("PathfindingService")
+local RunService  = ClientCtx.Services.RunService
+local Workspace   = ClientCtx.Services.Workspace
+local LocalPlayer = ClientCtx.Services.LocalPlayer
+local Cfg         = ClientCtx.Cfg
+local Physics     = ClientCtx.Physics
+
+local Nav = {
+	Corrections    = 0,
+	LastCorrection = 0,
+	Status         = "idle",
+}
+ClientCtx.Nav = Nav
+
+-- Same list LaunchGuard treats as "legitimately moved by the game".
+local FORCED_MOTION = { "UsingSkill", "PauseCharacter", "Hit", "Stun", "Ragdoll", "Grabbed", "KnockbackImmunity" }
+
+local AGENT = {
+	AgentRadius     = 2.2,
+	AgentHeight     = 5.5,
+	AgentCanJump    = true,
+	AgentCanClimb   = false,
+	WaypointSpacing = 7,
+	Costs           = { Water = 12 },
+}
+-- Dense trees leave gaps the normal agent does not fit through. Only used when it finds no route.
+local SLIM_AGENT = table.clone(AGENT)
+SLIM_AGENT.AgentRadius = 1
+SLIM_AGENT.AgentHeight = 5
+
+local MIN_CAP         = 14
+local BURST_COUNT     = 3
+local BURST_WINDOW    = 8
+local BURST_PAUSE     = 2.5
+local SINGLE_PAUSE    = 0.35
+local SNAP_TOLERANCE  = 6
+local RECOVER_EVERY   = 1.0
+local MAX_FRAME       = 0.05 -- a longer frame is not caught up, or one hitch becomes one big jump
+local STEP_MEMORY     = 0.15
+
+local gov = {
+	scale       = 1,
+	pausedUntil = 0,
+	recent      = {},
+	lastCmd     = nil,
+	stepPos     = nil, -- where the last step left us
+	stepAt      = 0,
+	cleanSince  = 0,
+	recoveredAt = 0,
+}
+
+-- ----------------------------------------------------------------------------
+-- Speed governor
+-- ----------------------------------------------------------------------------
+local function ceiling()
+	return math.clamp(tonumber(Cfg.speedCap) or Physics.legalSpeed, MIN_CAP, Physics.legalSpeed)
+end
+
+-- Highest st/s a CFrame mover may use right now. `requested` is the feature's own
+-- slider value; the governor clamps it to the global cap and the back-off scale.
+function Nav.speedCap(requested)
+	local want = tonumber(requested) or ceiling()
+	return math.max(MIN_CAP, math.min(want, ceiling()) * gov.scale)
+end
+
+-- Studs a mover may add this frame. Walking, a dash or knockback already moved us since the last step and the server
+-- only sees the sum, so that part is taken off.
+function Nav.stepBudget(hrp, dt, requested)
+	local now, pos = os.clock(), hrp.Position
+	local moved = gov.stepPos and now - gov.stepAt < STEP_MEMORY and (pos - gov.stepPos).Magnitude or 0
+	gov.stepPos, gov.stepAt = pos, now
+	return math.max(0, Nav.speedCap(requested) * math.min(dt, MAX_FRAME) - moved)
+end
+
+function Nav.isPaused()
+	return os.clock() < gov.pausedUntil
+end
+
+local function isForcedMotion(char, hrp)
+	if hrp.Anchored or hrp:FindFirstChild("__GrabAnchor") then return true end
+	for _, name in ipairs(FORCED_MOTION) do
+		if char:FindFirstChild(name) then return true end
+	end
+	return false
+end
+
+local function registerCorrection(dist)
+	local now = os.clock()
+	Nav.Corrections += 1
+	Nav.LastCorrection = now
+	Nav.LastCorrectionDist = dist
+
+	local recent = gov.recent
+	recent[#recent + 1] = now
+	while recent[1] and now - recent[1] > BURST_WINDOW do
+		table.remove(recent, 1)
+	end
+
+	gov.scale = math.max(MIN_CAP / ceiling(), gov.scale * 0.8)
+	gov.cleanSince = now
+	gov.recoveredAt = now
+
+	if #recent >= BURST_COUNT then
+		gov.pausedUntil = now + BURST_PAUSE
+		Nav.Status = "cooldown"
+	else
+		gov.pausedUntil = math.max(gov.pausedUntil, now + SINGLE_PAUSE)
+	end
+end
+
+-- Call right after writing hrp.CFrame so the next frame can tell whether the
+-- server accepted the position.
+function Nav.noteCommand(hrp)
+	gov.lastCmd = { pos = hrp.Position, at = os.clock() }
+	gov.stepPos, gov.stepAt = gov.lastCmd.pos, gov.lastCmd.at
+end
+
+-- A snap-back is the only client-visible sign of a server rejection: the root
+-- ends up far from where we put it, and no game state explains the move.
+local function audit(char, hrp)
+	local now = os.clock()
+	local cmd = gov.lastCmd
+	gov.lastCmd = nil
+	if cmd and now - cmd.at <= 0.25 and not isForcedMotion(char, hrp) then
+		local moved = (hrp.Position - cmd.pos).Magnitude
+		if moved > SNAP_TOLERANCE + Nav.speedCap() * (now - cmd.at) then
+			registerCorrection(moved)
+		end
+	end
+	if gov.scale < 1 and now - gov.cleanSince > BURST_WINDOW and now - gov.recoveredAt >= RECOVER_EVERY then
+		gov.recoveredAt = now
+		gov.scale = math.min(1, gov.scale + 0.05)
+	end
+end
+
+-- ----------------------------------------------------------------------------
+-- Raycast helpers
+-- ----------------------------------------------------------------------------
+local function rayParams()
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.RespectCanCollide = true
+	local ignore = {}
+	for _, name in ipairs({ "Live", "Thrown", "Heads" }) do
+		local folder = Workspace:FindFirstChild(name)
+		if folder then ignore[#ignore + 1] = folder end
+	end
+	if LocalPlayer.Character then ignore[#ignore + 1] = LocalPlayer.Character end
+	rp.FilterDescendantsInstances = ignore
+	return rp
+end
+
+-- Ground at a point far from us. Looking down from high up finds treetops and roofs, so start just above our own
+-- height and go higher only where that is inside a hill (a ray from inside terrain hits nothing).
+local GROUND_LOOK_HEIGHTS = { 15, 45, 90, 200 }
+local function groundNear(point, params)
+	for _, height in ipairs(GROUND_LOOK_HEIGHTS) do
+		local hit = Workspace:Raycast(point + Vector3.new(0, height, 0), Vector3.new(0, -height - 300, 0), params)
+		if hit then return hit.Position end
+	end
+	return nil
+end
+
+local function flatDist(a, b)
+	local dx, dz = a.X - b.X, a.Z - b.Z
+	return math.sqrt(dx * dx + dz * dz)
+end
+
+-- ----------------------------------------------------------------------------
+-- Steering and sprint
+-- Humanoid:Move after the control script gives a real MoveDirection, so the game's own sprint (animation, server
+-- Running state, WalkSpeed) works exactly as if the run key were held. MoveTo leaves MoveDirection at zero.
+-- ----------------------------------------------------------------------------
+local STEER_STEP = "DH_NavSteer"
+local STEER_HOLD = 0.25 -- seconds a direction stays valid without being refreshed
+
+local steer = { dir = Vector3.zero, at = 0, sprintKey = nil }
+
+local gameControls = nil
+task.spawn(function()
+	local ok, controls = pcall(function()
+		return require(ClientCtx.Services.ReplicatedStorage.Assets.Misc.PlayerScriptsAutoLoad.PlayerControls)
+	end)
+	if ok and type(controls) == "table" then gameControls = controls end
+end)
+
+local function holdSprint()
+	if not gameControls then return end
+	if not steer.sprintKey then
+		local setting = _G.Settings and _G.Settings["Toggle Sprint"]
+		local key = (setting and setting.Value) and "sprintToggled" or "sprintHeld"
+		if gameControls[key] then return end -- the player is sprinting already, leave it to them
+		steer.sprintKey = key
+	end
+	gameControls[steer.sprintKey] = true
+end
+
+local function releaseSprint()
+	if steer.sprintKey and gameControls then gameControls[steer.sprintKey] = false end
+	steer.sprintKey = nil
+end
+
+local function steerToward(from, to)
+	local flat = Vector3.new(to.X - from.X, 0, to.Z - from.Z)
+	if flat.Magnitude > 0.05 then steer.dir = flat.Unit end
+	steer.at = os.clock()
+end
+
+local function stepSteering()
+	if os.clock() - steer.at > STEER_HOLD then
+		releaseSprint()
+		return
+	end
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+	hum:Move(steer.dir, false)
+	holdSprint()
+end
+
+-- Adds what the travel speed asks for on top of the running speed, along the walked path.
+local function boostAlong(char, hum, hrp, target, dt, requested)
+	if Nav.isPaused() or isForcedMotion(char, hrp) or char:FindFirstChild("Blocking") then return end
+	local pos = hrp.Position
+	local flat = Vector3.new(target.X - pos.X, 0, target.Z - pos.Z)
+	local budget = Nav.stepBudget(hrp, dt, requested)
+	if budget <= 0 or flat.Magnitude < 0.05 then return end
+
+	local dir, params = flat.Unit, rayParams()
+	local step = math.min(budget, flat.Magnitude)
+	local wall = Workspace:Raycast(pos, dir * (step + 2), params)
+	if wall and wall.Normal.Y < 0.5 then step = math.min(step, math.max(0, wall.Distance - 2)) end
+
+	local nextPos = pos + dir * step
+	local floor = Workspace:Raycast(nextPos, Vector3.new(0, -6, 0), params)
+	local standY = floor and floor.Position.Y + hum.HipHeight + hrp.Size.Y * 0.5
+	if standY and standY > nextPos.Y then nextPos = Vector3.new(nextPos.X, standY, nextPos.Z) end
+	hrp.CFrame = hrp.CFrame + (nextPos - pos)
+	Nav.noteCommand(hrp)
+end
+
+-- ----------------------------------------------------------------------------
+-- Overground glide (fallback when no walkable path exists)
+-- Walks the CFrame toward `dest` at the governed speed, hugging the floor and
+-- stopping at walls. Returns arrived, remaining flat distance, and true when the
+-- destination is straight above or below (the glide cannot climb to it).
+-- ----------------------------------------------------------------------------
+local ARRIVE_HEIGHT = 9
+-- Stretches tried, longest first, when no path reaches the destination itself.
+local SEGMENT_MIN     = 60
+local SEGMENT_LENGTHS = { 160, 90, 45 }
+local SEGMENT_TURNS   = { 0, 35, -35, 70, -70 } -- degrees off the straight line
+
+function Nav.glideStep(hum, hrp, dest, dt, requested)
+	local pos = hrp.Position
+	local remaining = flatDist(pos, dest)
+	if remaining <= 2.5 then
+		local level = math.abs(pos.Y - dest.Y) < ARRIVE_HEIGHT
+		return level, remaining, not level
+	end
+	if Nav.isPaused() then return false, remaining end
+
+	local step = math.min(Nav.stepBudget(hrp, dt, requested), remaining)
+	local dir = Vector3.new(dest.X - pos.X, 0, dest.Z - pos.Z).Unit
+	local params = rayParams()
+
+	local wall = Workspace:Raycast(pos, dir * (step + 1.5), params)
+	if wall then step = math.max(0, wall.Distance - 1.5) end
+
+	local nextXZ = pos + dir * step
+	local floor = Workspace:Raycast(nextXZ + Vector3.new(0, 6, 0), Vector3.new(0, -60, 0), params)
+	local standY = hum.HipHeight + hrp.Size.Y * 0.5
+	local nextY = floor and (floor.Position.Y + standY) or pos.Y
+	nextY = math.clamp(nextY, pos.Y - step, pos.Y + step)
+
+	local nextPos = Vector3.new(nextXZ.X, nextY, nextXZ.Z)
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.AssemblyAngularVelocity = Vector3.zero
+	hrp.CFrame = CFrame.lookAt(nextPos, nextPos + dir)
+	Nav.noteCommand(hrp)
+	steerToward(pos, dest)
+	return false, remaining - step
+end
+
+-- ----------------------------------------------------------------------------
+-- Pathfinding walker
+-- ----------------------------------------------------------------------------
+local Walker = {}
+Walker.__index = Walker
+
+function Nav.newWalker(dest, opts)
+	opts = opts or {}
+	return setmetatable({
+		dest         = dest,
+		arriveRadius = opts.arriveRadius or 4,
+		maxReplans   = opts.maxReplans or 4,
+		state        = "idle", -- idle | planning | walking | arrived | failed
+		token        = 0,
+		index        = 1,
+		replans      = 0,
+		stuck        = 0,
+		retryAt      = 0,
+		failedAt     = 0,
+		reason       = nil,
+		waypoints    = nil,
+		needReplan   = false,
+		progressPos  = nil,
+		progressAt   = 0,
+		jumpedIndex  = nil,
+		blockedConn  = nil,
+	}, Walker)
+end
+
+function Walker:_dropBlocked()
+	if self.blockedConn then
+		self.blockedConn:Disconnect()
+		self.blockedConn = nil
+	end
+end
+
+function Walker:_fail(reason)
+	self.state = "failed"
+	self.reason = reason
+	self.failedAt = os.clock()
+	self:_dropBlocked()
+end
+
+function Walker:cancel()
+	self.token += 1
+	self:_dropBlocked()
+	if self.state ~= "arrived" then self.state = "idle" end
+end
+
+function Walker:_plan(from)
+	self.token += 1
+	local token = self.token
+	self.state = "planning"
+	self.needReplan = false
+	self:_dropBlocked()
+
+	task.spawn(function()
+		local function compute(goal, agent)
+			local candidate = PathfindingService:CreatePath(agent)
+			local computed = pcall(candidate.ComputeAsync, candidate, from, goal)
+			return computed, candidate
+		end
+		local ok, path
+		for _, agent in ipairs({ AGENT, SLIM_AGENT }) do
+			ok, path = compute(self.dest, agent)
+			if token ~= self.token or not ClientCtx.isAlive() then return end
+			if ok and path.Status == Enum.PathStatus.Success then break end
+		end
+
+		-- Far points are often not streamed in yet, so the whole route has no path. Walk a closer stretch of it
+		-- and plan again from there. Every stretch must end nearer the destination than any before it, so the
+		-- walk cannot circle.
+		self.partial = false
+		local remaining = flatDist(from, self.dest)
+		if (not ok or path.Status ~= Enum.PathStatus.Success) and remaining > SEGMENT_MIN then
+			local params = rayParams()
+			local heading = math.atan2(self.dest.Z - from.Z, self.dest.X - from.X)
+			for _, length in ipairs(SEGMENT_LENGTHS) do
+				for _, turn in ipairs(SEGMENT_TURNS) do
+					if length >= remaining then break end
+					local angle = heading + math.rad(turn)
+					local point = from + Vector3.new(math.cos(angle) * length, 0, math.sin(angle) * length)
+					local ground = groundNear(point, params)
+					local goal = ground and ground + Vector3.new(0, 3, 0)
+					if goal and flatDist(goal, self.dest) < (self.best or remaining) - 10 then
+						local stretchOk, stretch = compute(goal, AGENT)
+						if token ~= self.token or not ClientCtx.isAlive() then return end
+						if stretchOk and stretch.Status == Enum.PathStatus.Success then
+							ok, path, self.partial = true, stretch, true
+							self.best = flatDist(goal, self.dest)
+							break
+						end
+					end
+				end
+				if self.partial then break end
+			end
+		end
+
+		if not ok or path.Status ~= Enum.PathStatus.Success then
+			self.replans += 1
+			if self.replans > self.maxReplans then
+				self:_fail(ok and tostring(path.Status) or "compute error")
+			else
+				self.state = "idle"
+				self.retryAt = os.clock() + 0.6
+			end
+			return
+		end
+
+		self.waypoints = path:GetWaypoints()
+		self.index = 2 -- waypoint 1 is the start point
+		self.progressPos = nil
+		self.jumpedIndex = nil
+		self.state = "walking"
+		self.blockedConn = path.Blocked:Connect(function(blockedIndex)
+			if token == self.token and blockedIndex >= self.index then
+				self.needReplan = true
+			end
+		end)
+	end)
+end
+
+function Walker:step(char, hum, hrp, dt, speed)
+	local state = self.state
+	if state == "arrived" or state == "failed" or state == "planning" then return state end
+
+	local now = os.clock()
+	local pos = hrp.Position
+
+	if flatDist(pos, self.dest) <= self.arriveRadius and math.abs(pos.Y - self.dest.Y) < ARRIVE_HEIGHT then
+		self:cancel()
+		self.state = "arrived"
+		return "arrived"
+	end
+
+	if state == "idle" or self.needReplan then
+		if now >= self.retryAt then self:_plan(pos) end
+		return self.state
+	end
+
+	-- walking
+	local wps = self.waypoints
+	local wp = wps[self.index]
+	while wp and flatDist(pos, wp.Position) < 3.2 and math.abs(pos.Y - wp.Position.Y) < 6 do
+		self.index += 1
+		self.jumpedIndex = nil
+		self.progressPos = nil
+		wp = wps[self.index]
+	end
+	if not wp then
+		if self.partial then self.replans = 0 end -- a finished stretch is progress, not a failed attempt
+		self.needReplan = true
+		return "walking"
+	end
+
+	if wp.Action == Enum.PathWaypointAction.Jump and self.jumpedIndex ~= self.index then
+		self.jumpedIndex = self.index
+		hum.Jump = true
+	end
+	steerToward(pos, wp.Position)
+	boostAlong(char, hum, hrp, wp.Position, dt, speed)
+
+	if not self.progressPos or (pos - self.progressPos).Magnitude > 1.2 then
+		self.progressPos = pos
+		self.progressAt = now
+	elseif now - self.progressAt > 0.7 and not isForcedMotion(char, hrp) then
+		self.progressAt = now
+		self.stuck += 1
+		if self.stuck % 2 == 1 then
+			hum.Jump = true
+		else
+			self.replans += 1
+			self.needReplan = true
+			if self.replans > self.maxReplans then self:_fail("stuck") end
+		end
+	end
+	return self.state
+end
+
+-- ----------------------------------------------------------------------------
+-- Travel: one shared walker per destination; falls back to glideStep when the
+-- planner cannot reach the point (island, closed gate, unstreamed terrain).
+-- Returns arrived, status text.
+-- ----------------------------------------------------------------------------
+local FAILURE_MEMORY = 5
+
+function Nav.travel(char, hum, hrp, dest, dt, opts)
+	opts = opts or {}
+	local walker = Nav._walker
+	if not walker or (walker.dest - dest).Magnitude > (opts.retarget or 14) then
+		if walker then walker:cancel() end
+		walker = Nav.newWalker(dest, opts)
+		Nav._walker = walker
+	elseif walker.state == "failed" and os.clock() - walker.failedAt > FAILURE_MEMORY then
+		walker = Nav.newWalker(dest, opts)
+		Nav._walker = walker
+	elseif walker.state == "arrived" and flatDist(hrp.Position, dest) > walker.arriveRadius + 2 then
+		-- Knocked back, dashed away, or the target walked off after we arrived.
+		walker = Nav.newWalker(dest, opts)
+		Nav._walker = walker
+	end
+
+	if Nav.isPaused() then
+		Nav.Status = "cooldown"
+		return false, "cooldown"
+	end
+
+	if opts.hold and walker.state ~= "failed" then
+		steer.at = 0
+		walker.progressPos = nil -- standing on purpose is not being stuck
+		Nav._walkingAt = os.clock()
+		Nav.Status = "holding"
+		return false, "holding"
+	end
+
+	local speed = opts.speed or Cfg.farmTravelSpeed
+	if walker.state == "failed" then
+		local arrived, _, noClimb = Nav.glideStep(hum, hrp, dest, dt, speed)
+		Nav.Status = arrived and "arrived" or (noClimb and "no route" or "glide")
+		return arrived, Nav.Status
+	end
+
+	local state = walker:step(char, hum, hrp, dt, speed)
+	Nav.Status = state
+	Nav._walkingAt = os.clock()
+	return state == "arrived", state
+end
+
+-- True while the walker owns movement, planning included: with noclip still on, a character that waits for its
+-- route falls through the map. Farm noclip is released meanwhile.
+function Nav.isWalking()
+	local walker = Nav._walker
+	return walker ~= nil and walker.state ~= "failed" and walker.state ~= "arrived" and os.clock() - (Nav._walkingAt or 0) < 0.25
+end
+
+function Nav.stop()
+	local walker = Nav._walker
+	if walker then walker:cancel() end
+	Nav._walker = nil
+	steer.at = 0
+	Nav.Status = "idle"
+end
+
+function Nav.describe()
+	local walker = Nav._walker
+	if not walker then return "idle" end
+	if walker.state == "failed" then return "no path (" .. tostring(walker.reason) .. ")" end
+	return walker.state
+end
+
+function Nav.start()
+	if Nav.Running then return end
+	Nav.Running = true
+	ClientCtx.regConn(RunService.Heartbeat:Connect(function()
+		if not ClientCtx.isAlive() then return end
+		local char = LocalPlayer.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp then audit(char, hrp) end
+	end))
+	-- One step after the game's control script (Input priority), which would otherwise zero the direction.
+	RunService:BindToRenderStep(STEER_STEP, Enum.RenderPriority.Character.Value, stepSteering)
+	ClientCtx.regCleanup(function()
+		RunService:UnbindFromRenderStep(STEER_STEP)
+		releaseSprint()
+		Nav.stop()
+	end)
+end
+end
+
+do -- 04c_parry_calibration.lua
+-- ============================================================================
+-- FLUFFY (DEMON HUNTER) - 04c PARRY CALIBRATION
+-- The catalog stores one hit time per animation, measured once. The server is
+-- the judge, so any drift (weapon speed, patch, lag compensation) makes the
+-- press land early or late. This module learns the drift per animation from
+-- what the server actually did to us:
+--
+--   predict()  every frame the engine records when it expects a swing to land
+--   resolve()  damage taken / a parry or block spark marks when it really did
+--   offset()   median error per animation, added to the engine's remaining time
+--
+-- Residual = resolveTime - predictedHitTime. Both timestamps are seen on this
+-- client after the same one-way download delay, so ping cancels out and what
+-- is left is the catalog error. Samples are kept per PlaceVersion on disk.
+--
+-- It also learns how far an attack carries its attacker before it lands. A lunge
+-- starts from a standstill, so current speed says nothing about it in time:
+--
+--   watchLunge()   follows every swing nearby, whoever it is aimed at
+--   lungeAhead()   how much of the learned travel is still to come
+-- ============================================================================
+local ClientCtx = rawget(_G, "__ClientCtxNS")
+assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 04c_parry_calibration.lua")
+
+local HttpService = ClientCtx.Services.HttpService
+local LocalPlayer = ClientCtx.Services.LocalPlayer
+
+local Cal = {
+	Observed = 0,
+	Accepted = 0,
+	Rejected = 0,
+}
+ClientCtx.ParryCal = Cal
+
+local MATCH_WINDOW   = 0.35  -- how far a resolution may be from the prediction
+local AMBIGUITY_GAP = 0.10  -- two swings closer than this cannot be told apart
+local MAX_OFFSET    = 0.12
+local MIN_SAMPLES   = 3
+local PAIR_AGREE    = 0.05  -- two samples are enough when they agree this closely
+local RING_SIZE     = 9
+local LEDGER_TTL    = 1.5
+local SAVE_EVERY    = 30
+local LUNGE_WINDOW  = 0.45  -- travel is measured over this long before the hit
+local LUNGE_MIN_VIEW = 0.12 -- a swing seen later than this before its hit is not measured
+local LUNGE_MIN     = 2     -- studs; less is ordinary footwork
+local LUNGE_MAX     = 35    -- studs; more is a teleport
+local LUNGE_AGREE   = 3     -- studs two samples may differ by to count as a pair
+local SAVE_DIR      = "Fluffy"
+local SAVE_SUBDIR   = "Fluffy/demon-hunter"
+
+local ledger  = {} -- ["uid:animId#hit"] = { animId, expectedAt, seenAt }
+local samples = {} -- [animId] = { residual, ... } newest last
+local offsets = {} -- [animId] = seconds
+local travels = {} -- [animId] = { studs beyond what the starting speed explains, ... } newest last
+local lunges  = {} -- [animId] = studs
+local dirty, lastSaveAt = false, 0
+
+local function fileName()
+	return ("parry_cal_%d.json"):format(game.PlaceVersion)
+end
+
+local function canUseFiles()
+	return type(writefile) == "function" and type(readfile) == "function"
+		and type(isfile) == "function" and type(makefolder) == "function" and type(isfolder) == "function"
+end
+
+-- JSON files next to the calibration, also used by 04d_hit_learning
+function Cal.writeFile(name, data)
+	if not canUseFiles() then return end
+	pcall(function()
+		if not isfolder(SAVE_DIR) then makefolder(SAVE_DIR) end
+		if not isfolder(SAVE_SUBDIR) then makefolder(SAVE_SUBDIR) end
+		writefile(SAVE_SUBDIR .. "/" .. name, HttpService:JSONEncode(data))
+	end)
+end
+
+function Cal.readFile(name)
+	if not canUseFiles() then return nil end
+	local ok, data = pcall(function()
+		local path = SAVE_SUBDIR .. "/" .. name
+		return isfile(path) and HttpService:JSONDecode(readfile(path)) or nil
+	end)
+	return ok and type(data) == "table" and data or nil
+end
+
+local function median(list)
+	local copy = table.clone(list)
+	table.sort(copy)
+	local n = #copy
+	if n % 2 == 1 then return copy[(n + 1) // 2] end
+	return (copy[n // 2] + copy[n // 2 + 1]) * 0.5
+end
+
+local function rebuildOffset(animId)
+	local ring = samples[animId]
+	local agreeingPair = ring and #ring == 2 and math.abs(ring[1] - ring[2]) <= PAIR_AGREE
+	if not ring or (#ring < MIN_SAMPLES and not agreeingPair) then
+		offsets[animId] = nil
+		return
+	end
+	offsets[animId] = math.clamp(median(ring), -MAX_OFFSET, MAX_OFFSET)
+end
+
+local function rebuildLunge(animId)
+	local ring = travels[animId]
+	local agreeingPair = ring and #ring == 2 and math.abs(ring[1] - ring[2]) <= LUNGE_AGREE
+	local studs = ring and (#ring >= MIN_SAMPLES or agreeingPair) and median(ring) or 0
+	lunges[animId] = studs >= LUNGE_MIN and studs or nil
+end
+
+-- Residuals only mean something against the catalog time they were measured with,
+-- so the file key carries it and a corrected catalog entry drops its old samples.
+local function fileKey(animId)
+	local spec = ClientCtx.Catalogs and ClientCtx.Catalogs.ATTACKS[animId]
+	return ("%s@%.3f%s"):format(animId, spec and spec.hitAt or 0, spec and spec.release and "r" or "")
+end
+
+function Cal.offset(animId)
+	return offsets[animId] or 0
+end
+
+function Cal.learnedCount()
+	local n = 0
+	for _ in pairs(offsets) do n += 1 end
+	return n
+end
+
+function Cal.lungeStuds(animId)
+	return lunges[animId] or 0
+end
+
+function Cal.lungeCount()
+	local n = 0
+	for _ in pairs(lunges) do n += 1 end
+	return n
+end
+
+function Cal.forgetLunge(animId)
+	travels[animId], lunges[animId] = nil, nil
+	dirty = true
+end
+
+-- Call every frame for a swing in view. `view` is kept by the caller for this one hit; returns it, or nil when done.
+function Cal.watchLunge(view, animId, remaining, position, forward, velocity)
+	if not view then
+		if remaining > LUNGE_WINDOW or remaining < LUNGE_MIN_VIEW then return nil end
+		return { from = position, forward = forward, expected = velocity:Dot(forward) * remaining }
+	end
+	if remaining > 0 or view.done then return view end
+	view.done = true
+	local extra = (position - view.from):Dot(view.forward) - view.expected
+	if math.abs(extra) <= LUNGE_MAX then
+		local ring = travels[animId]
+		if not ring then
+			ring = {}
+			travels[animId] = ring
+		end
+		ring[#ring + 1] = extra
+		if #ring > RING_SIZE then table.remove(ring, 1) end
+		rebuildLunge(animId)
+		dirty = true
+	end
+	return view
+end
+
+-- Learned travel that has not happened yet and that the current speed does not already account for.
+function Cal.lungeAhead(view, animId, remaining, position, velocity)
+	local studs = lunges[animId]
+	if not studs or not view or view.done then return 0 end
+	local left = view.expected + studs - (position - view.from):Dot(view.forward)
+	return math.clamp(left - math.max(velocity:Dot(view.forward) * remaining, 0), 0, LUNGE_MAX)
+end
+
+-- Engine calls this each frame for every swing that has not been answered yet.
+function Cal.predict(key, animId, expectedAt, now)
+	local slot = ledger[key]
+	if slot then
+		slot.expectedAt = expectedAt
+		slot.seenAt = now
+	else
+		ledger[key] = { animId = animId, expectedAt = expectedAt, seenAt = now }
+	end
+end
+
+local function pruneLedger(now)
+	for key, slot in pairs(ledger) do
+		if now - slot.seenAt > LEDGER_TTL then ledger[key] = nil end
+	end
+end
+
+-- A server-side outcome reached us (damage, parry spark, block spark).
+function Cal.resolve(now)
+	pruneLedger(now)
+	Cal.Observed += 1
+
+	local best, bestGap, second = nil, math.huge, math.huge
+	for _, slot in pairs(ledger) do
+		local gap = math.abs(now - slot.expectedAt)
+		if gap < bestGap then
+			best, second, bestGap = slot, bestGap, gap
+		elseif gap < second then
+			second = gap
+		end
+	end
+
+	-- Unrelated damage, or two swings too close together to attribute.
+	local ambiguous = second <= MATCH_WINDOW and (second - bestGap) < AMBIGUITY_GAP
+	if not best or bestGap > MATCH_WINDOW or ambiguous then
+		Cal.Rejected += 1
+		return
+	end
+
+	local ring = samples[best.animId]
+	if not ring then
+		ring = {}
+		samples[best.animId] = ring
+	end
+	ring[#ring + 1] = now - best.expectedAt
+	if #ring > RING_SIZE then table.remove(ring, 1) end
+	rebuildOffset(best.animId)
+
+	-- One swing answers one outcome.
+	for key, slot in pairs(ledger) do
+		if slot == best then ledger[key] = nil end
+	end
+	Cal.Accepted += 1
+	dirty = true
+end
+
+function Cal.reset()
+	table.clear(ledger)
+	table.clear(samples)
+	table.clear(offsets)
+	table.clear(travels)
+	table.clear(lunges)
+	Cal.Observed, Cal.Accepted, Cal.Rejected = 0, 0, 0
+	dirty = true
+end
+
+function Cal.save()
+	if not dirty then return end
+	dirty = false
+	lastSaveAt = os.clock()
+	local keyed = {}
+	for animId, ring in pairs(samples) do keyed[fileKey(animId)] = ring end
+	for animId, ring in pairs(travels) do keyed["lunge:" .. fileKey(animId)] = ring end
+	Cal.writeFile(fileName(), keyed)
+end
+
+local function numbersWithin(list, limit)
+	local clean = {}
+	for _, v in ipairs(type(list) == "table" and list or {}) do
+		if type(v) == "number" and math.abs(v) <= limit then clean[#clean + 1] = v end
+	end
+	return clean
+end
+
+local function load()
+	for key, ring in pairs(Cal.readFile(fileName()) or {}) do
+		local animId = tostring(key):match("^(%d+)@")
+		if animId and key == fileKey(animId) then
+			samples[animId] = numbersWithin(ring, MATCH_WINDOW)
+			rebuildOffset(animId)
+		end
+		local lungeId = tostring(key):match("^lunge:(%d+)@")
+		if lungeId and key == "lunge:" .. fileKey(lungeId) then
+			travels[lungeId] = numbersWithin(ring, LUNGE_MAX)
+			rebuildLunge(lungeId)
+		end
+	end
+end
+
+local function watchHumanoid(char)
+	local hum = char:WaitForChild("Humanoid", 5)
+	if not hum or not ClientCtx.isAlive() then return end
+	local last = hum.Health
+	ClientCtx.regConn(hum.HealthChanged:Connect(function(health)
+		if health < last and ClientCtx.isAlive() then
+			Cal.resolve(os.clock())
+			ClientCtx.HitLearn.hitLanded(char)
+		end
+		last = health
+	end))
+end
+
+function Cal.start()
+	if Cal.Running then return end
+	Cal.Running = true
+	load()
+
+	if LocalPlayer.Character then task.spawn(watchHumanoid, LocalPlayer.Character) end
+	ClientCtx.regConn(LocalPlayer.CharacterAdded:Connect(function(char)
+		task.spawn(watchHumanoid, char)
+	end))
+
+	ClientCtx.regConn(game:GetService("RunService").Heartbeat:Connect(function()
+		if dirty and os.clock() - lastSaveAt >= SAVE_EVERY then Cal.save() end
+	end))
+	ClientCtx.regCleanup(Cal.save)
+end
+end
+
+do -- 04d_hit_learning.lua
+-- ============================================================================
+-- FLUFFY (DEMON HUNTER) - 04d HIT LEARNING
+-- Weapon swings in the catalog were measured, but most breathing and demon art
+-- times are estimates ("Dashing Draw" was 0.27 s off). The fights around us show
+-- the real ones: whenever anybody takes damage or parries, the animation position
+-- of the one attacker in reach is where that attack hits.
+--
+--   watch()      an attack animation started, whoever plays it
+--   hitLanded()  somebody was damaged, parried or blocked
+--   hits()       learned hit positions, earliest first; nil until enough agree
+--
+-- An attack that hits several times forms several clusters. Samples are kept per
+-- PlaceVersion on disk.
+-- ============================================================================
+local ClientCtx = rawget(_G, "__ClientCtxNS")
+assert(type(ClientCtx) == "table" and ClientCtx.ParryCal, "[DH_AP] 04c_parry_calibration.lua must load before 04d_hit_learning.lua")
+
+local Cal = ClientCtx.ParryCal
+
+local Learn = {
+	Accepted = 0,
+	Rejected = 0,
+}
+ClientCtx.HitLearn = Learn
+
+local EARLIEST      = 0.08 -- a hit this soon belongs to the attack before
+local REACH_SLACK   = 8    -- studs added to the reach when looking for the attacker
+local SAME_HIT      = 0.06 -- damage and spark of one hit arrive this close together
+local CLUSTER_HALF  = 0.05 -- samples of one hit lie within this of each other
+local MIN_AGREE     = 3
+local MIN_SHARE     = 0.25 -- of all samples; fewer is somebody else's damage
+local MAX_HITS      = 6
+local RING_SIZE     = 24
+local SAVE_EVERY    = 30
+
+local swings  = {} -- [track] = { model, animId, spec, startedAt, lastHitAt }
+local samples = {} -- [animId] = { track position, ... } newest last
+local learned = {} -- [animId] = { track position, ... } ascending
+local dirty, lastSaveAt = false, 0
+
+local function fileName()
+	return ("hit_times_%d.json"):format(game.PlaceVersion)
+end
+
+-- Repeatedly takes the densest group of samples until none is dense enough.
+local function findHits(ring)
+	local rest = table.clone(ring)
+	table.sort(rest)
+	local need = math.max(MIN_AGREE, #ring * MIN_SHARE)
+	local found = {}
+	while #found < MAX_HITS do
+		local bestFrom, bestCount = 0, 0
+		for i = 1, #rest do
+			local j = i
+			while rest[j + 1] and rest[j + 1] - rest[i] <= CLUSTER_HALF * 2 do j += 1 end
+			if j - i + 1 > bestCount then bestFrom, bestCount = i, j - i + 1 end
+		end
+		if bestCount < need then break end
+		local center = rest[bestFrom + bestCount // 2]
+		found[#found + 1] = center
+		local left = {}
+		for _, v in ipairs(rest) do
+			if math.abs(v - center) > CLUSTER_HALF * 2 then left[#left + 1] = v end
+		end
+		rest = left
+	end
+	table.sort(found)
+	return #found > 0 and found or nil
+end
+
+function Learn.hits(animId)
+	return learned[animId]
+end
+
+function Learn.learnedCount()
+	local n = 0
+	for _ in pairs(learned) do n += 1 end
+	return n
+end
+
+function Learn.addSample(animId, position)
+	local ring = samples[animId]
+	if not ring then
+		ring = {}
+		samples[animId] = ring
+	end
+	ring[#ring + 1] = position
+	if #ring > RING_SIZE then table.remove(ring, 1) end
+	learned[animId] = findHits(ring)
+	Learn.Accepted += 1
+	dirty = true
+end
+
+function Learn.watch(model, track, animId, spec)
+	-- NPC swings change speed in the middle and are measured to a few ms already; listed hits (the roar) are
+	-- chosen for how the engine answers them
+	if spec.release or spec.multiHits then return end
+	swings[track] = { model = model, animId = animId, spec = spec, startedAt = os.clock(), lastHitAt = 0 }
+end
+
+function Learn.hitLanded(victim)
+	local victimRoot = victim and victim:FindFirstChild("HumanoidRootPart")
+	if not victimRoot then return end
+	local now = os.clock()
+	local attacker
+	for track, swing in pairs(swings) do
+		local root = track.IsPlaying and swing.model.Parent and swing.model:FindFirstChild("HumanoidRootPart")
+		if not root then
+			swings[track] = nil
+		elseif swing.model ~= victim and track.TimePosition >= EARLIEST
+			and (root.Position - victimRoot.Position).Magnitude <= (swing.spec.reach or 12) + REACH_SLACK then
+			if attacker and attacker.model ~= swing.model then
+				Learn.Rejected += 1 -- two attackers in reach: no telling whose hit it was
+				return
+			end
+			if not attacker or swing.startedAt > attacker.startedAt then
+				attacker = swing
+				attacker.position = track.TimePosition
+			end
+		end
+	end
+	if not attacker or now - attacker.lastHitAt < SAME_HIT then return end
+	attacker.lastHitAt = now
+	Learn.addSample(attacker.animId, attacker.position)
+end
+
+function Learn.reset()
+	table.clear(samples)
+	table.clear(learned)
+	Learn.Accepted, Learn.Rejected = 0, 0
+	dirty = true
+end
+
+function Learn.save()
+	if not dirty then return end
+	dirty = false
+	lastSaveAt = os.clock()
+	Cal.writeFile(fileName(), samples)
+end
+
+function Learn.start()
+	if Learn.Running then return end
+	Learn.Running = true
+	for animId, ring in pairs(Cal.readFile(fileName()) or {}) do
+		local clean = {}
+		for _, v in ipairs(type(ring) == "table" and ring or {}) do
+			if type(v) == "number" and v >= EARLIEST then clean[#clean + 1] = v end
+		end
+		if #clean > 0 then
+			samples[tostring(animId)] = clean
+			learned[tostring(animId)] = findHits(clean)
+		end
+	end
+	ClientCtx.regConn(game:GetService("RunService").Heartbeat:Connect(function()
+		if dirty and os.clock() - lastSaveAt >= SAVE_EVERY then Learn.save() end
+	end))
+	ClientCtx.regCleanup(Learn.save)
+end
+end
+
+do -- 05_parry_engine.lua
 -- ============================================================================
 -- FLUFFY (DEMON HUNTER) — 05 DUAL-CHANNEL AUTO-PARRY ENGINE
 -- Channel A: Multi-Animator AnimationTrack scheduler (T0 anchor, DidLoop, multiHits)
@@ -2468,11 +3576,19 @@ local ClientCtx = rawget(_G, "__ClientCtxNS")
 assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 05_parry_engine.lua")
 
 local RunService  = ClientCtx.Services.RunService
-local HttpService = ClientCtx.Services.HttpService
 local LocalPlayer = ClientCtx.Services.LocalPlayer
 local Adapter     = ClientCtx.Adapter
 local Catalogs    = ClientCtx.Catalogs
 local Geometry    = ClientCtx.Geometry
+local Cal         = ClientCtx.ParryCal
+local HitLearn    = ClientCtx.HitLearn
+
+-- Only swings this close can hurt us, so only they are worth learning from.
+local CAL_RANGE = 40
+local THREAT_MARGIN = 6 -- studs beyond an attack's reach that still count as threatened
+local FEINT_REPEAT = 0.6 -- seconds one feint is trusted to have ended our swing
+local TOO_LATE_SHARE = 0.7 -- of the round trip; a second press with less time left comes after the hit
+local MIN_HIT_DAMAGE = 3 -- less is bleeding or poison, not a hit
 
 local Engine = {
 	Running           = false,
@@ -2508,6 +3624,7 @@ local Engine = {
 	_blockReleaseAt   = 0,
 	_emaLagDt         = 0.016,
 	_lastDefenseAt    = 0,
+	_threatUntil      = 0, -- when the last attack that can reach us lands
 	_lastDefenseKind  = "",
 	_hbConn           = nil,
 }
@@ -2556,18 +3673,6 @@ function Engine.getRecentEvents(n)
 		if T.buf[idx] then out[#out + 1] = T.buf[idx] end
 	end
 	return out
-end
-
-function Engine.exportTelemetryJson()
-	return HttpService:JSONEncode({
-		version = ClientCtx.Version,
-		placeId = game.PlaceId,
-		placeVersion = game.PlaceVersion,
-		pingMs = math.floor(ClientCtx.getPingSec() * 1000),
-		stats = Engine.Stats,
-		misses = Engine.MissLog,
-		events = Engine.getRecentEvents(128),
-	})
 end
 
 function Engine.exportForensicReport()
@@ -2644,7 +3749,7 @@ function Engine.chooseAction(spec, defState, cfg)
 		return nil
 	end
 	if defState.isParrying or defState.isDodging then
-		return nil -- already protected by active server frames!
+		return nil -- already protected
 	end
 
 	local wantDodge = (spec.resp == "dodge")
@@ -2662,19 +3767,33 @@ function Engine.chooseAction(spec, defState, cfg)
 		return nil
 	end
 
-	-- Standard parryable threat: Parry -> Dodge -> Block
+	-- Parryable threat: Parry -> Block -> Dodge. The dash has the longest cooldown and is the only answer to an
+	-- unblockable that may not be visible yet, so an ordinary hit spends it last (parry lab mutant "last dodge not
+	-- kept for the unblockable"). Low posture is the exception: a block could break the guard, so dash first.
+	local postureOk = (not cfg.avoidGuardbreak) or (defState.posturePct > cfg.lowPosturePct)
+	-- A guard that is already up answers this hit; the caller extends its hold. Spending the dash here is what
+	-- the live SiL test caught: the second swing of a pair was dodged while the first parry's guard was still held.
+	if defState.isBlocking and spec.blockable ~= false and postureOk then
+		return nil
+	end
 	if defState.canParry then
 		return "parry"
+	end
+	local canBlock = cfg.blockFallback and spec.blockable ~= false and defState.canBlock
+	if canBlock and postureOk then
+		return "block"
 	end
 	if defState.canDodge then
 		return "dodge"
 	end
-	if cfg.blockFallback and spec.blockable ~= false and defState.canBlock then
-		if (not cfg.avoidGuardbreak) or (defState.posturePct > cfg.lowPosturePct) then
-			return "block"
-		end
-	end
 	return nil
+end
+
+-- chooseAction returns nil while our own guard is up: keep that guard raised until the hit has landed.
+local function keepGuard(spec, rem)
+	if Adapter.blockDesired and spec.blockable ~= false and not spec.guardbreak then
+		Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, os.clock() + math.max(rem, 0) + 0.12)
+	end
 end
 
 -- Computes total lead time (seconds before impact when input must be sent)
@@ -2684,12 +3803,21 @@ function Engine.computeLeadSec(actionKind, isSwinging, isLocalDummy, hasFeintCD)
 	local cfg = ClientCtx.Cfg
 	local base = (actionKind == "dodge") and cfg.dodgeLeadBase or cfg.parryLeadBase
 	local rtt = ClientCtx.getPingSec()
-	local scale = isLocalDummy and (cfg.silDummyPingScale or 0.62) or (cfg.pingCompScale or 0.85)
+	local scale = isLocalDummy and (cfg.silDummyPingScale or 0.62) or (cfg.pingCompScale or 1)
 	local pingComp = math.min(rtt * scale, cfg.maxPingComp or 0.42)
 	local lagComp = math.clamp(Engine._emaLagDt * 1.25, 0.01, 0.08)
 	local bias = (tonumber(cfg.leadBiasMs) or 0) / 1000
 	local feintExtra = (isSwinging and cfg.feintOwnSwing and (not hasFeintCD)) and (ClientCtx.Physics.feintBlockGap or 0.14) or 0
 	return math.clamp(base + pingComp + lagComp + bias + feintExtra, 0.05, 0.72)
+end
+
+-- Ends our own swing as soon as an attack that can reach us starts. Feinting only when the parry is already due was
+-- too late: the server then took the guard up to 350 ms after the press instead of about 80.
+local function feintEarly(name)
+	Engine._feintBusy = true
+	Engine.Stats.feintsTriggered += 1
+	Engine.recordEvent({ kind = "FEINT_EARLY", name = name, remMs = 0 })
+	Adapter.tapFeintAsync(function() Engine._feintBusy = false end)
 end
 
 -- Executes a defensive action (handles 2-layer mid-swing Feint, FeintCD fallback, and dynamic block hold)
@@ -2699,7 +3827,7 @@ local function executeDefense(actionKind, threatName, remSec, threatOrigin, anim
 	local def = Adapter.getDefenseState()
 	if not def.alive or def.isStunned then return false end
 
-	-- Smart Mid-Swing handling: if swinging AND FeintCD is active, never waste a blocked Parry mid-swing!
+	-- Mid-swing with the feint on cooldown a parry would be blocked by the server
 	if cfg.feintOwnSwing and def.isSwinging and def.hasFeintCD then
 		if def.canDodge then
 			local okD, dir = Adapter.fireDodge(threatOrigin)
@@ -2750,11 +3878,12 @@ local function executeDefense(actionKind, threatName, remSec, threatOrigin, anim
 			end)
 			return true
 		end
-		-- Otherwise animFX is already 0 (swing ended) -> fall through to immediate Parry with zero 140ms delay!
+		-- Otherwise the swing is over: parry without waiting
 	end
 
 	-- 2-layer mid-swing Feint before Block/Dodge (only when FeintCD is NOT active!)
-	if cfg.feintOwnSwing and def.isSwinging and (not def.hasFeintCD) and (not Engine._feintBusy) then
+	if cfg.feintOwnSwing and def.isSwinging and (not def.hasFeintCD) and (not Engine._feintBusy)
+		and now - Adapter.lastFeintSendAt > FEINT_REPEAT then
 		Engine._feintBusy = true
 		Engine.Stats.feintsTriggered += 1
 		Engine.recordEvent({
@@ -2843,10 +3972,10 @@ end
 -- ============================================================================
 local function registerTrack(model, uid, track)
 	if not track or not model or not model.Parent then return end
-	if not Adapter.isHostile(model) then return end
-
 	local animId = extractAnimId(track)
 	if not animId or animId == "0" then return end
+	if Catalogs.ATTACKS[animId] then HitLearn.watch(model, track, animId, Catalogs.ATTACKS[animId]) end
+	if not Adapter.isHostile(model) then return end
 
 	-- O(1) Counter Stance check
 	local counterSpec = Catalogs.COUNTER_STANCES[animId]
@@ -2871,7 +4000,8 @@ local function registerTrack(model, uid, track)
 	local now = os.clock()
 	local spd = math.max(track.Speed or 1, 0.05)
 	local tp = track.TimePosition or 0
-	local hits = spec.multiHits or { spec.hitAt }
+	local learned = HitLearn.hits(animId)
+	local hits = learned or spec.multiHits or { spec.hitAt }
 
 	local entry = {
 		key       = key,
@@ -2881,19 +4011,24 @@ local function registerTrack(model, uid, track)
 		animId    = animId,
 		spec      = spec,
 		hits      = hits,
+		learned   = learned ~= nil,
 		fired     = {}, -- [hitIdx] = true
+		held      = {}, -- [hitIdx] = true while our guard was already up for another hit
+		lunges    = {}, -- [hitIdx] = Cal.watchLunge view
 		t0        = now - (tp / spd),
 		lastSpd   = spd,
 		loopCount = 0,
 		conns     = {},
 	}
 
-	-- Re-anchor cleanly on DidLoop for looping boss/barrage attacks
+	-- Looping attacks start over on DidLoop
 	local okLoop, loopSig = pcall(function() return track.DidLoop end)
 	if okLoop and loopSig then
 		entry.conns[#entry.conns + 1] = loopSig:Connect(function()
 			entry.loopCount += 1
 			table.clear(entry.fired)
+			table.clear(entry.held)
+			table.clear(entry.lunges)
 			local s = math.max(track.Speed or 1, 0.05)
 			entry.t0 = os.clock() - ((track.TimePosition or 0) / s)
 			entry.lastSpd = s
@@ -2963,6 +4098,15 @@ local function bindModel(model)
 
 	local rec = { model = model, conns = {}, animators = {} }
 	Engine._boundModels[uid] = rec
+	task.spawn(function()
+		local hum = model:WaitForChild("Humanoid", 5)
+		if not hum or not hum:IsA("Humanoid") or Engine._boundModels[uid] ~= rec then return end
+		local last = hum.Health
+		rec.conns[#rec.conns + 1] = hum.HealthChanged:Connect(function(health)
+			if last - health >= MIN_HIT_DAMAGE then HitLearn.hitLanded(model) end
+			last = health
+		end)
+	end)
 
 	-- Scan ALL existing Animators & AnimationControllers (handles multi-animator boss rigs!)
 	for _, desc in ipairs(model:GetDescendants()) do
@@ -3012,7 +4156,7 @@ local function handleVisualPacket(source, name, data)
 
 	-- Special remote: UpdateBallPos(owner, pos) for Wind-ball tracking
 	if source == "UpdateBallPos" then
-		local owner, pos = name, data
+		local owner, pos = Adapter.resolveObjects(name), data
 		if typeof(owner) == "Instance" and owner ~= myChar and typeof(pos) == "Vector3" then
 			local now = os.clock()
 			local prev = Engine._windBalls[owner]
@@ -3035,22 +4179,25 @@ local function handleVisualPacket(source, name, data)
 	end
 
 	local rawName = tostring(name)
-	-- Normalize spaces -> hyphens so Roblox module names ("Parry Effect", "Flame Call", "Full AOE Spin") match hyphenated catalog keys!
+	-- Module names use spaces, catalog keys use hyphens
 	local pspec = Catalogs.PACKETS[rawName] or Catalogs.PACKETS[rawName:gsub(" ", "-")]
 	if not pspec then return end
-	if type(data) ~= "table" then data = {} end
+	data = type(data) == "table" and Adapter.resolveObjects(data) or {}
 
 	-- 1. Real Server Outcome Oracles
 	if pspec.kind == "oracle_parry" then
 		local targetChar = data.character or data.Character or data.target
 		local st = tostring(data.state or data.State or "")
+		if typeof(targetChar) == "Instance" then HitLearn.hitLanded(targetChar) end
 		if targetChar == myChar then
+			-- Only a confirmation: the guard can stay up after a spark, so its state comes from the character itself
 			if st == "Parry" or st == "" then
 				Engine.Stats.oracleParrySparks += 1
-				Adapter.onServerParrySuccess()
+				Cal.resolve(os.clock())
 				Engine.recordEvent({ kind = "ORACLE_PARRY_SPARK", name = Engine.Stats.lastThreatName, remMs = 0, note = "state=" .. st })
 			elseif st == "Block" or st == "BlockWeapon" then
 				Engine.Stats.oracleBlockSparks += 1
+				Cal.resolve(os.clock())
 				Engine.recordEvent({ kind = "ORACLE_BLOCK_SPARK", name = Engine.Stats.lastThreatName, remMs = 0, note = "state=" .. st })
 			end
 		end
@@ -3153,7 +4300,7 @@ local function handleVisualPacket(source, name, data)
 		return
 	end
 
-	-- 4. HeelCrush multi-ring ground eruptions (verified from LocalEffectModules/HeelCrush.luau)
+	-- 4. HeelCrush rings (HeelCrush.luau)
 	if pspec.kind == "heel_rings" then
 		local positions = data.positions
 		local speed = tonumber(data.speed) or 0.25
@@ -3255,7 +4402,7 @@ local function handleVisualPacket(source, name, data)
 		return
 	end
 
-	-- 8. Enmu Monster Boss exact server VFX timeline (verified from EnmuBoss.luau)
+	-- 8. Enmu's monster form (EnmuBoss.luau)
 	if pspec.kind == "enmu_boss" then
 		local act = data.action
 		local pos = typeof(data.position) == "Vector3" and data.position
@@ -3278,6 +4425,35 @@ end
 -- ============================================================================
 -- MAIN HEARTBEAT EVALUATION LOOP (UNIFIED CHANNEL A + CHANNEL B)
 -- ============================================================================
+-- Glide, fly, speed and some lunges move a character by CFrame with zero physics velocity, so the engine could not
+-- see anyone entering a hitbox. Measure the horizontal speed from the position; a respawn or teleport is no speed.
+local TELEPORT_SPEED = 250
+local motions = setmetatable({}, { __mode = "k" }) -- [root part] = { pos, at, vel }
+
+local function measureVelocity(root, now)
+	local pos, physics = root.Position, root.AssemblyLinearVelocity
+	local m = motions[root]
+	if not m or now - m.at > 0.2 then
+		motions[root] = { pos = pos, at = now, vel = physics }
+		return physics
+	end
+	local elapsed = now - m.at
+	if elapsed < 0.004 then return m.vel end
+	local moved = Vector3.new(pos.X - m.pos.X, 0, pos.Z - m.pos.Z) / elapsed
+	if moved.Magnitude < TELEPORT_SPEED then
+		local flat = Vector3.new(m.vel.X, 0, m.vel.Z):Lerp(moved, 0.5)
+		m.vel = Vector3.new(flat.X, physics.Y, flat.Z)
+	end
+	m.pos, m.at = pos, now
+	return m.vel
+end
+
+-- Replicated physics velocity is smoother than positions, so an attacker is only measured when it has none.
+local function attackerVelocity(root, now)
+	local measured, physics = measureVelocity(root, now), root.AssemblyLinearVelocity
+	return physics.Magnitude > 1 and physics or measured
+end
+
 local function stepEngine(dt)
 	if not ClientCtx.isAlive() then return end
 
@@ -3300,7 +4476,7 @@ local function stepEngine(dt)
 	local myChar, myHrp, myHum = Adapter.getLocalCharacter()
 	if not myChar then return end
 	local myPos = myHrp.Position
-	local myVel = myHrp.AssemblyLinearVelocity
+	local myVel = measureVelocity(myHrp, now)
 	local defState = Adapter.getDefenseState()
 	local cfg = ClientCtx.Cfg
 
@@ -3336,27 +4512,59 @@ local function stepEngine(dt)
 					if trLen > 0 then
 						local spec = entry.spec
 						local reachMult = spec.weaponScale and Adapter.resolveWeaponReachMult(model) or 1.0
-						local originVel = hrp.AssemblyLinearVelocity
+						local originVel = attackerVelocity(hrp, now)
+						local look = hrp.CFrame.LookVector
+						local forward = Vector3.new(look.X, 0, look.Z)
+						forward = forward.Magnitude > 0.01 and forward.Unit or Vector3.zAxis
 
 						for hitIdx, hitAt in ipairs(entry.hits) do
+							-- Watched even after we answered it, because the swing still teaches us its travel
+							local untilHit = Geometry.computeTrackRemainingSec(tp, hitAt, spd, spec.release)
+							if untilHit then
+								entry.lunges[hitIdx] = Cal.watchLunge(entry.lunges[hitIdx], entry.animId, untilHit, hrp.Position, forward, originVel)
+							end
 							if not entry.fired[hitIdx] then
-								local rem = Geometry.computeTrackRemainingSec(tp, hitAt, spd, spec.len)
+								local rem = untilHit
 								if rem ~= nil then
+									local lunge = Cal.lungeAhead(entry.lunges[hitIdx], entry.animId, rem, hrp.Position, originVel)
 									-- Also cross-check against T0 anchor to eliminate replication jitter
-									local remT0 = (entry.t0 + (hitAt / math.max(spd, 0.05))) - now
-									rem = math.min(rem, remT0 + 0.02)
+									local remT0 = Geometry.computeTrackRemainingSec(
+										(now - entry.t0) * math.max(spd, 0.05), hitAt, spd, spec.release)
+									if remT0 then rem = math.min(rem, remT0 + 0.02) end
+
+									-- Offsets were measured against the catalog time, so they do not apply to a learned one.
+									if not entry.learned then
+										if distNow <= CAL_RANGE then
+											Cal.predict(key .. "#" .. hitIdx, entry.animId, now + rem, now)
+										end
+										rem += Cal.offset(entry.animId)
+									end
+									if rem < 1.5 and distNow <= (spec.reach or 11.5) * reachMult + lunge + THREAT_MARGIN then
+										Engine._threatUntil = math.max(Engine._threatUntil, now + rem)
+										if cfg.feintOwnSwing and rem > 0.1 and defState.isSwinging and not defState.hasFeintCD
+											and not Engine._feintBusy and now - Adapter.lastFeintSendAt > FEINT_REPEAT then
+											feintEarly(spec.name)
+										end
+									end
 
 									local actionKind = Engine.chooseAction(spec, defState, cfg)
 									local isDummy = ClientCtx.SiLMode and (model:GetAttribute("__DH_SIL_DUMMY") == true)
 									local lead = Engine.computeLeadSec(actionKind or "parry", defState.isSwinging, isDummy, defState.hasFeintCD)
 
-									if rem <= lead and rem >= -0.06 then
+									-- A second press that reaches the server after the hit only locks the guard for 0.9 s
+									if entry.held[hitIdx] and defState.canParry and rem < ClientCtx.getPingSec() * TOO_LATE_SHARE then
+										entry.fired[hitIdx] = true
+									elseif rem <= lead and rem >= -0.06 then
 										-- Predict positions at impact if enabled
 										local evalCF, evalMyPos = hrp.CFrame, myPos
 										if cfg.useVelPrediction and rem > 0 then
 											evalCF, evalMyPos = Geometry.predictPositions(hrp.CFrame, originVel, myPos, myVel, rem)
 										end
-										local inHb, _, reason = Geometry.evalHitbox(spec, evalCF, evalMyPos, cfg.rangePad, reachMult)
+										local inHb = Geometry.evalHitbox(spec, evalCF, evalMyPos, cfg.rangePad, reachMult, lunge)
+										if not inHb then
+											local serverCF, serverPos = Geometry.serverPositions(hrp.CFrame, originVel, myPos, myVel, rem, ClientCtx.getPingSec())
+											inHb = Geometry.evalHitbox(spec, serverCF, serverPos, cfg.rangePad, reachMult, lunge)
+										end
 										if inHb then
 											Geometry.drawDebugHitbox(spec, evalCF, cfg.rangePad, reachMult,
 												(actionKind == "dodge") and Color3.fromRGB(255, 190, 40) or Color3.fromRGB(255, 70, 70), 0.30)
@@ -3370,9 +4578,10 @@ local function stepEngine(dt)
 													onFire     = function() entry.fired[hitIdx] = true end,
 												}
 											elseif (not actionKind) and Adapter.blockDesired and spec.blockable ~= false and (not spec.guardbreak) then
-												-- Extend active hold for rapid multi-hit / 2v1 follow-up!
-												Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, now + 0.24)
-												entry.fired[hitIdx] = true
+												-- Our guard is up for another hit. Hold it, but keep this one open: the server drops the
+												-- guard as soon as the other hit is parried, and then this one needs a press of its own.
+												keepGuard(spec, rem)
+												entry.held[hitIdx] = true
 											end
 										end
 									elseif rem < -0.06 then
@@ -3415,7 +4624,9 @@ local function stepEngine(dt)
 					local pspec = { name = p.label, resp = p.resp, blockable = true }
 					local actionKind = Engine.chooseAction(pspec, defState, cfg)
 					local lead = Engine.computeLeadSec(actionKind or "parry")
-					if tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
+					if tEnter <= lead and not actionKind then
+						keepGuard(pspec, tEnter)
+					elseif tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
 						bestCandidate = {
 							rem        = tEnter,
 							actionKind = actionKind,
@@ -3442,7 +4653,9 @@ local function stepEngine(dt)
 				local pspec = { name = "Wind Ball", resp = "parry", blockable = true }
 				local actionKind = Engine.chooseAction(pspec, defState, cfg)
 				local lead = Engine.computeLeadSec(actionKind or "parry")
-				if tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
+				if tEnter <= lead and not actionKind then
+					keepGuard(pspec, tEnter)
+				elseif tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
 					bestCandidate = {
 						rem        = tEnter,
 						actionKind = actionKind,
@@ -3470,7 +4683,9 @@ local function stepEngine(dt)
 				if willHit and tEnter ~= nil then
 					local actionKind = Engine.chooseAction(pkt.spec, defState, cfg)
 					local lead = Engine.computeLeadSec(actionKind or "parry")
-					if tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
+					if tEnter <= lead and not actionKind then
+						keepGuard(pkt.spec, tEnter)
+					elseif tEnter <= lead and actionKind and ((not bestCandidate) or tEnter < bestCandidate.rem) then
 						bestCandidate = {
 							rem        = tEnter,
 							actionKind = actionKind,
@@ -3501,7 +4716,9 @@ local function stepEngine(dt)
 						local inHb = Geometry.evalHitbox(pkt.spec, originCF, myPos, cfg.rangePad, 1.0)
 						if inHb then
 							Geometry.drawDebugHitbox(pkt.spec, originCF, cfg.rangePad, 1.0, Color3.fromRGB(80, 210, 255), 0.30)
-							if actionKind and ((not bestCandidate) or rem < bestCandidate.rem) then
+							if not actionKind then
+								keepGuard(pkt.spec, rem)
+							elseif (not bestCandidate) or rem < bestCandidate.rem then
 								bestCandidate = {
 									rem        = rem,
 									actionKind = actionKind,
@@ -3539,7 +4756,7 @@ function Engine.start()
 	local function captureMissForensics(flagName)
 		local now = os.clock()
 		local tRounded = math.floor(now * 100) / 100
-		-- Deduplicate Stun + Hit firing within 35ms of each other into one combined miss entry!
+		-- Stun and Hit within 35 ms are one miss
 		local prevRec = Engine.MissLog[#Engine.MissLog]
 		if prevRec and prevRec._rawT and (now - prevRec._rawT) <= 0.035 then
 			if not tostring(prevRec.flag):find(tostring(flagName), 1, true) then
@@ -3595,7 +4812,7 @@ function Engine.start()
 														local inHb, _, reason = Geometry.evalHitbox(sp, hrp.CFrame, myPos, ClientCtx.Cfg.rangePad, sp.weaponScale and rMult or 1.0)
 														hbReason = (inHb and "IN:" or "OUT:") .. tostring(reason)
 														if not inHb and dist <= 22 then sawRejectedReason = reason end
-														local rSec = Geometry.computeTrackRemainingSec(tr.TimePosition or 0, sp.hitAt, tr.Speed or 1, sp.len)
+														local rSec = Geometry.computeTrackRemainingSec(tr.TimePosition or 0, sp.hitAt, tr.Speed or 1, sp.release)
 														if rSec then remMs = math.floor(rSec * 1000) end
 													elseif Catalogs.COUNTER_STANCES[aid] then
 														status = "COUNTER:" .. Catalogs.COUNTER_STANCES[aid].name
@@ -3771,12 +4988,14 @@ function Engine.resetStats()
 end
 
 ClientCtx.Engine = Engine
+end
 
+do -- 05b_esp.lua
 -- ============================================================================
 -- FLUFFY (DEMON HUNTER) — 05B CLEAN DRAWING ESP (PLAYERS, COMBAT NPCS & BOSSES)
--- Renders crisp 2D boxes, dynamic health bars, Race/Breath/BDA/Level tags,
--- live Parry/Block/Stun state tags, and distance using native Drawing API.
--- Automatically filters out static/non-target display NPCs verified on Tokyo PV1876.
+-- 2D boxes, health bars, race/breath/BDA/level tags, live Parry/Block/Stun state and distance (Drawing API).
+-- Attributes checked live in Forest PV1066: trueLVL, Race, Breath, StyleBDA, NPCName, HumanoidTitle, NoTarget,
+-- StaticDisplayNPC. Parry/Blocking/Stun are direct character children, as the game reads them (Hitbox.luau:170).
 -- ============================================================================
 local ClientCtx = rawget(_G, "__ClientCtxNS")
 assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 05b_esp.lua")
@@ -3833,7 +5052,7 @@ local function lerpHpColor(frac)
 	end
 end
 
--- Pure entity classification using verified Demon Hunter attributes (Tokyo PV1876)
+-- Entity classification from the attributes listed above
 -- Returns nil if model should be skipped (local player, static display NPC, SiL dummy, dead)
 function ESP.classifyModel(model)
 	if not model or not model:IsA("Model") or not model.Parent then return nil end
@@ -3868,7 +5087,7 @@ function ESP.classifyModel(model)
 			kind     = "player",
 			isBoss   = false,
 			name     = (plr.DisplayName and plr.DisplayName ~= "") and plr.DisplayName or plr.Name,
-			tag      = #tagParts > 0 and ("[" .. table.concat(tagParts, " | ") .. "]") or "",
+			tag      = #tagParts > 0 and ("[" .. table.concat(tagParts, ", ") .. "]") or "",
 			color    = color,
 			maxDist  = Cfg.espPlayerMaxDist or 1200,
 			hum      = hum,
@@ -3912,7 +5131,7 @@ function ESP.classifyModel(model)
 		kind     = "npc",
 		isBoss   = isBoss,
 		name     = labelName,
-		tag      = #tagParts > 0 and ("[" .. table.concat(tagParts, " | ") .. "]") or "",
+		tag      = #tagParts > 0 and ("[" .. table.concat(tagParts, ", ") .. "]") or "",
 		color    = color,
 		maxDist  = isBoss and (Cfg.espPlayerMaxDist or 1200) or (Cfg.espNpcMaxDist or 450),
 		hum      = hum,
@@ -4118,7 +5337,7 @@ local function stepESP()
 						entry.topTxt.Visible = true
 					end
 					if entry.botTxt then
-						entry.botTxt.Text = ("%d/%d HP | %dm"):format(math.floor(hp + 0.5), math.floor(maxHp + 0.5), math.floor(dist + 0.5))
+						entry.botTxt.Text = ("%d/%d HP, %dm"):format(math.floor(hp + 0.5), math.floor(maxHp + 0.5), math.floor(dist + 0.5))
 						entry.botTxt.Position = Vector2.new(cx, y + h + 2)
 						entry.botTxt.Visible = true
 					end
@@ -4165,7 +5384,9 @@ function ESP.start()
 end
 
 ClientCtx.ESP = ESP
+end
 
+do -- 05c_movement_farm.lua
 -- ============================================================================
 -- FLUFFY (DEMON HUNTER) — 05C MOVEMENT (FLY / HIGH SPEED) & PRIORITY AUTO-FARM
 -- LaunchGuard-safe (strictly below 600 velocity cap; zero angular velocity).
@@ -4192,9 +5413,11 @@ do
 	local LocalPlayer       = ClientCtx.Services.LocalPlayer
 	local Cfg               = ClientCtx.Cfg
 	local Adapter           = ClientCtx.Adapter
+	local Nav               = ClientCtx.Nav
 
 	local EVENTS        = ReplicatedStorage:FindFirstChild("EVENTS")
 	local ServerInput   = EVENTS and EVENTS:FindFirstChild("ServerInput")
+	local TriggerMouse1 = EVENTS and EVENTS:FindFirstChild("TriggerMouse1")
 	local DialogueEvent = EVENTS and EVENTS:FindFirstChild("Dialogue")
 	local BossHPEvent   = EVENTS and EVENTS:FindFirstChild("bossHP")
 
@@ -4380,6 +5603,7 @@ do
 		PRIO_MODES       = PRIO_MODES,
 		_orbitAngle      = 0,
 		_lastM1At        = 0,
+		_lastEquipAt     = 0,
 		_noclipActive    = false,
 		_origCollide     = setmetatable({}, { __mode = "k" }),
 		_discoveredRings = {}, -- [spawnerType] = Vector3
@@ -4497,46 +5721,6 @@ do
 	end
 
 	-- ========================================================================
-	-- INSTA-KILL (HANYA untuk target yang network ownership-nya dipegang client ini)
-	-- ========================================================================
-	local function ownsNetworkOf(part)
-		if not part then return false end
-		local ok, owner = pcall(function() return part:GetNetworkOwner() end)
-		if not ok or not owner then return false end
-		return owner == LocalPlayer
-	end
-
-	local function tryInstaKill(char, myPos)
-		if not Cfg.instaKillEnabled then return 0 end
-		local radius = math.clamp(tonumber(Cfg.instaKillRadius) or 60, 5, 200)
-		local hpPctMax = math.clamp(tonumber(Cfg.instaKillHpPct) or 100, 1, 100)
-		local live = Workspace:FindFirstChild("Live")
-		if not live then return 0 end
-
-		local killed = 0
-		for _, m in ipairs(live:GetChildren()) do
-			if m:IsA("Model") and m ~= char and Adapter.isHostile(m) then
-				local hrp = m:FindFirstChild("HumanoidRootPart")
-				local hum = m:FindFirstChildOfClass("Humanoid")
-				if hrp and hum and hum.Health > 0 and (hrp.Position - myPos).Magnitude <= radius then
-					local hpPct = (hum.Health / math.max(hum.MaxHealth, 1)) * 100
-					if hpPct <= hpPctMax and ownsNetworkOf(hrp) then
-						pcall(function() hum.Health = 0 end)
-						pcall(function() hum:TakeDamage(hum.MaxHealth * 10) end)
-						killed += 1
-						if Movement._lastInstaKillAt and (os.clock() - Movement._lastInstaKillAt) > 2.0 then
-							Movement._lastInstaKillAt = os.clock()
-							local nm = tostring(m:GetAttribute("NPCName") or m.Name)
-							if ClientCtx.notify then ClientCtx.notify("Insta-Kill", nm .. " (ownership held)", 2) end
-						end
-					end
-				end
-			end
-		end
-		return killed
-	end
-
-	-- ========================================================================
 	-- WORLD / COOLDOWN / TARGET CLASSIFICATION HELPERS
 	-- ========================================================================
 	local function getCurrentWorld()
@@ -4585,7 +5769,7 @@ do
 		local s = math.max(0, math.floor(sec))
 		local h = math.floor(s / 3600)
 		local m = math.floor((s % 3600) / 60)
-		if h > 0 then return ("%ClientCtx%02dm"):format(h, m) end
+		if h > 0 then return ("%dh%02dm"):format(h, m) end
 		if m > 0 then return ("%dm%02ds"):format(m, s % 60) end
 		return ("%ds"):format(s)
 	end
@@ -4595,7 +5779,7 @@ do
 			local ok, res = pcall(SharedFunctions.InCombat, char)
 			if ok then return res == true end
 		end
-		local tags = char and char:FindFirstChild("CombatTags")
+		local tags = LocalPlayer:FindFirstChild("CombatTags")
 		return tags ~= nil and #tags:GetChildren() > 0
 	end
 
@@ -4636,13 +5820,55 @@ do
 			local friendlyRace = model:GetAttribute("FriendlyToRace")
 			if friendlyRace and myRace and friendlyRace == myRace then return false end
 			local tRace = model:GetAttribute("Race")
-			if (not isModelBoss(model, hum)) and myRace and tRace and tRace == myRace then
+			-- TargetAll NPCs attack their own race too
+			if tRace and tRace == myRace and not isModelBoss(model, hum) and model:GetAttribute("TargetAll") ~= true then
 				return false
 			end
 		end
 		return true
 	end
 	Movement.isValidFarmTarget = isValidFarmTarget
+
+	-- ========================================================================
+	-- INSTA-KILL (only targets this client simulates)
+	-- ========================================================================
+	-- Part:GetNetworkOwner() errors on the client, so ask the executor, or fall back to
+	-- ReceiveAge, which stays 0 for parts we simulate ourselves.
+	local function ownsNetworkOf(part)
+		if type(isnetworkowner) == "function" then
+			local ok, owned = pcall(isnetworkowner, part)
+			if ok then return owned == true end
+		end
+		return not part.Anchored and part.ReceiveAge == 0
+	end
+
+	local function tryInstaKill(char, myPos)
+		if not Cfg.instaKillEnabled then return 0 end
+		local radius = math.clamp(tonumber(Cfg.instaKillRadius) or 60, 5, 200)
+		local hpPctMax = math.clamp(tonumber(Cfg.instaKillHpPct) or 100, 1, 100)
+		local live = Workspace:FindFirstChild("Live")
+		if not live then return 0 end
+
+		local myRace, targetMode = char:GetAttribute("Race"), Cfg.farmTargetMode or "HostileNPC"
+		local killed = 0
+		for _, m in ipairs(live:GetChildren()) do
+			if isValidFarmTarget(m, char, myRace, targetMode) then
+				local hrp = m:FindFirstChild("HumanoidRootPart")
+				local hum = m:FindFirstChildOfClass("Humanoid")
+				local hpPct = hum.Health / math.max(hum.MaxHealth, 1) * 100
+				if hpPct <= hpPctMax and (hrp.Position - myPos).Magnitude <= radius and ownsNetworkOf(hrp) then
+					hum.Health = 0
+					killed += 1
+					local now = os.clock()
+					if ClientCtx.notify and now - (Movement._lastInstaKillAt or 0) > 2 then
+						Movement._lastInstaKillAt = now
+						ClientCtx.notify("Insta-Kill", tostring(m:GetAttribute("NPCName") or m.Name), 2)
+					end
+				end
+			end
+		end
+		return killed
+	end
 
 	local function matchesMobEntry(model, selectedMobs)
 		local npcName = tostring(model:GetAttribute("NPCName") or ""):lower()
@@ -4726,15 +5952,28 @@ do
 		return rp
 	end
 
-	-- Resolves real terrain/floor surface Y at (x, z), ignoring trees/foliage/props
+	-- Resolves real terrain/floor surface Y at (x, z), ignoring trees/foliage/props. Ground near refY wins over
+	-- whatever is above it, so a valley or cave does not resolve to the mountain top.
 	local function resolveGroundSurfaceY(x, z, refY)
 		local rp = makeGroundRayParams()
+		if refY then
+			local near = Workspace:Raycast(Vector3.new(x, refY + 40, z), Vector3.new(0, -100, 0), rp)
+			if near then return near.Position.Y end
+		end
 		local topY = math.max((refY or 120) + 260, 700)
 		local hit = Workspace:Raycast(Vector3.new(x, topY, z), Vector3.new(0, -(topY + 600), 0), rp)
 		if hit then
 			return hit.Position.Y
 		end
 		return nil
+	end
+
+	-- Where to stand at `point`: the floor right below it, so roofs and treetops above do not count.
+	-- Points under the terrain (or not streamed in) use the surface instead.
+	local function resolveStandPoint(point)
+		local hit = Workspace:Raycast(point + Vector3.new(0, 2, 0), Vector3.new(0, -500, 0), makeWallRayParams())
+		local floorY = (hit and hit.Position.Y) or resolveGroundSurfaceY(point.X, point.Z, point.Y) or point.Y
+		return Vector3.new(point.X, floorY + 3, point.Z)
 	end
 
 	-- Pure helper (exposed for isolated unit verification): computes safe underground Y
@@ -4759,7 +5998,7 @@ do
 		end
 		desiredY = math.max(desiredY, floorLimit)
 
-		-- If we are above the safe ceiling (about to break surface), drop immediately!
+		-- Too close to the surface
 		if minSurf ~= nil and curY > (minSurf - math.min(d, 9.0)) then
 			return desiredY
 		end
@@ -4812,17 +6051,44 @@ do
 		end
 	end
 
-	local function popToSurfaceIfUnderground(char)
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if not hrp then return end
+	local function hasFloorBelow(pos)
+		return Workspace:Raycast(pos, Vector3.new(0, -8, 0), makeWallRayParams()) ~= nil
+	end
+
+	-- Height to move to when sinking from standing. The Humanoid holds itself above any floor in reach, noclip or not,
+	-- and at the travel speed it wins (1 of 10 studs in 1.5 s), so the floor itself is passed in one step.
+	local FLOOR_CLEARANCE = 4
+	local function sinkY(pos, wantY)
+		if wantY >= pos.Y then return wantY end
+		local floor = Workspace:Raycast(pos, Vector3.new(0, -5, 0), makeWallRayParams())
+		return floor and math.min(wantY, floor.Position.Y - FLOOR_CLEARANCE) or wantY
+	end
+	Movement.sinkY = sinkY
+
+	-- Closest surface over a point inside the ground. Rays that start inside terrain hit nothing, so look down from
+	-- rising heights until one starts above the surface.
+	local function surfaceAbove(pos)
 		local rp = makeGroundRayParams()
-		local upHit = Workspace:Raycast(hrp.Position, Vector3.new(0, 320, 0), rp)
-		if not upHit then return end
-		local surfY = resolveGroundSurfaceY(hrp.Position.X, hrp.Position.Z, upHit.Position.Y)
-		local targetY = (surfY and (surfY + 3.5)) or (upHit.Position.Y + 4.0)
+		for height = 4, 40, 4 do
+			local hit = Workspace:Raycast(pos + Vector3.new(0, height, 0), Vector3.new(0, -height, 0), rp)
+			if hit then return hit.Position.Y end
+		end
+		return nil
+	end
+
+	local function placeOnSurface(hrp, surfY)
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-		hrp.CFrame = CFrame.new(hrp.Position.X, targetY, hrp.Position.Z)
+		hrp.CFrame = CFrame.new(hrp.Position.X, surfY + 3.5, hrp.Position.Z)
+		Nav.noteCommand(hrp) -- our own jump, not a server snap-back
+	end
+
+	local function popToSurfaceIfUnderground(char)
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if not hrp or hasFloorBelow(hrp.Position) then return end
+		local pos = hrp.Position
+		local surfY = surfaceAbove(pos) or resolveGroundSurfaceY(pos.X, pos.Z, pos.Y)
+		if surfY and surfY + 3.5 > pos.Y then placeOnSurface(hrp, surfY) end
 	end
 
 	-- Float safely underground when waiting/idle/dwelling (never surfaces, never falls to void)
@@ -4830,26 +6096,27 @@ do
 		local pos = hrp.Position
 		local depth = customDepth or getUndergroundDepth()
 		local surfY = resolveGroundSurfaceY(pos.X, pos.Z, pos.Y)
-		local travelSpeed = math.clamp(tonumber(Cfg.farmTravelSpeed) or 220, 40, 320)
-		local safeY = Movement.computeUndergroundY(pos.Y, surfY, nil, nil, depth, travelSpeed * cdt, getVoidFloorY())
+		local maxStep = Nav.stepBudget(hrp, cdt, Cfg.farmTravelSpeed)
+		local safeY = Movement.computeUndergroundY(pos.Y, surfY, nil, nil, depth, maxStep, getVoidFloorY())
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
 		local look = hrp.CFrame.LookVector
 		local flat = Vector3.new(look.X, 0, look.Z)
 		flat = (flat.Magnitude > 0.01) and flat.Unit or Vector3.new(0, 0, -1)
-		local targetPos = Vector3.new(pos.X, safeY, pos.Z)
+		local targetPos = Vector3.new(pos.X, sinkY(pos, safeY), pos.Z)
 		hrp.CFrame = CFrame.lookAt(targetPos, targetPos + flat)
+		Nav.noteCommand(hrp)
 	end
 
 	-- Terrain-following underground glide: travels horizontally while staying buried beneath
 	-- current + look-ahead ground contour so player NEVER emerges into open air.
-	local function stepUndergroundGlide(hrp, destPos, cdt, arriveDepth)
+	local function glideUnderground(hrp, destPos, cdt, arriveDepth)
 		local pos = hrp.Position
 		local dx = destPos.X - pos.X
 		local dz = destPos.Z - pos.Z
 		local horizDist = math.sqrt(dx * dx + dz * dz)
-		local travelSpeed = math.clamp(tonumber(Cfg.farmTravelSpeed) or 220, 40, 320)
-		local maxStep = travelSpeed * cdt
+		if Nav.isPaused() then return false, horizDist end
+		local maxStep = Nav.stepBudget(hrp, cdt, Cfg.farmTravelSpeed)
 		local transitDepth = getUndergroundDepth()
 		local finalDepth = arriveDepth or transitDepth
 
@@ -4895,11 +6162,41 @@ do
 
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-		local nextPos = Vector3.new(nextX, nextY, nextZ)
+		local nextPos = Vector3.new(nextX, sinkY(pos, nextY), nextZ)
 		local flatLook = (not arrived) and Vector3.new(dirX, 0, dirZ) or Vector3.new(0, 0, -1)
 		if flatLook.Magnitude < 0.01 then flatLook = Vector3.new(0, 0, -1) end
 		hrp.CFrame = CFrame.lookAt(nextPos, nextPos + flatLook.Unit)
+		Nav.noteCommand(hrp)
 		return arrived, horizDist
+	end
+
+	-- Far targets are walked along a real path (Nav); the last stretch and any
+	-- explicit underground arrival stay on the capped underground glide.
+	local WALK_ENGAGE_DIST, WALK_RELEASE_DIST = 14, 8
+
+	local function stepUndergroundGlide(hrp, destPos, cdt, arriveDepth)
+		local flat = math.sqrt((destPos.X - hrp.Position.X) ^ 2 + (destPos.Z - hrp.Position.Z) ^ 2)
+		local walkable = Cfg.navMode == "Path" and arriveDepth == nil
+		local threshold = Nav.isWalking() and WALK_RELEASE_DIST or WALK_ENGAGE_DIST
+		if walkable and flat > threshold then
+			local char, _, hum = Adapter.getLocalCharacter()
+			if char and hum then
+				if Movement._noclipActive then
+					if not hasFloorBelow(hrp.Position) then
+						local surfY = surfaceAbove(hrp.Position)
+						if not surfY then return glideUnderground(hrp, destPos, cdt, arriveDepth) end
+						placeOnSurface(hrp, surfY)
+					end
+					setNoclip(char, false)
+				end
+				-- Walking into a swing that has already started leaves too little time to answer it.
+				local threatened = ClientCtx.Engine and os.clock() < ClientCtx.Engine._threatUntil
+				local arrived = Nav.travel(char, hum, hrp, resolveStandPoint(destPos), cdt, { hold = threatened })
+				return arrived, flat
+			end
+		end
+		if Nav.isWalking() then Nav.stop() end
+		return glideUnderground(hrp, destPos, cdt, arriveDepth)
 	end
 
 	-- ========================================================================
@@ -4912,27 +6209,37 @@ do
 
 		local def = Adapter.getDefenseState()
 		if (not def.alive) or def.isStunned or def.isParrying or def.isBlocking or def.isDodging then return end
-		if ClientCtx.Engine and ClientCtx.Engine._feintBusy then return end
+		-- A swing cancels a dodge or parry the server has not confirmed yet, so wait from the moment it was sent.
+		local Engine = ClientCtx.Engine
+		if Engine and (Engine._feintBusy or now - Engine._lastDefenseAt < ClientCtx.getPingSec() + 0.35) then return end
+		-- A dodge out of our own swing needs a feint first and arrives too late, so let a coming attack pass.
+		if Engine and now < Engine._threatUntil then return end
 
-		local combat = char:FindFirstChild("Combat")
-		if not combat then
-			local bp = LocalPlayer:FindFirstChild("Backpack")
-			local tool = bp and bp:FindFirstChild("Combat")
-			if tool then
-				pcall(function() hum:EquipTool(tool) end)
-				Movement._lastM1At = now
-				return
+		-- Same calls as the game's PlayerControls (Equip, Attack). The weapon is drawn by the server through
+		-- ToggleEquip; Humanoid:EquipTool leaves it sheathed and every swing is ignored.
+		local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+		local combat = (bp and bp:FindFirstChild("Combat")) or char:FindFirstChild("Combat")
+		if not combat then return end
+		if not combat:GetAttribute("ToolEquipped") then
+			local toggleEquip = combat:FindFirstChild("ToggleEquip")
+			if toggleEquip and now - Movement._lastEquipAt > 1.5 and not char:FindFirstChild("PauseCharacter") then
+				Movement._lastEquipAt = now
+				toggleEquip:FireServer(true)
 			end
+			return
 		end
 
 		Movement._lastM1At = now
 		Adapter.lastM1FireAt = now
-		local toggleAct = combat and combat:FindFirstChild("ToggleActivated")
+		local toggleAct = combat:FindFirstChild("ToggleActivated")
 		if toggleAct and toggleAct:IsA("RemoteEvent") then
 			pcall(function() toggleAct:FireServer(true) end)
 		end
 		if ServerInput and ServerInput:IsA("RemoteEvent") then
 			pcall(function() ServerInput:FireServer("M1", true) end)
+		end
+		if TriggerMouse1 and TriggerMouse1:IsA("RemoteEvent") then
+			pcall(function() TriggerMouse1:FireServer() end)
 		end
 		task.delay(0.06, function()
 			if toggleAct and toggleAct.Parent then
@@ -5211,7 +6518,7 @@ do
 		local curWorld = worldOverride or getCurrentWorld()
 		local isForest = (curWorld == "Forest") or (game.PlaceId == 14220581641)
 
-		-- 1. First anchor at the last observed real spawn position of any selected mob so we camp its exact respawn!
+		-- 1. The last place a selected mob was seen
 		if type(selectedMobs) == "table" then
 			for _, mKey in ipairs(MOB_ORDER) do
 				if selectedMobs[mKey] == true then
@@ -5226,7 +6533,7 @@ do
 		-- 2. Tight verified spawn zones ONLY (never drags the player across the whole map!)
 		if isForest and type(selectedMobs) == "table" then
 			if selectedMobs["Spider Demon"] then
-				-- Strictly inside Spider Forest valley (verified live spawn 246,3,-1157 + Spider Forest core; ~350 st span)
+				-- Spider Forest valley only (spawn seen at 246, 3, -1157), about 350 studs across
 				addUniqueWaypoint(pts, Vector3.new(246, 10, -1157))
 				addUniqueWaypoint(pts, Vector3.new(430, 20, -960))
 				addUniqueWaypoint(pts, Vector3.new(180, 20, -860))
@@ -5243,7 +6550,7 @@ do
 			end
 		end
 
-		-- Return tight zone/camp points if we have any; NEVER fall back to whole-map Roam for zone-locked mobs!
+		-- Mobs that live in one zone are not searched for on the whole map
 		if #pts > 0 then return pts end
 
 		-- For generic overworld mobs (e.g. Savage Demon / Demon NPC Any) with no seen spawn yet, stay underground where we are
@@ -5304,16 +6611,16 @@ do
 		local dz = desiredCF.Position.Z - hrp.Position.Z
 		local horizDist = math.sqrt(dx * dx + dz * dz)
 
-		-- Travel completely underground until directly under target so we never emerge mid-transit!
+		-- Stay underground until under the target
 		if horizDist > 8.0 then
 			stepUndergroundGlide(hrp, tHrp.Position, cdt, nil)
 			return
 		end
 
+		if Nav.isPaused() then return end
 		local toDest = desiredCF.Position - hrp.Position
 		local dist = toDest.Magnitude
-		local travelSpeed = math.clamp(tonumber(Cfg.farmTravelSpeed) or 220, 40, 320)
-		local maxStep = travelSpeed * cdt
+		local maxStep = Nav.stepBudget(hrp, cdt, Cfg.farmTravelSpeed)
 
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
@@ -5322,8 +6629,10 @@ do
 			tryAutoM1(char, hum, forceAutoM1)
 		else
 			local nextPos = hrp.Position + toDest.Unit * maxStep
+			nextPos = Vector3.new(nextPos.X, sinkY(hrp.Position, nextPos.Y), nextPos.Z)
 			hrp.CFrame = CFrame.lookAt(nextPos, tHrp.Position)
 		end
+		Nav.noteCommand(hrp)
 	end
 
 	local function findNearestMob(myChar, myPos, selectedMobs)
@@ -5378,8 +6687,8 @@ do
 			return
 		end
 
-		-- Verified live: Raid Ring prompts have MaxActivationDistance=23, LOS=false -> 11.0 st underground reaches cleanly!
-		-- Boss Raid NPC Talk prompts have MaxActivationDistance=10, LOS=false -> 8.2 st below HRP (~5.2 st below ground) reaches cleanly!
+		-- Raid ring prompts reach 23 studs without line of sight, so 11 studs below works
+		-- Raid NPC prompts reach 10 studs, so stay 8.2 below
 		local interactDepth = (entry.kind == "ring") and 11.0 or 8.2
 		local arrived, dist = stepUndergroundGlide(hrp, spotPos, cdt, interactDepth)
 		if not arrived then
@@ -5489,6 +6798,11 @@ do
 		if not char then return end
 		local cdt = math.clamp(dt or 0.016, 0.002, 0.08)
 
+		if Nav.isPaused() and (Cfg.flyEnabled or Cfg.speedEnabled or isAnyFarmEnabled()) then
+			Movement.StatusText = "Server moved us, cooling down"
+			return
+		end
+
 		-- Insta-Kill (ownership-gated): runs before farm priority so owned targets die instantly
 		local killedNow = tryInstaKill(char, hrp.Position)
 		if killedNow > 0 then
@@ -5522,7 +6836,7 @@ do
 			local selBosses = Movement.normalizeMultiSelection(Cfg.farmSelectedBosses)
 			local selMobs   = Movement.normalizeMultiSelection(Cfg.farmSelectedMobs)
 
-			-- Sticky Lock: if currently inside a live Boss Arena fight, ALWAYS finish the live boss first!
+			-- Finish a boss fight we are already in
 			if Cfg.farmPriorityEnabled or Cfg.farmBossEnabled then
 				local liveBoss = findActiveBossInArena(char, hrp.Position, selBosses)
 				if liveBoss then
@@ -5659,11 +6973,11 @@ do
 				end
 			end
 
-			local speed = math.clamp(Cfg.flySpeed or 120, 20, 380)
+			local budget = Nav.stepBudget(hrp, cdt, Cfg.flySpeed)
 			hrp.AssemblyLinearVelocity = Vector3.zero
 			hrp.AssemblyAngularVelocity = Vector3.zero
-			if moveVec.Magnitude > 0.01 then
-				local step = moveVec.Unit * speed * cdt
+			if moveVec.Magnitude > 0.01 and not Nav.isPaused() then
+				local step = moveVec.Unit * budget
 				local nextPos = hrp.Position + step
 				if cam then
 					local flatLook = Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z)
@@ -5675,11 +6989,12 @@ do
 				else
 					hrp.CFrame = hrp.CFrame + step
 				end
+				Nav.noteCommand(hrp)
 			end
 			return
 		end
 
-		-- Priority 3: Smooth CFrame High Speed (coexists cleanly with UpdateSpeeds.luau & LaunchGuard)
+		-- Priority 3: High Speed
 		if Cfg.speedEnabled then
 			local def = Adapter.getDefenseState()
 			if not def.isStunned then
@@ -5687,17 +7002,15 @@ do
 				local flat = Vector3.new(moveDir.X, 0, moveDir.Z)
 				if flat.Magnitude > 0.05 then
 					flat = flat.Unit
-					local targetSpeed = math.clamp(Cfg.walkSpeed or 70, 16, 240)
-					local curSpeed = math.max(0, hum.WalkSpeed or 16)
-					local extra = targetSpeed - curSpeed
-					if extra > 0.5 then
-						local stepDist = extra * cdt
+					local stepDist = Nav.stepBudget(hrp, cdt, Cfg.walkSpeed)
+					if stepDist > 0 and not Nav.isPaused() then
 						local hit = Workspace:Raycast(hrp.Position, flat * (stepDist + 1.8), makeWallRayParams())
 						if hit then
 							stepDist = math.max(0, hit.Distance - 1.8)
 						end
 						if stepDist > 0.001 then
 							hrp.CFrame = hrp.CFrame + flat * stepDist
+							Nav.noteCommand(hrp)
 						end
 					end
 				end
@@ -5711,6 +7024,12 @@ do
 		if not char then return end
 		local missionNoclip = ClientCtx.AutoMission and type(ClientCtx.AutoMission.needsNoclip) == "function" and ClientCtx.AutoMission.needsNoclip() or false
 		local needNoclip = (Cfg.flyEnabled == true) or isAnyFarmEnabled() or missionNoclip
+		if Nav.isPaused() then
+			-- Cooldown after a server correction: collide again and let physics settle.
+			setNoclip(char, false)
+			return
+		end
+		if Nav.isWalking() then needNoclip = false end
 		if (not needNoclip) and Movement._noclipActive then
 			popToSurfaceIfUnderground(char)
 		end
@@ -5719,6 +7038,7 @@ do
 
 	-- Shared safe physics & helper exports for 05d_auto_mission.lua
 	Movement.resolveGroundSurfaceY     = resolveGroundSurfaceY
+	Movement.resolveStandPoint         = resolveStandPoint
 	Movement.getVoidFloorY             = getVoidFloorY
 	Movement.stepUndergroundGlide      = stepUndergroundGlide
 	Movement.holdUndergroundFloat      = holdUndergroundFloat
@@ -5758,10 +7078,12 @@ do
 
 	ClientCtx.Movement = Movement
 end
+end
 
+do -- 05d_auto_mission.lua
 -- ============================================================================
--- FLUFFY (DEMON HUNTER) — 05D AUTO MISSION (AUTOLOAD-SAFE, MULTI-SOLVER, ANTI-STUCK)
--- Verified against live Slayer Village (15240226383) & Forest MissionServer (14220581641)
+-- FLUFFY (DEMON HUNTER), 05D AUTO MISSION
+-- Checked against Slayer Village (15240226383), the Forest mission server (14220581641)
 -- and client source:
 --   - Queue: EVENTS.Familiars.FamiliarToggle -> Questions popup "MISSION" -> "Mission" btn
 --   - Night Gate: ReplicatedStorage.Modules.DayNightWheel (day = xx:59..xx:07 UTC)
@@ -5775,8 +7097,7 @@ end
 --       * Payload Cart (CollectionService "PayloadCart" + PayloadCartEvent onGreen/drop)
 --       * ProximityPrompt & NPC Dialogue (Escort / Delivery / Interact)
 --       * Area Checkpoints (brief surface touch at Area markers so server zones register)
---   - Anti-Stuck: UnstuckNPCEvent watchdog, per-item rotation cooldown, hard-stuck recovery,
---                 stale-queue recycle, and seamless cross-server autoload handoff.
+--   - Stuck: UnstuckNPCEvent watchdog, item rotation, stale queue recycle
 -- ============================================================================
 do
 	local ClientCtx = rawget(_G, "__ClientCtxNS")
@@ -5787,7 +7108,6 @@ do
 	local Workspace         = ClientCtx.Services.Workspace
 	local ReplicatedStorage = ClientCtx.Services.ReplicatedStorage
 	local CollectionService = game:GetService("CollectionService")
-	local PathfindingSvc    = game:GetService("PathfindingService")
 	local VirtualInputMgr   = nil
 	pcall(function() VirtualInputMgr = game:GetService("VirtualInputManager") end)
 
@@ -5929,53 +7249,32 @@ do
 		_lastEyeSend     = 0,
 		_flightKeyW      = false,
 		_flightKeySpace  = false,
+		_flightDetourDir = nil,
+		_flightDetourUntil = 0,
 		_flightStallPos  = nil,
 		_flightStallAt   = 0,
 		_lastFlightJump  = 0,
+		_lastFlightPress = 0,
 		_lastFlightUnstk = 0,
 		_lastSpectateClk = 0,
 		-- Payload state
 		_lastGreenSend   = 0,
 		_lastDropSend    = 0,
-		-- Gather / ClickDetector state
+		-- Gathering
 		_lastClickAt     = 0,
 		_clickFirstAt    = setmetatable({}, { __mode = "k" }),
 		_itemCooldown    = setmetatable({}, { __mode = "k" }),
 		_lastCamClickAt  = 0,
-		-- Throttled world-scan cache (prevents 60Hz QueryDescendants FPS drops!)
-		_lastScanAt      = 0,
-		_cachedMarkers   = {},
-		_cachedPropModel = nil,
-		_cachedPropPart  = nil,
-		_cachedClickItem = nil,
-		_cachedClickCD   = nil,
-		_cachedClickPart = nil,
-		_cachedPrompt    = nil,
-		_cachedPromptPos = nil,
-		_cachedCart      = nil,
-		_cachedCartPart  = nil,
-		-- Escort PathfindingService navmesh + 360-deg dead-end escape & anti-pingpong state
-		_escortWaypoints    = nil,
-		_escortWpIdx        = 1,
-		_escortPathAt       = 0,
-		_escortComputing    = false,
-		_escortLastVipPos   = nil,
-		_escortLastVipMove  = 0,
-		_escortBestGoalDist = 1e9,
-		_escortBestGoalAt   = 0,
-		_escortDetourDir    = nil,
-		_escortDetourUntil  = 0,
-		_escortDetourOrigin = nil,
-		_escortDetourTarget = 55,
-		_escortLastTurnAt   = 0,
-		_escortAvoidZones   = {}, -- array of { pos = Vector3, radius = number, expireAt = number }
+		-- Last world search, see scanMission
+		_scan            = { at = 0, markers = {} },
 		-- Area surface touch & dialogue state
 		_markerIdx       = 1,
+		_enemy           = nil,
 		_surfaceUntil    = 0,
 		_surfaceHoldPos  = nil,
 		_lastDialogueAt  = 0,
 		_lastStreamReqAt = 0,
-		-- Anti-stuck watchdog state
+		-- Stuck watchdog
 		_lastProgressSig = "",
 		_lastProgressAt  = os.clock(),
 		_lastUnstuckAt   = 0,
@@ -5986,7 +7285,7 @@ do
 	}
 
 	-- ========================================================================
-	-- PURE TESTABLE HELPERS (verified via isolated checks + live client)
+	-- PURE HELPERS (covered by tests/live_selftest.lua)
 	-- ========================================================================
 	function AutoMission.isDayMinute(serverMin)
 		local m = tonumber(serverMin)
@@ -6014,7 +7313,7 @@ do
 		return false
 	end
 
-	-- Classifies a Questions popup safely so we NEVER accidentally click "Cancel Queue" or spend Yen
+	-- Reads a Questions popup, so that "Cancel Queue" and anything that costs Yen is left alone
 	function AutoMission.classifyPopup(titleText, bodyText, buttonNames, allowCancelReset)
 		local title = tostring(titleText or ""):lower()
 		local body  = tostring(bodyText or ""):lower()
@@ -6052,7 +7351,7 @@ do
 		return "other", nil
 	end
 
-	-- Pure mission action priority resolver (deterministic, zero Ping-Pong)
+	-- Picks one action per frame, first match wins
 	function AutoMission.resolveMissionStep(snap)
 		if snap.crowFlying then return "crow_fly" end
 		if snap.eyeFlying then return "eye_fly" end
@@ -6066,14 +7365,13 @@ do
 		if snap.hasPayloadCart then return "payload_pull" end
 		if snap.hasEscortVip then return "escort_follow" end
 		if snap.hasPromptTarget then return "prompt_interact" end
-		if snap.hasAreaSurface then return "area_surface" end
 		if snap.hasMarker then return "goto_marker" end
 		if snap.hasFallbackHostile then return "combat_fallback" end
 		return "wait_finish"
 	end
 
 	-- ========================================================================
-	-- COEXISTENCE HOOKS (read by 05c_movement_farm.lua)
+	-- READ BY 05c_movement_farm.lua
 	-- ========================================================================
 	function AutoMission.isControllingMovement()
 		if not Cfg.autoMissionEnabled then return false end
@@ -6197,13 +7495,12 @@ do
 	end
 
 	local function getMissionMeta(missions)
-		local title, desc, timerTag = "", "", ""
+		local title, timerTag = "", ""
 		if #missions > 0 and SharedFunctions and SharedFunctions.Converter then
 			local ok, tbl = pcall(function() return SharedFunctions.Converter:ToTable(missions[1]) end)
 			if ok and type(tbl) == "table" then
 				local isDemon = LocalPlayer.Character and LocalPlayer.Character:GetAttribute("Race") == "Demon"
 				title = tostring((isDemon and tbl.demonname) or tbl.name or "")
-				desc  = tostring((isDemon and tbl.demondescription) or tbl.description or "")
 				if typeof(tbl.timer) == "Instance" and tbl.timer:IsA("ValueBase") then
 					local rem = tonumber(tbl.timer.Value)
 					if rem then timerTag = (" [%s left]"):format(formatMMSS(rem)) end
@@ -6216,7 +7513,7 @@ do
 				end
 			end
 		end
-		return title, desc, timerTag
+		return title, timerTag
 	end
 
 	-- Collects all alive NPC targets listed directly in ReplicatedStorage.State.missions[*].objectives[*].List
@@ -6253,8 +7550,8 @@ do
 		return best, totalAlive
 	end
 
-	-- Collects ALL live mission markers (Workspace.missionMarker Parts + CollectionService slayerOnly/stalkerOnly/marker)
-	-- CRITICAL: Never uses Model:GetPivot() on Workspace.missionMarker (stale origin); always reads inner BasePart.Position!
+	-- Collects mission markers (Workspace.missionMarker parts and the slayerOnly/stalkerOnly/marker tags).
+	-- Reads the inner part's position: Model:GetPivot() on missionMarker returns a stale origin.
 	local function collectMissionMarkers(myChar)
 		local list = {}
 		local seen = {}
@@ -6274,7 +7571,7 @@ do
 			}
 		end
 
-		-- 1. Workspace.missionMarker models (verified live in Forest Medicine Retrival!)
+		-- 1. Workspace.missionMarker models
 		for _, ch in ipairs(Workspace:GetChildren()) do
 			if ch.Name == "missionMarker" then
 				local part = ch:IsA("BasePart") and ch
@@ -6299,7 +7596,7 @@ do
 			end
 		end
 
-		-- 2. WorldMarkers CollectionService tags (verified from WorldMarkers.luau:142-153, 243-245)
+		-- 2. WorldMarkers tags (WorldMarkers.luau:142-153, 243-245)
 		local propsFolder = Workspace:FindFirstChild("Props")
 		local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
 		local tags = (myRace == "Demon") and { "stalkerOnly", "marker" } or { "slayerOnly", "marker" }
@@ -6308,7 +7605,7 @@ do
 				local inValidRoot = gui:IsDescendantOf(Workspace) or (playerGui and gui:IsDescendantOf(playerGui))
 				if gui:IsA("BillboardGui") and inValidRoot and gui.PlayerToHideFrom ~= LocalPlayer then
 					local par = gui.Parent
-					-- Skip dead demon/slayer corpses moved into Workspace.Props (verified live in Tokyo Escort!)
+					-- Corpses are moved into Workspace.Props
 					if propsFolder and par and par:IsDescendantOf(propsFolder) then
 						local parentModel = par:FindFirstAncestorOfClass("Model")
 						local propHp = parentModel and tonumber(parentModel:GetAttribute("PropHealth"))
@@ -6356,7 +7653,7 @@ do
 		return list
 	end
 
-	-- Finds active Villager Escort VIP NPC (verified live: attribute EscortStalkActive on Workspace.Live NPC!)
+	-- The escort VIP is an NPC with the EscortStalkActive attribute in Workspace.Live
 	local function findEscortVip(myChar)
 		local live = Workspace:FindFirstChild("Live")
 		if not live then return nil, nil end
@@ -6372,7 +7669,7 @@ do
 		return nil, nil
 	end
 
-	-- Finds a live hostile NPC pointed to by an Enemy marker (or directly near an Enemy marker)
+	-- Finds a live hostile NPC at an Enemy marker
 	local function findEnemyMarkerTarget(markers, myChar, myPos)
 		local myRace = myChar:GetAttribute("Race")
 		local live = Workspace:FindFirstChild("Live")
@@ -6404,8 +7701,8 @@ do
 		return best
 	end
 
-	-- Finds strictly whitelisted destructible mission props (Gore Nest Totems / Pipe / Supply Cache ONLY —
-	-- NEVER decorative map props like Bucket, Barrel, Crate, Fence, Chair!)
+	-- Finds mission props that must be destroyed (totem, pipe, supply cache, weapon), not map
+	-- decoration such as buckets and barrels
 	local function findDestructiblePropTarget(gamemode, markers, myPos)
 		local props = Workspace:FindFirstChild("Props")
 		if not props then return nil, nil end
@@ -6442,9 +7739,9 @@ do
 		return bestModel, bestPart
 	end
 
-	-- Finds mission ClickDetector collectibles (Workspace.Thrown.BlueFlower / SpiderLily / near Objective markers)
+	-- Finds things to click: flowers in Workspace.Thrown, or anything clickable near an objective marker
 	local function findClickGatherTarget(gamemode, markers, myPos, now)
-		-- Fast exit: combat / escort / payload missions never use ClickDetector flowers (avoids costly QueryDescendants!)
+		-- These modes have nothing to click, and the wide search is slow
 		if gamemode == "Escort" or gamemode == "Payload" or COMBAT_GAMEMODES[gamemode] then
 			return nil, nil, nil
 		end
@@ -6497,7 +7794,7 @@ do
 			end
 		end
 
-		-- Only scan broader Workspace for ClickDetectors if Gather mission has non-Thrown items
+		-- Wide search only when a gather mission has nothing in Thrown
 		if (not bestItem) and #markers > 0 and (gamemode == "" or gamemode:lower():find("gather", 1, true) or gamemode:lower():find("lily", 1, true)) then
 			local ok, cds = pcall(function() return Workspace:QueryDescendants("ClickDetector") end)
 			if ok and type(cds) == "table" then
@@ -6514,7 +7811,7 @@ do
 		return bestItem, bestCD, bestPart
 	end
 
-	-- Finds active Payload Cart (Supply Delivery)
+	-- Finds the supply cart
 	local function findPayloadCart(myPos)
 		local best, bestPart, bestDist = nil, nil, 1e9
 		for _, cart in ipairs(CollectionService:GetTagged("PayloadCart")) do
@@ -6536,10 +7833,10 @@ do
 		return best, bestPart
 	end
 
-	-- Finds mission ProximityPrompts strictly near Objective/Talk markers (excludes shop clothes & unrelated static NPCs)
+	-- Finds prompts near Objective and Talk markers, not shops or unrelated NPCs
 	local function findMissionPromptTarget(gamemode, markers, myPos, now)
 		if #markers == 0 then return nil, nil end
-		-- Skip expensive full-Workspace QueryDescendants on pure combat / escort / gather modes with no Talk/Objective prompt markers
+		-- Same here: skip the wide search where no prompt can belong to the mission
 		if gamemode == "Escort" or gamemode == "Gather Medicinal Flowers" or COMBAT_GAMEMODES[gamemode] then
 			local hasTalk = false
 			for _, mk in ipairs(markers) do
@@ -6558,7 +7855,7 @@ do
 				if not cdUntil or now >= cdUntil then
 					local objLow = tostring(p.ObjectText or ""):lower()
 					local actLow = tostring(p.ActionText or ""):lower()
-					-- Never touch paid shops or unrelated house doors
+					-- Paid shops and house doors
 					if not objLow:find("buy ", 1, true) and not objLow:find("¥", 1, true) and not actLow:find("buy ", 1, true) then
 						local par = p.Parent
 						local pos = par and (
@@ -6586,254 +7883,6 @@ do
 		return bestP, bestPos
 	end
 
-	-- Street-only raycast (excludes Buildings/Roofs/Trees/Props so Escort navmesh NEVER climbs onto roofs!)
-	local function resolveStreetGroundY(x, z, refY)
-		local rp = RaycastParams.new()
-		rp.FilterType = Enum.RaycastFilterType.Exclude
-		rp.RespectCanCollide = true
-		local excl = {}
-		for _, n in ipairs({ "Live", "Thrown", "Heads", "NewTrees", "Yasu's_Stylized_Tree_Pack", "Props", "Brushables", "MapProps", "Clothes", "InvisibleWalls", "DarknessBarriers", "Debris", "SnowForest" }) do
-			local f = Workspace:FindFirstChild(n)
-			if f then excl[#excl + 1] = f end
-		end
-		local mapF = Workspace:FindFirstChild("Map")
-		if mapF then
-			local bld = mapF:FindFirstChild("Buildings")
-			if bld then excl[#excl + 1] = bld end
-			local loose = mapF:FindFirstChild("Loose Parts")
-			if loose then excl[#excl + 1] = loose end
-		end
-		if LocalPlayer.Character then excl[#excl + 1] = LocalPlayer.Character end
-		rp.FilterDescendantsInstances = excl
-		local topY = math.max((refY or 60) + 180, 450)
-		local hit = Workspace:Raycast(Vector3.new(x, topY, z), Vector3.new(0, -(topY + 400), 0), rp)
-		if hit then
-			return hit.Position.Y
-		end
-		return nil
-	end
-
-	local function isPosInAvoidZones(pos, now)
-		for _, z in ipairs(AutoMission._escortAvoidZones) do
-			local r = z.radius or 48
-			if now < z.expireAt and (Vector3.new(pos.X - z.pos.X, 0, pos.Z - z.pos.Z)).Magnitude < r then
-				return true
-			end
-		end
-		return false
-	end
-
-	-- True only when stepping fromPos -> toPos enters or moves DEEPER into an avoid zone (allows escaping outward!)
-	local function isMovingIntoAvoidZone(fromPos, toPos, now)
-		for _, z in ipairs(AutoMission._escortAvoidZones) do
-			local r = z.radius or 48
-			if now < z.expireAt then
-				local dFrom = Vector3.new(fromPos.X - z.pos.X, 0, fromPos.Z - z.pos.Z).Magnitude
-				local dTo   = Vector3.new(toPos.X - z.pos.X, 0, toPos.Z - z.pos.Z).Magnitude
-				if dTo < r and dTo < (dFrom - 1.5) then
-					return true
-				end
-			end
-		end
-		return false
-	end
-
-	local function addAvoidZone(pos, radius, ttl, now)
-		for _, z in ipairs(AutoMission._escortAvoidZones) do
-			if (Vector3.new(pos.X - z.pos.X, 0, pos.Z - z.pos.Z)).Magnitude < 25 then
-				z.expireAt = math.max(z.expireAt, now + ttl)
-				z.radius = math.max(z.radius or 48, radius)
-				return
-			end
-		end
-		AutoMission._escortAvoidZones[#AutoMission._escortAvoidZones + 1] = {
-			pos = pos,
-			radius = radius,
-			expireAt = now + ttl,
-		}
-		if #AutoMission._escortAvoidZones > 14 then
-			table.remove(AutoMission._escortAvoidZones, 1)
-		end
-	end
-
-	local function buildStreetRaycastParams(myChar, vipModel)
-		local rp = RaycastParams.new()
-		rp.FilterType = Enum.RaycastFilterType.Exclude
-		rp.RespectCanCollide = true
-		local excl = {}
-		if myChar then excl[#excl + 1] = myChar end
-		if vipModel then excl[#excl + 1] = vipModel end
-		local live = Workspace:FindFirstChild("Live")
-		if live then excl[#excl + 1] = live end
-		local thrown = Workspace:FindFirstChild("Thrown")
-		if thrown then excl[#excl + 1] = thrown end
-		rp.FilterDescendantsInstances = excl
-		return rp
-	end
-
-	local function hasClearStreetLOS(fromPos, toPos, myChar, vipModel)
-		local rp = buildStreetRaycastParams(myChar, vipModel)
-		local origin = fromPos + Vector3.new(0, 1.4, 0)
-		local delta = (toPos + Vector3.new(0, 1.4, 0)) - origin
-		if delta.Magnitude < 0.5 then return true end
-		local hit = Workspace:Raycast(origin, delta, rp)
-		return hit == nil
-	end
-
-	local function measureStreetClearance(fromPos, dir, maxDist, myChar, vipModel)
-		local rp = buildStreetRaycastParams(myChar, vipModel)
-		local origin = fromPos + Vector3.new(0, 1.4, 0)
-		local hit = Workspace:Raycast(origin, dir * maxDist, rp)
-		local clearDist = hit and hit.Distance or maxDist
-		local probeDist = math.min(12, math.max(3, clearDist * 0.7))
-		local probe = fromPos + dir * probeDist
-		local fl = Workspace:Raycast(probe + Vector3.new(0, 6, 0), Vector3.new(0, -28, 0), rp)
-		local walkable = (fl ~= nil) and (math.abs(fl.Position.Y - fromPos.Y) <= 14)
-		return clearDist, walkable
-	end
-
-	-- 360-degree 12-ray clearance + corner-lookahead scanner: finds unobstructed corridors & L-turn exits!
-	local function pickBestEscapeDirection(vPos, areaPos, myChar, vipModel, now, prevDir)
-		local rp = buildStreetRaycastParams(myChar, vipModel)
-
-		local goalDir = areaPos and Vector3.new(areaPos.X - vPos.X, 0, areaPos.Z - vPos.Z) or Vector3.new(0, 0, -1)
-		goalDir = (goalDir.Magnitude > 0.1) and goalDir.Unit or Vector3.new(0, 0, -1)
-
-		local bestDir, bestScore = nil, -1e9
-		for deg = 0, 330, 30 do
-			local rad = math.rad(deg)
-			local dir = Vector3.new(math.cos(rad), 0, math.sin(rad))
-			local hit = Workspace:Raycast(vPos + Vector3.new(0, 1.4, 0), dir * 48, rp)
-			local clearDist = hit and hit.Distance or 48
-			-- Check walkable floor ahead
-			local probe = vPos + dir * math.min(12, math.max(3.5, clearDist * 0.75))
-			local fl = Workspace:Raycast(probe + Vector3.new(0, 6, 0), Vector3.new(0, -28, 0), rp)
-			if fl and math.abs(fl.Position.Y - vPos.Y) <= 14 then
-				local score = clearDist * 2.5
-				-- Bonus for short/walled alleys that open into a perpendicular street (L-turn exits!),
-				-- without outscoring an already wide-open straight road (clearDist >= 36)
-				if clearDist >= 8 and clearDist < 36 then
-					local leftD = Vector3.new(-dir.Z, 0, dir.X)
-					local rightD = Vector3.new(dir.Z, 0, -dir.X)
-					local cornerD = math.min(20, math.max(6, clearDist - 2.5))
-					local cPos = vPos + dir * cornerD + Vector3.new(0, 1.4, 0)
-					local hL = Workspace:Raycast(cPos, leftD * 30, rp)
-					local hR = Workspace:Raycast(cPos, rightD * 30, rp)
-					local cL = hL and hL.Distance or 30
-					local cR = hR and hR.Distance or 30
-					local maxSide = math.max(cL, cR)
-					if maxSide >= 16 then
-						score += 28.0 + math.min(maxSide, 30) * 0.6
-						local bestSideDir = (cL >= cR) and leftD or rightD
-						score += bestSideDir:Dot(goalDir) * 14.0
-					end
-				end
-				-- Goal alignment bonus scales up on open roads
-				if clearDist >= 24 then
-					score += dir:Dot(goalDir) * 18.0
-				elseif clearDist >= 16 then
-					score += dir:Dot(goalDir) * 8.0
-				end
-				-- Penalize reversing 180-deg straight back down the alley we just walked
-				if prevDir and dir:Dot(-prevDir) > 0.55 then
-					score -= 45.0
-				end
-				-- Strong penalty if probe leads deeper into a blacklisted dead-end pocket (allows escaping outward!)
-				if isMovingIntoAvoidZone(vPos, vPos + dir * math.min(20, clearDist), now) then
-					score -= 60.0
-				end
-				if score > bestScore then
-					bestScore = score
-					bestDir = dir
-				end
-			end
-		end
-		return bestDir
-	end
-
-	-- Async PathfindingService street-only segment planner for Villager Escort
-	-- Uses AgentCanJump=false + Building exclusion + Raycast LOS verification (rejects MeshPart wall clips!) + angle fan!
-	local function requestEscortPathAsync(fromPos, areaPos, myChar, vipModel, now)
-		if AutoMission._escortComputing then return end
-		if (now - AutoMission._escortPathAt) < 2.2 then return end
-		AutoMission._escortComputing = true
-		AutoMission._escortPathAt = now
-
-		task.spawn(function()
-			local ok, wps = pcall(function()
-				local flat = Vector3.new(areaPos.X - fromPos.X, 0, areaPos.Z - fromPos.Z)
-				local dist = flat.Magnitude
-				if dist < 8 then return { areaPos } end
-				local baseDir = flat.Unit
-
-				local candidates = {}
-				if dist <= 340 then
-					candidates[#candidates + 1] = areaPos
-				end
-				for _, segLen in ipairs({ math.min(dist, 220), math.min(dist, 120), math.min(dist, 55) }) do
-					for _, deg in ipairs({ 0, 25, -25, 55, -55, 85, -85, 115, -115, 145, -145, 180 }) do
-						local rad = math.rad(deg)
-						local c, s = math.cos(rad), math.sin(rad)
-						local dir = Vector3.new(baseDir.X * c - baseDir.Z * s, 0, baseDir.X * s + baseDir.Z * c)
-						local tx = fromPos.X + dir.X * segLen
-						local tz = fromPos.Z + dir.Z * segLen
-						local sy = resolveStreetGroundY(tx, tz, fromPos.Y)
-						if sy and math.abs(sy - fromPos.Y) <= 45 then
-							local cand = Vector3.new(tx, sy + 1.0, tz)
-							if not isPosInAvoidZones(cand, os.clock()) then
-								candidates[#candidates + 1] = cand
-							end
-						end
-					end
-				end
-
-				local nowCheck = os.clock()
-				for _, segGoal in ipairs(candidates) do
-					local path = PathfindingSvc:CreatePath({
-						AgentRadius = 3.2,
-						AgentHeight = 5.5,
-						AgentCanJump = false,
-						WaypointSpacing = 9,
-					})
-					path:ComputeAsync(fromPos, segGoal)
-					if path.Status == Enum.PathStatus.Success or path.Status == Enum.PathStatus.ClosestNoPath then
-						local raw = path:GetWaypoints()
-						if raw and #raw >= 2 then
-							local pts = {}
-							local invalid = false
-							local prevPt = fromPos
-							for i = 2, #raw do
-								local wpPos = raw[i].Position
-								if wpPos.Y <= fromPos.Y + 14 then
-									if i <= 6 and isPosInAvoidZones(wpPos, nowCheck) then
-										invalid = true
-										break
-									end
-									-- Verify first 8 segments do NOT clip through non-navmesh MeshParts (e.g. Tokyo Cube.006!)
-									if i <= 9 and (not hasClearStreetLOS(prevPt, wpPos, myChar, vipModel)) then
-										invalid = true
-										break
-									end
-									pts[#pts + 1] = wpPos
-									prevPt = wpPos
-								end
-							end
-							if (not invalid) and #pts >= 2 then
-								return pts
-							end
-						end
-					end
-				end
-				return nil
-			end)
-			AutoMission._escortComputing = false
-			if ok and type(wps) == "table" and #wps > 0 then
-				AutoMission._escortWaypoints = wps
-				AutoMission._escortWpIdx = 1
-			end
-		end)
-	end
-
 	local function findNearestHostileMissionNPC(myChar, refPos, maxDist)
 		local myRace = myChar:GetAttribute("Race")
 		local live = Workspace:FindFirstChild("Live")
@@ -6856,7 +7905,7 @@ do
 	end
 
 	-- ========================================================================
-	-- INTERACTORS: POPUP CONFIRM, DIALOGUE ADVANCE, CLICKDETECTOR, PROXIMITY
+	-- POPUPS, DIALOGUE, CLICKS, PROMPTS
 	-- ========================================================================
 	local function stepMissionQuestionPopup(now)
 		local pg = LocalPlayer:FindFirstChild("PlayerGui")
@@ -6908,7 +7957,7 @@ do
 						end
 						return true
 					elseif action == "ignore_cancel" then
-						-- Never cancel an active healthy queue; dismiss the cancel popup if accidentally opened
+						-- Dismiss the cancel popup if it was opened by accident
 						local denyBtn = btnMap["no"] or btnMap["Deny"] or btnMap["Dismiss"] or btnMap["Cancel"]
 						if denyBtn and (now - AutoMission._lastPopupClick) >= 0.8 then
 							AutoMission._lastPopupClick = now
@@ -6944,7 +7993,7 @@ do
 			local fallback = nil
 			for _, ch in ipairs(choices) do
 				local txt = tostring(ch.Text or ""):lower()
-				-- Never spend money or click exit if a positive mission choice exists
+				-- Ignore paid and exit answers while a mission answer exists
 				if not txt:find("¥", 1, true) and not txt:find("yen", 1, true) then
 					if txt:find("follow", 1, true) or txt:find("lead", 1, true) or txt:find("escort", 1, true)
 						or txt:find("complete", 1, true) or txt:find("turn in", 1, true) or txt:find("deliver", 1, true)
@@ -6971,7 +8020,7 @@ do
 		if not prompt or not prompt.Parent or not prompt.Enabled then return false end
 		local ok = Movement.triggerPrompt(prompt)
 		if ok then return true end
-		-- Extra InputHoldBegin/End fallback (verified on Demon Hunter custom prompts!)
+		-- Some of the game's prompts only react to a held input
 		pcall(function()
 			prompt:InputHoldBegin()
 			task.delay(math.clamp((prompt.HoldDuration or 0.1) + 0.08, 0.12, 2.0), function()
@@ -6983,8 +8032,8 @@ do
 		return true
 	end
 
-	local function tryClickCollectible(char, hrp, hum, item, cd, part, now)
-		-- CRITICAL: Unequip tools before ClickDetector (Cursors.luau checks ToolsEquipped <= 0)
+	local function tryClickCollectible(char, hum, item, cd, part, now)
+		-- The game only allows clicks with no tool equipped (Cursors.luau)
 		if char:FindFirstChildOfClass("Tool") then
 			pcall(function() hum:UnequipTools() end)
 		end
@@ -6995,7 +8044,7 @@ do
 			AutoMission._clickFirstAt[item] = now
 		end
 
-		-- Rotation guard: if an item stubbornly refuses to vanish for 6.5s, temporarily rotate to next collectible
+		-- An item that does not go away is skipped for a while
 		if (now - firstAt) > 6.5 then
 			AutoMission._itemCooldown[item] = now + 8.0
 			AutoMission._clickFirstAt[item] = nil
@@ -7010,7 +8059,7 @@ do
 			end
 		end
 
-		-- Camera center-screen VIM fallback if still present after 2.2s (works even under LockCenter ShiftLock!)
+		-- After 2.2 s, click it with the mouse in the middle of the screen
 		if (now - firstAt) >= 2.2 and (now - AutoMission._lastCamClickAt) >= 0.9 and VirtualInputMgr then
 			AutoMission._lastCamClickAt = now
 			local cam = Workspace.CurrentCamera
@@ -7032,7 +8081,7 @@ do
 	end
 
 	-- ========================================================================
-	-- MOVEMENT & STREAMING HELPER FOR MISSIONS
+	-- MISSION MOVEMENT
 	-- ========================================================================
 	local function requestStreamIfFar(destPos, curPos, now)
 		if (destPos - curPos).Magnitude > 140 and (now - AutoMission._lastStreamReqAt) >= 1.5 then
@@ -7043,42 +8092,55 @@ do
 		end
 	end
 
+	local function requestStreamAhead(from, dir, distance, now)
+		if now - AutoMission._lastStreamReqAt < 1.5 then return end
+		AutoMission._lastStreamReqAt = now
+		local point = from + dir * math.min(distance, 200)
+		task.spawn(function()
+			pcall(function() LocalPlayer:RequestStreamAroundAsync(point, 1) end)
+		end)
+	end
+
 	local function moveToPosition(hrp, destPos, cdt, stayAboveGround, arriveYOffset)
-		local speed = math.clamp(tonumber(Cfg.farmTravelSpeed) or 220, 60, 320)
+		local Nav = ClientCtx.Nav
 		if (not stayAboveGround) and Cfg.missionUseUnderground then
 			AutoMission._needNoclip = true
 			return Movement.stepUndergroundGlide(hrp, destPos, cdt, arriveYOffset)
 		end
 
-		-- Surface/air smooth glide (LaunchGuard-safe velocity = 0)
+		-- Velocity stays zero for LaunchGuard
 		AutoMission._needNoclip = true
 		local goal = destPos + Vector3.new(0, arriveYOffset or 3.2, 0)
 		local diff = goal - hrp.Position
 		local dist = diff.Magnitude
-		local step = speed * cdt
+		if Nav.isPaused() then return false, dist end
+		local step = Nav.stepBudget(hrp, cdt, Cfg.farmTravelSpeed)
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
 		if dist <= step or dist <= 3.0 then
 			hrp.CFrame = CFrame.new(goal)
+			Nav.noteCommand(hrp)
 			return true, dist
 		end
 		local nextPos = hrp.Position + diff.Unit * step
+		if goal.Y < hrp.Position.Y - 5 then -- really going under, not just down a slope
+			nextPos = Vector3.new(nextPos.X, Movement.sinkY(hrp.Position, nextPos.Y), nextPos.Z)
+		end
 		local flat = Vector3.new(diff.X, 0, diff.Z)
 		if flat.Magnitude > 0.05 then
 			hrp.CFrame = CFrame.lookAt(nextPos, nextPos + flat.Unit)
 		else
 			hrp.CFrame = CFrame.new(nextPos)
 		end
+		Nav.noteCommand(hrp)
 		return false, dist
 	end
 
 	-- ========================================================================
-	-- CROW DISPATCH & DEMON EYE RECON CONFLICT-FREE NATIVE AUTO-PILOT
-	-- Verified against CrowMissionClient.luau & DemonEyeReconClient.luau:
-	--   - Primary mode drives the game's own client controller via CurrentCamera +
-	--     VirtualInputManager (W / Space) so ONLY ONE clean crowPosition/eyePosition
-	--     stream is sent to server (eliminates 2-stream rubber-banding!).
-	--   - Direct remote fallback runs ONLY if VirtualInputManager is unavailable.
+	-- CROW DISPATCH AND DEMON EYE FLIGHT
+	-- (CrowMissionClient.luau, DemonEyeReconClient.luau)
+	-- Normally steers the game's own controller with the camera and W / Space, so the server gets one
+	-- position stream. Sends positions itself only without VirtualInputManager.
 	-- ========================================================================
 	local function setFlightKey(keyCode, isDown)
 		if not VirtualInputMgr then return end
@@ -7110,6 +8172,35 @@ do
 			AutoMission._lastFlightUnstk = now
 			fireGuiButton(btn)
 		end
+	end
+
+	-- Ways around an obstacle as { turn, climb } in degrees: over it first, then past it, then back out.
+	local FLIGHT_LOOKAHEAD = 45
+	local FLIGHT_DETOURS = {
+		{ 0, 0 }, { 0, 35 }, { 0, 65 }, { 35, 20 }, { -35, 20 }, { 70, 20 }, { -70, 20 },
+		{ 60, 65 }, { -60, 65 }, { 110, 35 }, { -110, 35 }, { 150, 35 }, { -150, 35 }, { 180, 65 },
+	}
+
+	-- The wanted direction when it is open, otherwise the first way around, held long enough to get past the wall.
+	local function openFlightDirection(from, wanted, distance, ignore, now)
+		if now < AutoMission._flightDetourUntil then return AutoMission._flightDetourDir end
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.RespectCanCollide = true
+		params.FilterDescendantsInstances = ignore
+		local reach = math.min(FLIGHT_LOOKAHEAD, distance)
+		for i, detour in ipairs(FLIGHT_DETOURS) do
+			local turned = CFrame.Angles(0, math.rad(detour[1]), 0):VectorToWorldSpace(wanted)
+			local dir = (turned + Vector3.yAxis * math.tan(math.rad(detour[2]))).Unit
+			if not Workspace:Spherecast(from, 2, dir * reach, params) then
+				if i > 1 then
+					AutoMission._flightDetourDir = dir
+					AutoMission._flightDetourUntil = now + 0.8
+				end
+				return dir
+			end
+		end
+		return Vector3.yAxis
 	end
 
 	local function stepRemoteFlight(isCrow, cdt, now, markers)
@@ -7148,7 +8239,7 @@ do
 		end
 
 		local thrown = Workspace:FindFirstChild("Thrown")
-		-- Exact verified model names (CrowMissionClient.luau:168, DemonEyeReconClient.luau:512)
+		-- Model names: CrowMissionClient.luau:168, DemonEyeReconClient.luau:512
 		local modelName = isCrow and "CrowMission_ActiveCrow" or "DemonEyeRecon_Active"
 		local activeModel = thrown and thrown:FindFirstChild(modelName)
 		local prim = activeModel and (activeModel.PrimaryPart or activeModel:FindFirstChildWhichIsA("BasePart", true))
@@ -7168,7 +8259,7 @@ do
 		local dz = dest.Z - curPos.Z
 		local horizDist = math.sqrt(dx * dx + dz * dz)
 
-		-- PRIMARY CONFLICT-FREE MODE: drive CrowMissionClient / DemonEyeReconClient natively via Camera + VIM!
+		-- Steer the game's own controller
 		if VirtualInputMgr and cam and (prim or camTarget) then
 			if isCrow then AutoMission._crowPos = curPos else AutoMission._eyePos = curPos end
 
@@ -7180,12 +8271,12 @@ do
 				local surfAhead = Movement.resolveGroundSurfaceY(aheadP.X, aheadP.Z, math.max(curPos.Y, dest.Y)) or surfHere
 				local maxSurf = math.max(surfHere, surfAhead)
 				if horizDist > 75 then
-					-- High safe cruise over all buildings/trees
+					-- Cruise above buildings and trees
 					local cruiseY = math.max(maxSurf + 42, dest.Y + 32)
 					lookTarget = Vector3.new(dest.X, cruiseY, dest.Z)
 					setFlightKey(Enum.KeyCode.Space, curPos.Y < (maxSurf + 18))
 				else
-					-- Smooth dive straight into arrival cylinder (distance <= 30 triggers native crowArrived!)
+					-- Dive into the arrival cylinder; the game reports arrival within 30 studs
 					lookTarget = Vector3.new(dest.X, math.max(dest.Y + 6, maxSurf + 8), dest.Z)
 					setFlightKey(Enum.KeyCode.Space, false)
 				end
@@ -7198,6 +8289,9 @@ do
 			local camDir = (lookTarget - curPos)
 			if camDir.Magnitude > 0.2 then
 				local u = camDir.Unit
+				if isCrow then
+					u = openFlightDirection(curPos, u, camDir.Magnitude, { activeModel, camTarget, LocalPlayer.Character, Workspace:FindFirstChild("Live") }, now)
+				end
 				pcall(function()
 					cam.CFrame = CFrame.lookAt(curPos - u * 12 + Vector3.new(0, 3, 0), curPos + u * 40)
 				end)
@@ -7210,6 +8304,11 @@ do
 				AutoMission._flightStallAt = now
 			else
 				local stalledFor = now - AutoMission._flightStallAt
+				-- Losing window focus releases W without telling us, so press it again
+				if stalledFor >= 1 and now - AutoMission._lastFlightPress >= 1 then
+					AutoMission._lastFlightPress = now
+					releaseFlightKeys()
+				end
 				if (not isCrow) and stalledFor >= 0.9 and (now - AutoMission._lastFlightJump) >= 1.1 then
 					AutoMission._lastFlightJump = now
 					pcall(function()
@@ -7225,14 +8324,17 @@ do
 				end
 			end
 
-			requestStreamIfFar(dest, curPos, now)
+			-- The game takes missing ground for a fall and puts the crow back, so load the stretch ahead
+			requestStreamAhead(curPos, hDir, horizDist, now)
 			AutoMission.Phase = isCrow and "CrowFly" or "EyeFly"
-			AutoMission.StatusText = ("%s native pilot (%dst)"):format(isCrow and "Crow Dispatch" or "Demon Eye", math.floor(horizDist))
+			AutoMission.StatusText = ("%s: Flying (%dst)"):format(isCrow and "Crow Dispatch" or "Demon Eye", math.floor(horizDist))
 			return true
 		end
 
-		-- FALLBACK MODE (only if VirtualInputManager is unavailable on executor)
-		local flySpeed = isCrow and 96 or 42 -- strictly below Crow 120 / DemonEye 45 st/s client caps
+		-- No VirtualInputManager: send positions ourselves
+		-- Crow cruises at 40 in level flight and only passes it while diving (CrowMissionClient.luau:811-835);
+		-- the eye animates against 45 (DemonEyeReconClient.luau:822). Stay at what the real client sends.
+		local flySpeed = isCrow and 40 or 42
 		local step = flySpeed * cdt
 		local nextX, nextZ
 		if horizDist <= step or horizDist <= 22 then
@@ -7261,7 +8363,7 @@ do
 			end)
 		end
 
-		requestStreamIfFar(dest, nextPos, now)
+		requestStreamAhead(nextPos, Vector3.new(dx, 0, dz) / math.max(horizDist, 0.01), horizDist, now)
 
 		local lastSend = isCrow and AutoMission._lastCrowSend or AutoMission._lastEyeSend
 		if (now - lastSend) >= 0.1 then
@@ -7285,12 +8387,12 @@ do
 		end
 
 		AutoMission.Phase = isCrow and "CrowFly" or "EyeFly"
-		AutoMission.StatusText = ("%s autopilot (%dst)"):format(isCrow and "Crow Dispatch" or "Demon Eye", math.floor(horizDist))
+		AutoMission.StatusText = ("%s: Flying (%dst)"):format(isCrow and "Crow Dispatch" or "Demon Eye", math.floor(horizDist))
 		return true
 	end
 
 	-- ========================================================================
-	-- ANTI-STUCK WATCHDOG (PROGRESS MONITOR + UNSTUCK NPC + HARD-STUCK NUDGE)
+	-- STUCK WATCHDOG
 	-- ========================================================================
 	local function updateProgressAndWatchdog(progressSig, hrp, inMission, now)
 		if progressSig ~= AutoMission._lastProgressSig then
@@ -7310,7 +8412,7 @@ do
 			if UnstuckNPCEvent and UnstuckNPCEvent:IsA("RemoteEvent") then
 				pcall(function() UnstuckNPCEvent:FireServer() end)
 			end
-			-- Brief surface hop to wake any Area/Zone trigger that might need above-ground presence
+			-- Come up for a moment in case a zone needs someone standing in it
 			if hrp then
 				local surfY = Movement.resolveGroundSurfaceY(hrp.Position.X, hrp.Position.Z, hrp.Position.Y)
 				if surfY and hrp.Position.Y < surfY - 2 then
@@ -7353,7 +8455,7 @@ do
 			_eyeHooked = true
 			ClientCtx.regConn(DemonEyeReconEvent.OnClientEvent:Connect(function(cmd, a, b)
 				if not ClientCtx.isAlive() then return end
-				-- Verified remote name from DemonEyeReconClient.luau:1018 ("startEye", NOT "startGroundMovement")
+				-- Command name: DemonEyeReconClient.luau:1018
 				if cmd == "startEye" or cmd == "resumeEye" then
 					AutoMission._eyeActive = true
 					AutoMission._eyeFrozen = false
@@ -7396,84 +8498,76 @@ do
 	end
 
 	-- ========================================================================
-	-- MAIN HEARTBEAT CONTROLLER
+	-- HEARTBEAT
 	-- ========================================================================
-	local function stepMissionHeartbeat(dt)
-		if not ClientCtx.isAlive() then return end
-		if (not FamiliarToggle) or (not _crowHooked) or (not DayNightWheel) then
-			ensureRemoteHooks()
-		end
-		if not Cfg.autoMissionEnabled then
-			releaseFlightKeys()
-			AutoMission._needNoclip = false
-			AutoMission.Phase = "Off"
-			AutoMission.StatusText = "Off"
-			return
-		end
+	local GREEN_INTERVAL = 0.30
+	local STALE_QUEUE_SECONDS = 105
+	local PROP_DEPTH = 8.5
 
-		local now = os.clock()
-		local cdt = math.clamp(dt or 0.016, 0.002, 0.08)
-		local curWorld = Movement.getCurrentWorld()
+	local function setStatus(phase, text, ...)
+		AutoMission.Phase = phase
+		AutoMission.StatusText = select("#", ...) > 0 and text:format(...) or text
+	end
 
-		-- Guard 1: Non-playable lobby / Menu / Death World / Tutorial
-		if NON_PLAY_WORLDS[curWorld] or Workspace:GetAttribute("MissionGamemode") == "Tutorial" then
-			releaseFlightKeys()
-			AutoMission._needNoclip = false
-			AutoMission.Phase = "Lobby"
-			AutoMission.StatusText = "Idle (" .. curWorld .. ")"
-			return
+	-- The same for a running mission: title in front, timer behind.
+	local function setMissionStatus(frame, phase, text, ...)
+		local body = select("#", ...) > 0 and text:format(...) or text
+		setStatus(phase, "%s: %s%s", AutoMission.ActiveTitle, body, frame.timerTag)
+	end
+
+	-- Shared with 05e_mission_escort.lua
+	AutoMission.moveToPosition = moveToPosition
+	AutoMission.requestStreamIfFar = requestStreamIfFar
+	AutoMission.setMissionStatus = setMissionStatus
+
+	local function standDown(phase, text)
+		releaseFlightKeys()
+		AutoMission._needNoclip = false
+		setStatus(phase, text)
+	end
+
+	-- Leaves the spectator screen after a co-op death.
+	local function exitSpectate(now)
+		local gui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+		local spectate = gui and gui:FindFirstChild("Spectate")
+		if not (spectate and spectate:IsA("ScreenGui") and spectate.Enabled) then return false end
+		local main = spectate:FindFirstChild("Main")
+		local sendBack = main and main:FindFirstChild("SendBack")
+		if not (sendBack and sendBack:IsA("GuiButton") and sendBack.Visible) then return false end
+		if now - AutoMission._lastSpectateClk < 1.5 then return false end
+		AutoMission._lastSpectateClk = now
+		fireGuiButton(sendBack)
+		return true
+	end
+
+	-- Returns the character parts once it is safe to act, or nil with the reason already shown.
+	local function readyCharacter(now, world)
+		if NON_PLAY_WORLDS[world] or Workspace:GetAttribute("MissionGamemode") == "Tutorial" then
+			standDown("Lobby", "Idle (" .. world .. ")")
+			return nil
 		end
-
-		-- Guard 2: Server teleport in progress
 		if LocalPlayer:GetAttribute("Teleporting") == true then
-			releaseFlightKeys()
-			AutoMission._needNoclip = false
 			AutoMission._crowActive = false
 			AutoMission._eyeActive = false
-			AutoMission.Phase = "Teleporting"
-			AutoMission.StatusText = "Teleporting..."
-			return
+			standDown("Teleporting", "Teleporting...")
+			return nil
 		end
-
-		-- Guard 2b: Co-op Mission Spectate auto-exit (verified from SpectateMission.luau:15-17)
-		do
-			local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-			local spec = pg and pg:FindFirstChild("Spectate")
-			if spec and spec:IsA("ScreenGui") and spec.Enabled then
-				local mainF = spec:FindFirstChild("Main")
-				local sendBack = mainF and mainF:FindFirstChild("SendBack")
-				if sendBack and sendBack:IsA("GuiButton") and sendBack.Visible and (now - AutoMission._lastSpectateClk) >= 1.5 then
-					AutoMission._lastSpectateClk = now
-					fireGuiButton(sendBack)
-					releaseFlightKeys()
-					AutoMission._needNoclip = false
-					AutoMission.Phase = "SpectateExit"
-					AutoMission.StatusText = "Exiting mission spectate..."
-					return
-				end
-			end
+		if exitSpectate(now) then
+			standDown("SpectateExit", "Exiting mission spectate...")
+			return nil
 		end
-
-		-- Guard 3: LoadingScreen / Spawn readiness (critical for clean Autoload!)
-		local loadBlocked, lsGui = isLoadingBlocking()
-		if loadBlocked then
-			releaseFlightKeys()
-			tryAutoSkipLoading(lsGui)
-			AutoMission._needNoclip = false
-			AutoMission.Phase = "Loading"
-			AutoMission.StatusText = "Waiting for load..."
-			return
+		local loading, loadingScreen = isLoadingBlocking()
+		if loading then
+			tryAutoSkipLoading(loadingScreen)
+			standDown("Loading", "Waiting for load...")
+			return nil
 		end
 
 		local char, hrp, hum = Adapter.getLocalCharacter()
 		if not char or not hrp or not hum or hum.Health <= 0 then
-			releaseFlightKeys()
-			AutoMission._needNoclip = false
-			AutoMission.Phase = "Respawn"
-			AutoMission.StatusText = "Waiting for character..."
-			return
+			standDown("Respawn", "Waiting for character...")
+			return nil
 		end
-
 		if char ~= AutoMission._lastChar then
 			AutoMission._lastChar = char
 			AutoMission._spawnedAt = now
@@ -7481,665 +8575,442 @@ do
 			AutoMission._stuckCheckPos = hrp.Position
 			AutoMission._stuckCheckAt = now
 		end
-
-		-- Short settle window right after spawn / autoload so server initializes character state cleanly
-		if (LocalPlayer:GetAttribute("HasSpawned") == false) or (now - AutoMission._spawnedAt) < 1.8 then
+		-- The server needs a moment to set up a new character.
+		if LocalPlayer:GetAttribute("HasSpawned") == false or now - AutoMission._spawnedAt < 1.8 then
 			AutoMission._needNoclip = false
-			AutoMission.Phase = "Settle"
-			AutoMission.StatusText = "Spawning & settling..."
+			setStatus("Settle", "Spawning & settling...")
+			return nil
+		end
+		return char, hrp, hum
+	end
+
+	local function resetForMission(missionId, now)
+		AutoMission._lastMissionId = missionId
+		AutoMission._hadActiveMission = true
+		AutoMission._lastProgressAt = now
+		AutoMission._markerIdx = 1
+		AutoMission._enemy = nil
+		ClientCtx.MissionEscort.reset(now)
+		table.clear(AutoMission._itemCooldown)
+		table.clear(AutoMission._clickFirstAt)
+		AutoMission.Stats.missionsSeen += 1
+	end
+
+	local function toggleFamiliar(now)
+		AutoMission._lastToggleAt = now
+		if not (FamiliarToggle and FamiliarToggle:IsA("RemoteEvent")) then return false end
+		pcall(function() FamiliarToggle:FireServer() end)
+		return true
+	end
+
+	-- Overworld: queue for a mission at night and wait for the teleport.
+	local function stepQueue(char, hrp, dt, now, world)
+		releaseFlightKeys()
+		AutoMission._crowActive = false
+		AutoMission._eyeActive = false
+		AutoMission._hadActiveMission = false
+		AutoMission.ActiveTitle = ""
+
+		if stepMissionQuestionPopup(now) then
+			AutoMission.Phase = "ConfirmQueue"
 			return
 		end
 
-		-- Check whether we are inside a Mission Server or have an active mission entry
-		local missions = getActiveMissionInstances()
-		local inMissionServer = isInMissionServer()
-		local hasActiveMission = (#missions > 0)
-		local gamemode = tostring(Workspace:GetAttribute("MissionGamemode") or "")
-		AutoMission.ActiveGamemode = gamemode
-
-		if hasActiveMission then
-			local mId = missions[1].Name
-			if mId ~= AutoMission._lastMissionId then
-				AutoMission._lastMissionId = mId
-				AutoMission._hadActiveMission = true
-				AutoMission._lastProgressAt = now
-				AutoMission._markerIdx = 1
-				AutoMission._escortWaypoints = nil
-				AutoMission._escortDetourDir = nil
-				AutoMission._escortDetourUntil = 0
-				AutoMission._escortLastTurnAt = 0
-				AutoMission._escortLastVipPos = nil
-				AutoMission._escortBestGoalDist = 1e9
-				AutoMission._escortBestGoalAt = now
-				table.clear(AutoMission._escortAvoidZones)
-				table.clear(AutoMission._itemCooldown)
-				table.clear(AutoMission._clickFirstAt)
-				AutoMission.Stats.missionsSeen += 1
-			end
+		-- A combat tag blocks the queue, so wait where mobs cannot reach us.
+		if Cfg.missionHideWhileWait and not SAFE_HUB_WORLDS[world] then
+			AutoMission._needNoclip = true
+			Movement.holdUndergroundFloat(hrp, dt)
+		else
+			if AutoMission._needNoclip then Movement.popToSurfaceIfUnderground(char) end
+			AutoMission._needNoclip = false
 		end
 
-		-- ====================================================================
-		-- MODE A: OVERWORLD QUEUE LOOP (not in a Mission Server & no active mission)
-		-- ====================================================================
-		if (not inMissionServer) and (not hasActiveMission) then
-			releaseFlightKeys()
-			AutoMission._crowActive = false
-			AutoMission._eyeActive = false
-			AutoMission._hadActiveMission = false
-			AutoMission.ActiveTitle = ""
+		if not Cfg.missionAutoQueue then
+			setStatus("Idle", "Idle (Auto Queue OFF)")
+			return
+		end
 
-			-- 1. Always handle MISSION popup first!
-			if stepMissionQuestionPopup(now) then
-				AutoMission.Phase = "ConfirmQueue"
-				return
-			end
-
-			-- 2. In hostile overworld, optionally stay safely underground while waiting so mobs never combat-tag us
-			local inSafeHub = SAFE_HUB_WORLDS[curWorld] == true
-			if (not inSafeHub) and Cfg.missionHideWhileWait then
-				AutoMission._needNoclip = true
-				Movement.holdUndergroundFloat(hrp, cdt)
+		local isDay, untilNight = isDaytimeNow()
+		if char:GetAttribute("FamiliarOn") == true or LocalPlayer:GetAttribute("StartingQueue") == true then
+			if AutoMission._queuedSince <= 0 then AutoMission._queuedSince = now end
+			local waited = math.floor(now - AutoMission._queuedSince)
+			if not isDay and waited >= STALE_QUEUE_SECONDS and now - AutoMission._lastToggleAt >= 12 then
+				AutoMission._cancelResetMode = true
+				toggleFamiliar(now)
+				setStatus("RecycleQueue", "No mission after %ds, queueing again...", STALE_QUEUE_SECONDS)
+			elseif isDay then
+				setStatus("Queued", "Queued (Day, night in %s)", formatMMSS(untilNight))
 			else
-				if AutoMission._needNoclip then
-					Movement.popToSurfaceIfUnderground(char)
-				end
-				AutoMission._needNoclip = false
+				setStatus("Queued", "Queued for Mission (%ds)", waited)
 			end
-
-			if not Cfg.missionAutoQueue then
-				AutoMission.Phase = "Idle"
-				AutoMission.StatusText = "Idle (Auto Queue OFF)"
-				return
-			end
-
-			-- 3. Check if already queued (FamiliarOn == true or StartingQueue == true)
-			local isQueued = (char:GetAttribute("FamiliarOn") == true) or (LocalPlayer:GetAttribute("StartingQueue") == true)
-			if isQueued then
-				if AutoMission._queuedSince <= 0 then
-					AutoMission._queuedSince = now
-				end
-				local waited = math.floor(now - AutoMission._queuedSince)
-				local isDayNow, secToNight = isDaytimeNow()
-				-- Anti-stuck stale queue recycle: if queued > 105s during Night without teleporting, re-cycle once
-				if (not isDayNow) and waited >= 105 and (now - AutoMission._lastToggleAt) >= 12.0 then
-					AutoMission._lastToggleAt = now
-					AutoMission._cancelResetMode = true
-					if FamiliarToggle and FamiliarToggle:IsA("RemoteEvent") then
-						pcall(function() FamiliarToggle:FireServer() end)
-					end
-					AutoMission.Phase = "RecycleQueue"
-					AutoMission.StatusText = "Stale queue >105s — recycling..."
-					return
-				end
-				AutoMission.Phase = "Queued"
-				AutoMission.StatusText = isDayNow
-					and ("Queued (Day — night in %s)"):format(formatMMSS(secToNight))
-					or ("Queued for Mission (%ds)"):format(waited)
-				return
-			end
-
-			AutoMission._queuedSince = 0
-			AutoMission._cancelResetMode = false
-
-			-- 4. Daytime gate: wait cleanly for night (xx:07 UTC) without spamming FamiliarToggle
-			local isDay, secToNight = isDaytimeNow()
-			if isDay then
-				AutoMission.Phase = "WaitNight"
-				AutoMission.StatusText = ("Daytime — missions open in %s"):format(formatMMSS(secToNight))
-				return
-			end
-
-			-- 5. Combat tag gate: server rejects mission queue while InCombat
-			if Movement.isInCombat(char) then
-				AutoMission.Phase = "WaitCombat"
-				AutoMission.StatusText = "Waiting for combat tag to clear..."
-				return
-			end
-
-			-- 6. Fire FamiliarToggle to open MISSION confirmation popup
-			if (now - AutoMission._lastToggleAt) >= 5.5 then
-				AutoMission._lastToggleAt = now
-				if FamiliarToggle and FamiliarToggle:IsA("RemoteEvent") then
-					pcall(function() FamiliarToggle:FireServer() end)
-					AutoMission.Phase = "RequestQueue"
-					AutoMission.StatusText = "Calling Crow / Mission Queue..."
-					return
-				end
-			end
-
-			AutoMission.Phase = "QueueWait"
-			AutoMission.StatusText = "Waiting for Mission prompt..."
 			return
 		end
 
-		-- ====================================================================
-		-- MODE B: ACTIVE MISSION SOLVER (MissionServer or active State.missions)
-		-- ====================================================================
-		local mTitle, _, timerTag = getMissionMeta(missions)
-		AutoMission.ActiveTitle = (mTitle ~= "" and mTitle) or (gamemode ~= "" and gamemode) or "Mission"
+		AutoMission._queuedSince = 0
+		AutoMission._cancelResetMode = false
+		if isDay then
+			setStatus("WaitNight", "Daytime, missions open in %s", formatMMSS(untilNight))
+		elseif Movement.isInCombat(char) then
+			setStatus("WaitCombat", "Waiting for combat tag to clear...")
+		elseif now - AutoMission._lastToggleAt >= 5.5 and toggleFamiliar(now) then
+			setStatus("RequestQueue", "Calling the crow...")
+		else
+			setStatus("QueueWait", "Waiting for Mission prompt...")
+		end
+	end
 
-		-- Post-completion state: inside MissionServer after State.missions cleared -> pop to surface & await auto-teleport!
-		if inMissionServer and (not hasActiveMission) and AutoMission._hadActiveMission then
-			if AutoMission._needNoclip then
-				Movement.popToSurfaceIfUnderground(char)
+	-- World searches are slow, so they run about twice a second; the rest of the frame reads the last result.
+	local function scanMission(gamemode, char, pos, now)
+		local scan = AutoMission._scan
+		if now - scan.at >= 0.45 then
+			local markers = collectMissionMarkers(char)
+			scan = { at = now, markers = markers }
+			scan.prop, scan.propPart = findDestructiblePropTarget(gamemode, markers, pos)
+			scan.item, scan.itemDetector, scan.itemPart = findClickGatherTarget(gamemode, markers, pos, now)
+			scan.cart, scan.cartPart = findPayloadCart(pos)
+			if not scan.item then
+				scan.prompt, scan.promptPos = findMissionPromptTarget(gamemode, markers, pos, now)
 			end
+			AutoMission._scan = scan
+		end
+		if scan.prop and (not scan.prop.Parent or (tonumber(scan.prop:GetAttribute("PropHealth")) or 0) <= 0) then
+			scan.prop, scan.propPart = nil, nil
+		end
+		if scan.item and not (scan.item.Parent and scan.itemDetector and scan.itemDetector.Parent) then
+			scan.item, scan.itemDetector, scan.itemPart = nil, nil, nil
+		end
+		if scan.cart and not scan.cart.Parent then
+			scan.cart, scan.cartPart = nil, nil
+		end
+		if scan.prompt and not (scan.prompt.Parent and scan.prompt.Enabled) then
+			scan.prompt, scan.promptPos = nil, nil
+		end
+		return scan
+	end
+
+	-- Enemies chase us away from the marker or villager they were found by, so finish the one we are fighting.
+	local function currentEnemy(char, pos)
+		local enemy = AutoMission._enemy
+		if enemy and Movement.isValidFarmTarget(enemy, char, char:GetAttribute("Race"), "HostileNPC")
+			and (enemy.HumanoidRootPart.Position - pos).Magnitude < 150 then
+			return enemy
+		end
+		AutoMission._enemy = nil
+		return nil
+	end
+
+	-- Whoever is fighting us, even when it does not look like an enemy. Our tags carry the names of the models.
+	local function taggedAttacker(pos)
+		local live, tags = Workspace:FindFirstChild("Live"), LocalPlayer:FindFirstChild("CombatTags")
+		if not live or not tags then return nil end
+		local best, bestDist = nil, 60
+		for _, tag in ipairs(tags:GetChildren()) do
+			local model = live:FindFirstChild(tag.Name)
+			local root = model and model:FindFirstChild("HumanoidRootPart")
+			local hum = model and model:FindFirstChildOfClass("Humanoid")
+			if root and hum and hum.Health > 0 and not Players:GetPlayerFromCharacter(model)
+				and model:GetAttribute("EscortStalkActive") == nil and model:GetAttribute("Civ") ~= true then
+				local distance = (root.Position - pos).Magnitude
+				if distance < bestDist then best, bestDist = model, distance end
+			end
+		end
+		return best
+	end
+
+	-- Everything one mission frame needs, gathered once.
+	local function buildFrame(char, hrp, hum, dt, now, missions, gamemode, timerTag)
+		local pos = hrp.Position
+		local scan = scanMission(gamemode, char, pos, now)
+		local frame = {
+			char = char, hrp = hrp, hum = hum, pos = pos, dt = dt, now = now,
+			timerTag = timerTag, markers = scan.markers, scan = scan,
+		}
+		frame.killTarget, frame.killsLeft = getMissionKillListTargets(missions, char, pos)
+		local enemy = currentEnemy(char, pos) or taggedAttacker(pos)
+		frame.markerTarget = not frame.killTarget and (enemy or findEnemyMarkerTarget(scan.markers, char, pos)) or nil
+		frame.vip, frame.vipRoot = findEscortVip(char)
+		frame.vipThreat = frame.vipRoot and (enemy or findNearestHostileMissionNPC(char, frame.vipRoot.Position, 95)) or nil
+		frame.cartThreat = scan.cartPart and findNearestHostileMissionNPC(char, scan.cartPart.Position, 50) or nil
+		local pulling = scan.cart and scan.cart:FindFirstChild("CharacterPulling")
+		frame.pullingCart = pulling ~= nil and pulling.Value == char
+		if COMBAT_GAMEMODES[gamemode] or AutoMission._crowFrozen or AutoMission._eyeFrozen then
+			frame.nearestHostile = findNearestHostileMissionNPC(char, pos, 450)
+		end
+		return frame
+	end
+
+	-- Changes whenever the mission moves forward; the watchdog acts when it stays the same.
+	local function progressSignature(frame)
+		local scan = frame.scan
+		local health = 0
+		local enemy = frame.vipThreat or frame.killTarget or frame.markerTarget or frame.cartThreat or frame.nearestHostile
+		if enemy then
+			local enemyHum = enemy:FindFirstChildOfClass("Humanoid")
+			health = enemyHum and enemyHum.Health or 0
+		elseif scan.prop then
+			health = tonumber(scan.prop:GetAttribute("PropHealth")) or 0
+		end
+		-- Whatever travels: the villager, the crow or the eye, otherwise the item we are picking
+		local moving = frame.vipRoot and frame.vipRoot.Position
+			or AutoMission._crowActive and AutoMission._crowPos
+			or AutoMission._eyeActive and AutoMission._eyePos
+			or scan.itemPart and scan.itemPart.Position
+		return ("%s|%d|%d|%s|%d|%s"):format(
+			AutoMission.ActiveTitle, frame.killsLeft, #frame.markers,
+			scan.item and scan.item.Name or (scan.prop and scan.prop.Name or ""),
+			math.floor(health / 10),
+			moving and ("%d,%d"):format(math.floor(moving.X / 4), math.floor(moving.Z / 4)) or ""
+		)
+	end
+
+	-- When the script starts mid-flight the start event is long gone; the flying model and the camera tell us instead.
+	local function adoptRunningFlight()
+		local thrown = Workspace:FindFirstChild("Thrown")
+		if not thrown then return end
+		local camera = Workspace.CurrentCamera
+		local subject = camera and camera.CameraSubject
+		for _, flight in ipairs({
+			{ model = "CrowMission_ActiveCrow", subject = "CrowCamTarget", active = "_crowActive", frozen = "_crowFrozen", pos = "_crowPos" },
+			{ model = "DemonEyeRecon_Active", subject = "EyeCamTarget", active = "_eyeActive", frozen = "_eyeFrozen", pos = "_eyePos" },
+		}) do
+			local model = thrown:FindFirstChild(flight.model)
+			if model and not AutoMission[flight.active] and not AutoMission[flight.frozen]
+				and (not subject or subject.Name == flight.subject) then
+				AutoMission[flight.active] = true
+				local part = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+				if part then AutoMission[flight.pos] = part.Position end
+			end
+		end
+	end
+
+	local function fight(frame, target, phase, prefix)
+		local root = target:FindFirstChild("HumanoidRootPart")
+		local hum = target:FindFirstChildOfClass("Humanoid")
+		if root then requestStreamIfFar(root.Position, frame.pos, frame.now) end
+		AutoMission._needNoclip = true
+		AutoMission._enemy = target
+		Movement.engageTargetModel(frame.char, frame.hrp, frame.hum, target, frame.dt, Cfg.missionAutoAttack)
+		setMissionStatus(frame, phase, "%s%s (%d/%d)", prefix,
+			tostring(target:GetAttribute("NPCName") or target.Name),
+			hum and math.floor(hum.Health) or 0, hum and math.floor(hum.MaxHealth) or 0)
+	end
+
+	-- ------------------------------------------------------------------------
+	-- One handler per result of AutoMission.resolveMissionStep
+	-- ------------------------------------------------------------------------
+	local STEPS = {}
+
+	function STEPS.crow_fly(frame)
+		stepRemoteFlight(true, frame.dt, frame.now, frame.markers)
+	end
+
+	function STEPS.eye_fly(frame)
+		stepRemoteFlight(false, frame.dt, frame.now, frame.markers)
+	end
+
+	function STEPS.dialogue_advance(frame)
+		stepMissionDialogue(frame.now)
+		setMissionStatus(frame, "Dialogue", "Advancing dialogue")
+	end
+
+	function STEPS.payload_drop_and_kill(frame)
+		if not frame.pullingCart then
+			fight(frame, frame.cartThreat, "Combat", "Cart ambush, ")
+			return
+		end
+		-- The cart holds the character until the server lets go.
+		if PayloadCartEvent and frame.now - AutoMission._lastDropSend >= 0.5 then
+			AutoMission._lastDropSend = frame.now
+			pcall(function() PayloadCartEvent:FireServer("drop") end)
+		end
+		setMissionStatus(frame, "PayloadDrop", "Dropping cart for ambush")
+	end
+
+	function STEPS.escort_kill(frame)
+		fight(frame, frame.vipThreat, "EscortCombat", "Defending VIP vs ")
+	end
+
+	function STEPS.kill_list(frame)
+		fight(frame, frame.killTarget, "Combat", "")
+	end
+
+	function STEPS.kill_marker(frame)
+		fight(frame, frame.markerTarget, "Combat", "")
+	end
+
+	function STEPS.combat_fallback(frame)
+		fight(frame, frame.nearestHostile, "Combat", "")
+	end
+
+	function STEPS.prop_destroy(frame)
+		local hrp, prop, part = frame.hrp, frame.scan.prop, frame.scan.propPart
+		requestStreamIfFar(part.Position, frame.pos, frame.now)
+		AutoMission._needNoclip = true
+		-- The underground glide reads this as a depth below the prop, the surface glide as a Y offset: both must
+		-- end at the same "Below" point, or the attach snaps 17 studs every time the surface glide arrives.
+		local offset = Cfg.missionUseUnderground and PROP_DEPTH or -PROP_DEPTH
+		local arrived, distance = moveToPosition(hrp, part.Position, frame.dt, false, offset)
+		if arrived then
+			local attach = Movement.computeAttachCFrame(part.CFrame, "Below", PROP_DEPTH, 0)
+			if (attach.Position - hrp.Position).Magnitude <= 3.5 then
+				hrp.CFrame = attach
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				ClientCtx.Nav.noteCommand(hrp)
+			end
+			Movement.tryAutoM1(frame.char, frame.hum, Cfg.missionAutoAttack)
+		end
+		setMissionStatus(frame, "DestroyProp", "Destroying %s (HP %d, %dst)",
+			tostring(prop:GetAttribute("PropType") or prop.Name),
+			math.floor(tonumber(prop:GetAttribute("PropHealth")) or 0), math.floor(distance))
+	end
+
+	function STEPS.click_gather(frame)
+		local scan = frame.scan
+		requestStreamIfFar(scan.itemPart.Position, frame.pos, frame.now)
+		local arrived, distance = moveToPosition(frame.hrp, scan.itemPart.Position, frame.dt, true, 3)
+		if arrived or distance <= 7 then
+			tryClickCollectible(frame.char, frame.hum, scan.item, scan.itemDetector, scan.itemPart, frame.now)
+		end
+		setMissionStatus(frame, "Gather", "Gathering %s (%dst)", scan.item.Name, math.floor(distance))
+	end
+
+	function STEPS.payload_pull(frame)
+		local scan = frame.scan
+		if frame.pullingCart then
 			AutoMission._needNoclip = false
-			AutoMission.Phase = "Completed"
-			AutoMission.StatusText = "Mission complete — waiting return TP..."
+			if frame.dragsCart then setFlightKey(Enum.KeyCode.W, true) end
+			if PayloadCartEvent and frame.now - AutoMission._lastGreenSend >= GREEN_INTERVAL then
+				AutoMission._lastGreenSend = frame.now
+				pcall(function() PayloadCartEvent:FireServer("onGreen", true, true) end)
+			end
+			setMissionStatus(frame, "Payload", "Pulling supply cart")
 			return
 		end
+		local arrived, distance = moveToPosition(frame.hrp, scan.cartPart.Position, frame.dt, true, 3.2)
+		if arrived or distance <= 10 then
+			local prompt = scan.cart:FindFirstChildWhichIsA("ProximityPrompt", true)
+			if prompt and prompt.Enabled then triggerMissionPrompt(prompt) end
+		end
+		setMissionStatus(frame, "Payload", "Moving to supply cart (%dst)", math.floor(distance))
+	end
 
-		local myPos = hrp.Position
+	function STEPS.escort_follow(frame)
+		ClientCtx.MissionEscort.step(frame)
+	end
 
-		-- Brief surface checkpoint hold (for Area triggers & watchdog wakes)
+	function STEPS.prompt_interact(frame)
+		local prompt, position = frame.scan.prompt, frame.scan.promptPos
+		requestStreamIfFar(position, frame.pos, frame.now)
+		local range = prompt.MaxActivationDistance
+		local surface = prompt.RequiresLineOfSight or range < 9
+		local arrived, distance = moveToPosition(frame.hrp, position, frame.dt, surface, surface and 3 or 6.5)
+		if (arrived or distance <= math.max(5, range - 2)) and triggerMissionPrompt(prompt) then
+			AutoMission._itemCooldown[prompt] = frame.now + 2.5
+		end
+		setMissionStatus(frame, "Interact", "Interacting (%s, %dst)",
+			prompt.ObjectText ~= "" and prompt.ObjectText or "Prompt", math.floor(distance))
+	end
+
+	function STEPS.goto_marker(frame)
+		local markers = frame.markers
+		local index = (AutoMission._markerIdx - 1) % #markers + 1
+		local marker = markers[index]
+		requestStreamIfFar(marker.pos, frame.pos, frame.now)
+		local arrived, distance = moveToPosition(frame.hrp, marker.pos, frame.dt, false, nil)
+		if arrived then
+			-- Zones only count someone standing in them, so come up for a moment, but not onto a treetop.
+			local surfaceY = Movement.resolveGroundSurfaceY(marker.pos.X, marker.pos.Z, marker.pos.Y) or marker.pos.Y
+			surfaceY = math.min(surfaceY, marker.pos.Y + 3)
+			AutoMission._surfaceHoldPos = Vector3.new(marker.pos.X, surfaceY + 3.5, marker.pos.Z)
+			AutoMission._surfaceUntil = frame.now + 1.5
+			AutoMission._markerIdx = index % #markers + 1
+		end
+		setMissionStatus(frame, "Navigate", "To %s %d/%d (%dst)", marker.kind, index, #markers, math.floor(distance))
+	end
+
+	function STEPS.wait_finish(frame)
+		AutoMission._needNoclip = Cfg.missionUseUnderground
+		if Cfg.missionUseUnderground then Movement.holdUndergroundFloat(frame.hrp, frame.dt) end
+		setMissionStatus(frame, "WaitingStage", "Waiting next objective")
+	end
+
+	local function chooseStep(frame)
+		local scan = frame.scan
+		local dialogue = DialogueLocalMod and DialogueLocalMod.ActiveDialogue
+		return AutoMission.resolveMissionStep({
+			crowFlying           = AutoMission._crowActive and not AutoMission._crowFrozen,
+			eyeFlying            = AutoMission._eyeActive and not AutoMission._eyeFrozen,
+			hasDialogue          = dialogue ~= nil and not dialogue.Destroyed,
+			payloadThreat        = frame.cartThreat ~= nil,
+			escortThreat         = frame.vipThreat ~= nil,
+			hasKillListTarget    = frame.killTarget ~= nil,
+			hasEnemyMarkerTarget = frame.markerTarget ~= nil,
+			hasPropTarget        = scan.propPart ~= nil,
+			hasClickTarget       = scan.itemPart ~= nil,
+			hasPayloadCart       = scan.cartPart ~= nil,
+			hasEscortVip         = frame.vipRoot ~= nil,
+			hasPromptTarget      = scan.promptPos ~= nil,
+			hasMarker            = #frame.markers > 0,
+			hasFallbackHostile   = frame.nearestHostile ~= nil,
+		})
+	end
+
+	local function stepMission(char, hrp, hum, dt, now, missions, gamemode, timerTag)
 		if now < AutoMission._surfaceUntil and AutoMission._surfaceHoldPos then
 			AutoMission._needNoclip = false
 			hrp.AssemblyLinearVelocity = Vector3.zero
 			hrp.AssemblyAngularVelocity = Vector3.zero
 			hrp.CFrame = CFrame.new(AutoMission._surfaceHoldPos)
-			AutoMission.Phase = "AreaTouch"
-			AutoMission.StatusText = ("%s: Triggering area checkpoint..."):format(AutoMission.ActiveTitle)
+			ClientCtx.Nav.noteCommand(hrp)
+			setStatus("AreaTouch", "%s: Standing in the area", AutoMission.ActiveTitle)
 			return
 		end
 
-		-- Throttled world scans (~2 Hz) to eliminate 60Hz QueryDescendants FPS spikes!
-		if (now - AutoMission._lastScanAt) >= 0.45 then
-			AutoMission._lastScanAt = now
-			local mks = collectMissionMarkers(char)
-			AutoMission._cachedMarkers = mks
-			AutoMission._cachedPropModel, AutoMission._cachedPropPart = findDestructiblePropTarget(gamemode, mks, myPos)
-			AutoMission._cachedClickItem, AutoMission._cachedClickCD, AutoMission._cachedClickPart = findClickGatherTarget(gamemode, mks, myPos, now)
-			AutoMission._cachedCart, AutoMission._cachedCartPart = findPayloadCart(myPos)
-			if not AutoMission._cachedClickItem then
-				AutoMission._cachedPrompt, AutoMission._cachedPromptPos = findMissionPromptTarget(gamemode, mks, myPos, now)
-			else
-				AutoMission._cachedPrompt, AutoMission._cachedPromptPos = nil, nil
-			end
-		end
+		local frame = buildFrame(char, hrp, hum, dt, now, missions, gamemode, timerTag)
+		updateProgressAndWatchdog(progressSignature(frame), hrp, #missions > 0, now)
+		adoptRunningFlight()
 
-		local markers = AutoMission._cachedMarkers
-		local propModel, propPart = AutoMission._cachedPropModel, AutoMission._cachedPropPart
-		if propModel and (not propModel.Parent or (tonumber(propModel:GetAttribute("PropHealth")) or 0) <= 0) then
-			propModel, propPart = nil, nil
-			AutoMission._cachedPropModel, AutoMission._cachedPropPart = nil, nil
-		end
-		local clickItem, clickCD, clickPart = AutoMission._cachedClickItem, AutoMission._cachedClickCD, AutoMission._cachedClickPart
-		if clickItem and (not clickItem.Parent or not clickCD or not clickCD.Parent) then
-			clickItem, clickCD, clickPart = nil, nil, nil
-			AutoMission._cachedClickItem, AutoMission._cachedClickCD, AutoMission._cachedClickPart = nil, nil, nil
-		end
-		local cartModel, cartPart = AutoMission._cachedCart, AutoMission._cachedCartPart
-		if cartModel and not cartModel.Parent then
-			cartModel, cartPart = nil, nil
-			AutoMission._cachedCart, AutoMission._cachedCartPart = nil, nil
-		end
-		local promptTarget, promptPos = AutoMission._cachedPrompt, AutoMission._cachedPromptPos
-		if promptTarget and (not promptTarget.Parent or not promptTarget.Enabled) then
-			promptTarget, promptPos = nil, nil
-			AutoMission._cachedPrompt, AutoMission._cachedPromptPos = nil, nil
-		end
+		local step = chooseStep(frame)
+		-- An older cart has no remote for its speed and is dragged with W.
+		frame.dragsCart = step == "payload_pull" and frame.pullingCart
+			and char:FindFirstChild("PauseCharacter") ~= nil and char:FindFirstChild("NoAutoRotate") ~= nil
+		if step ~= "crow_fly" and step ~= "eye_fly" and not frame.dragsCart then releaseFlightKeys() end
+		STEPS[step](frame)
+	end
 
-		-- Fast per-frame live entity checks (O(N) on small Workspace.Live)
-		local killTarget, killAliveCount = getMissionKillListTargets(missions, char, myPos)
-		local enemyMkTarget = (not killTarget) and findEnemyMarkerTarget(markers, char, myPos) or nil
-		local escortVip, escortHrp = findEscortVip(char)
-		local escortThreat = escortHrp and findNearestHostileMissionNPC(char, escortHrp.Position, 95) or nil
-		local pullingCart = cartModel and cartModel:FindFirstChild("CharacterPulling") and (cartModel.CharacterPulling.Value == char) or false
-		local cartThreat = cartPart and findNearestHostileMissionNPC(char, cartPart.Position, 50) or nil
-		local hasDlg = DialogueLocalMod and DialogueLocalMod.ActiveDialogue ~= nil and (not DialogueLocalMod.ActiveDialogue.Destroyed) or false
-		local fallbackHostile = (COMBAT_GAMEMODES[gamemode] or AutoMission._crowFrozen or AutoMission._eyeFrozen)
-			and findNearestHostileMissionNPC(char, myPos, 450) or nil
-
-		-- Build progress signature for anti-stuck watchdog (includes Escort VIP position!)
-		local targetHpBucket = 0
-		local activeCombatRef = escortThreat or killTarget or enemyMkTarget or cartThreat or fallbackHostile
-		if activeCombatRef then
-			local th = activeCombatRef:FindFirstChildOfClass("Humanoid")
-			targetHpBucket = th and math.floor(th.Health / 10) or 0
-		elseif propModel then
-			targetHpBucket = math.floor((tonumber(propModel:GetAttribute("PropHealth")) or 0) / 10)
-		end
-		local vipPosTag = escortHrp and ("%d,%d"):format(math.floor(escortHrp.Position.X / 4), math.floor(escortHrp.Position.Z / 4)) or ""
-		local progressSig = ("%s|%d|%d|%s|%d|%s"):format(
-			AutoMission.ActiveTitle,
-			killAliveCount,
-			#markers,
-			clickItem and clickItem.Name or (propModel and propModel.Name or ""),
-			targetHpBucket,
-			vipPosTag
-		)
-		updateProgressAndWatchdog(progressSig, hrp, hasActiveMission, now)
-
-		-- Late-join recovery for CrowDispatch / DemonEyeRecon when autoload runs after startCrow / startEye
-		-- Verified model & camera subject names (CrowMissionClient.luau:168,224; DemonEyeReconClient.luau:512,575)
-		local thrownF = Workspace:FindFirstChild("Thrown")
-		local curCamSubj = Workspace.CurrentCamera and Workspace.CurrentCamera.CameraSubject
-		if thrownF then
-			local activeCrow = thrownF:FindFirstChild("CrowMission_ActiveCrow")
-			if activeCrow and (not AutoMission._crowActive) and (not AutoMission._crowFrozen) then
-				if (not curCamSubj) or curCamSubj.Name == "CrowCamTarget" then
-					AutoMission._crowActive = true
-					local cp = activeCrow.PrimaryPart or activeCrow:FindFirstChildWhichIsA("BasePart", true)
-					if cp then AutoMission._crowPos = cp.Position end
-				end
-			end
-			local activeEye = thrownF:FindFirstChild("DemonEyeRecon_Active")
-			if activeEye and (not AutoMission._eyeActive) and (not AutoMission._eyeFrozen) then
-				if (not curCamSubj) or curCamSubj.Name == "EyeCamTarget" then
-					AutoMission._eyeActive = true
-					local ep = activeEye.PrimaryPart or activeEye:FindFirstChildWhichIsA("BasePart", true)
-					if ep then AutoMission._eyePos = ep.Position end
-				end
-			end
-		end
-
-		-- Resolve highest-priority action deterministically
-		local snap = {
-			crowFlying           = AutoMission._crowActive and (not AutoMission._crowFrozen),
-			eyeFlying            = AutoMission._eyeActive and (not AutoMission._eyeFrozen),
-			hasDialogue          = hasDlg,
-			payloadThreat        = (cartThreat ~= nil),
-			escortThreat         = (escortThreat ~= nil),
-			hasKillListTarget    = (killTarget ~= nil),
-			hasEnemyMarkerTarget = (enemyMkTarget ~= nil),
-			hasPropTarget        = (propModel ~= nil and propPart ~= nil),
-			hasClickTarget       = (clickItem ~= nil and clickCD ~= nil and clickPart ~= nil),
-			hasPayloadCart       = (cartModel ~= nil and cartPart ~= nil),
-			hasEscortVip         = (escortVip ~= nil and escortHrp ~= nil),
-			hasPromptTarget      = (promptTarget ~= nil and promptPos ~= nil),
-			hasAreaSurface       = false,
-			hasMarker            = (#markers > 0),
-			hasFallbackHostile   = (fallbackHostile ~= nil),
-		}
-		local action = AutoMission.resolveMissionStep(snap)
-
-		if action == "crow_fly" then
-			stepRemoteFlight(true, cdt, now, markers)
-			return
-		elseif action == "eye_fly" then
-			stepRemoteFlight(false, cdt, now, markers)
+	local function stepMissionHeartbeat(dt)
+		if not ClientCtx.isAlive() then return end
+		if not FamiliarToggle or not _crowHooked or not DayNightWheel then ensureRemoteHooks() end
+		if not Cfg.autoMissionEnabled then
+			standDown("Off", "Off")
 			return
 		end
 
-		-- Release flight keys whenever not actively piloting Crow / DemonEye (unless legacy CartDrag needs W)
-		local inLegacyCartDrag = (action == "payload_pull") and pullingCart and (char:FindFirstChild("PauseCharacter") ~= nil) and (char:FindFirstChild("NoAutoRotate") ~= nil)
-		if not inLegacyCartDrag then
-			releaseFlightKeys()
+		local now = os.clock()
+		dt = math.clamp(dt or 0.016, 0.002, 0.08)
+		local world = Movement.getCurrentWorld()
+		local char, hrp, hum = readyCharacter(now, world)
+		if not char then return end
+
+		local missions = getActiveMissionInstances()
+		local gamemode = tostring(Workspace:GetAttribute("MissionGamemode") or "")
+		AutoMission.ActiveGamemode = gamemode
+		if #missions > 0 then
+			if missions[1].Name ~= AutoMission._lastMissionId then resetForMission(missions[1].Name, now) end
+		elseif not isInMissionServer() then
+			stepQueue(char, hrp, dt, now, world)
+			return
 		end
 
-		if action == "dialogue_advance" then
-			stepMissionDialogue(now)
-			AutoMission.Phase = "Dialogue"
-			AutoMission.StatusText = ("%s: Advancing dialogue%s"):format(AutoMission.ActiveTitle, timerTag)
+		local title, timerTag = getMissionMeta(missions)
+		AutoMission.ActiveTitle = (title ~= "" and title) or (gamemode ~= "" and gamemode) or "Mission"
+		if #missions == 0 and AutoMission._hadActiveMission then
+			if AutoMission._needNoclip then Movement.popToSurfaceIfUnderground(char) end
+			AutoMission._needNoclip = false
+			setStatus("Completed", "Mission complete, waiting for the return teleport...")
 			return
-		elseif action == "payload_drop_and_kill" and cartThreat then
-			if pullingCart then
-				if PayloadCartEvent and (now - AutoMission._lastDropSend) >= 0.5 then
-					AutoMission._lastDropSend = now
-					pcall(function() PayloadCartEvent:FireServer("drop") end)
-				end
-				-- Wait 1-2 frames for CharacterPulling + AlignPosition to release cleanly before diving underground
-				AutoMission.Phase = "PayloadDrop"
-				AutoMission.StatusText = ("%s: Dropping cart for ambush%s"):format(AutoMission.ActiveTitle, timerTag)
-				return
-			end
-			AutoMission._needNoclip = true
-			Movement.engageTargetModel(char, hrp, hum, cartThreat, cdt, Cfg.missionAutoAttack)
-			AutoMission.Phase = "Combat"
-			AutoMission.StatusText = ("%s: Clearing cart ambush%s"):format(AutoMission.ActiveTitle, timerTag)
-			return
-		elseif action == "escort_kill" and escortThreat then
-			local tHrp = escortThreat:FindFirstChild("HumanoidRootPart")
-			local tHum = escortThreat:FindFirstChildOfClass("Humanoid")
-			local tName = tostring(escortThreat:GetAttribute("NPCName") or escortThreat.Name)
-			if tHrp then requestStreamIfFar(tHrp.Position, myPos, now) end
-			AutoMission._needNoclip = true
-			Movement.engageTargetModel(char, hrp, hum, escortThreat, cdt, Cfg.missionAutoAttack)
-			AutoMission.Phase = "EscortCombat"
-			AutoMission.StatusText = ("%s: Defending VIP vs %s (%d/%d)%s"):format(
-				AutoMission.ActiveTitle, tName,
-				tHum and math.floor(tHum.Health) or 0,
-				tHum and math.floor(tHum.MaxHealth) or 0,
-				timerTag
-			)
-			return
-		elseif (action == "kill_list" and killTarget) or (action == "kill_marker" and enemyMkTarget) or (action == "combat_fallback" and fallbackHostile) then
-			local target = (action == "kill_list" and killTarget)
-				or (action == "kill_marker" and enemyMkTarget)
-				or fallbackHostile
-			local tHrp = target:FindFirstChild("HumanoidRootPart")
-			local tHum = target:FindFirstChildOfClass("Humanoid")
-			local tName = tostring(target:GetAttribute("NPCName") or target.Name)
-			if tHrp then requestStreamIfFar(tHrp.Position, myPos, now) end
-			AutoMission._needNoclip = true
-			Movement.engageTargetModel(char, hrp, hum, target, cdt, Cfg.missionAutoAttack)
-			AutoMission.Phase = "Combat"
-			AutoMission.StatusText = ("%s: %s (%d/%d)%s"):format(
-				AutoMission.ActiveTitle, tName,
-				tHum and math.floor(tHum.Health) or 0,
-				tHum and math.floor(tHum.MaxHealth) or 0,
-				timerTag
-			)
-			return
-		elseif action == "prop_destroy" and propModel and propPart then
-			requestStreamIfFar(propPart.Position, myPos, now)
-			AutoMission._needNoclip = true
-			local arrived, dist = moveToPosition(hrp, propPart.Position, cdt, false, 8.5)
-			if arrived then
-				hrp.CFrame = Movement.computeAttachCFrame(propPart.CFrame, "Below", 8.5, 0)
-				hrp.AssemblyLinearVelocity = Vector3.zero
-				Movement.tryAutoM1(char, hum, Cfg.missionAutoAttack)
-			end
-			local php = math.floor(tonumber(propModel:GetAttribute("PropHealth")) or 0)
-			AutoMission.Phase = "DestroyProp"
-			AutoMission.StatusText = ("%s: Destroying %s (HP %d, %dst)%s"):format(
-				AutoMission.ActiveTitle, tostring(propModel:GetAttribute("PropType") or propModel.Name), php, math.floor(dist), timerTag
-			)
-			return
-		elseif action == "click_gather" and clickItem and clickCD and clickPart then
-			requestStreamIfFar(clickPart.Position, myPos, now)
-			-- Glide smoothly right above collectible (distance ~3 st, strictly within ClickDetector 15 st radius!)
-			local arrived, dist = moveToPosition(hrp, clickPart.Position, cdt, true, 3.0)
-			if arrived or dist <= 7.0 then
-				tryClickCollectible(char, hrp, hum, clickItem, clickCD, clickPart, now)
-			end
-			AutoMission.Phase = "Gather"
-			AutoMission.StatusText = ("%s: Gathering %s (%dst)%s"):format(
-				AutoMission.ActiveTitle, clickItem.Name, math.floor(dist), timerTag
-			)
-			return
-		elseif action == "payload_pull" and cartModel and cartPart then
-			if pullingCart then
-				AutoMission._needNoclip = false
-				if inLegacyCartDrag then
-					setFlightKey(Enum.KeyCode.W, true)
-				end
-				if PayloadCartEvent and (now - AutoMission._lastGreenSend) >= 0.30 then
-					AutoMission._lastGreenSend = now
-					pcall(function() PayloadCartEvent:FireServer("onGreen", true, true) end)
-				end
-				AutoMission.Phase = "Payload"
-				AutoMission.StatusText = ("%s: Pulling supply cart (Max Speed)%s"):format(AutoMission.ActiveTitle, timerTag)
-			else
-				local arrived, dist = moveToPosition(hrp, cartPart.Position, cdt, true, 3.2)
-				if arrived or dist <= 10.0 then
-					local cartPrompt = cartModel:FindFirstChildWhichIsA("ProximityPrompt", true)
-					if cartPrompt and cartPrompt.Enabled then
-						triggerMissionPrompt(cartPrompt)
-					end
-				end
-				AutoMission.Phase = "Payload"
-				AutoMission.StatusText = ("%s: Moving to supply cart (%dst)%s"):format(AutoMission.ActiveTitle, math.floor(dist), timerTag)
-			end
-			return
-		elseif action == "escort_follow" and escortVip and escortHrp then
-			-- Street-level navmesh Escort leader + Net-Progress anti-pingpong + 360-deg committed dead-end escape!
-			local vPos = escortHrp.Position
-			local areaPos = nil
-			for _, mk in ipairs(markers) do
-				if mk.kind == "Area" then areaPos = mk.pos; break end
-			end
-			local distToGoal = areaPos and Vector3.new(areaPos.X - vPos.X, 0, areaPos.Z - vPos.Z).Magnitude or 0
-
-			-- Prune expired avoid zones
-			for i = #AutoMission._escortAvoidZones, 1, -1 do
-				if now >= AutoMission._escortAvoidZones[i].expireAt then
-					table.remove(AutoMission._escortAvoidZones, i)
-				end
-			end
-
-			-- Helper to enter a committed dead-end escape detour (never flip-flops on single frames!)
-			local function startCommittedDetour(avoidPos, avoidRadius, escapeDist, maxDur)
-				addAvoidZone(avoidPos, avoidRadius, 120.0, now)
-				local escDir = pickBestEscapeDirection(vPos, areaPos, char, escortVip, now, AutoMission._escortDetourDir)
-				if escDir then
-					AutoMission._escortDetourDir    = escDir
-					AutoMission._escortDetourOrigin = vPos
-					AutoMission._escortDetourTarget = escapeDist
-					AutoMission._escortDetourUntil  = now + maxDur
-					AutoMission._escortWaypoints    = nil
-					AutoMission._escortPathAt       = 0
-				end
-			end
-
-			-- Track BOTH raw VIP stall (3.5s) AND net progress toward destination (7.5s anti-pingpong!)
-			if not AutoMission._escortLastVipPos then
-				AutoMission._escortLastVipPos   = vPos
-				AutoMission._escortLastVipMove  = now
-				AutoMission._escortBestGoalDist = distToGoal
-				AutoMission._escortBestGoalAt   = now
-			else
-				if (vPos - AutoMission._escortLastVipPos).Magnitude >= 3.5 then
-					AutoMission._escortLastVipPos  = vPos
-					AutoMission._escortLastVipMove = now
-				end
-				if distToGoal > 0 and distToGoal < (AutoMission._escortBestGoalDist - 10) then
-					AutoMission._escortBestGoalDist = distToGoal
-					AutoMission._escortBestGoalAt   = now
-				end
-
-				local rawStalled = (now - AutoMission._escortLastVipMove) >= 3.5
-				local pingPongStalled = (not AutoMission._escortDetourDir) and distToGoal > 25 and (now - AutoMission._escortBestGoalAt) >= 7.5
-				if (rawStalled or pingPongStalled) and (myPos - vPos).Magnitude <= 30 then
-					startCommittedDetour(vPos, pingPongStalled and 56 or 44, pingPongStalled and 85 or 55, pingPongStalled and 9.0 or 6.0)
-					AutoMission._escortLastVipPos   = vPos
-					AutoMission._escortLastVipMove  = now
-					AutoMission._escortBestGoalDist = distToGoal
-					AutoMission._escortBestGoalAt   = now
-				end
-			end
-
-			-- Exit committed detour only once VIP cleared the full escape distance (or detour timed out)
-			if AutoMission._escortDetourDir and AutoMission._escortDetourOrigin then
-				local escapedDist = (vPos - AutoMission._escortDetourOrigin).Magnitude
-				local targetEsc = AutoMission._escortDetourTarget or 55
-				if now >= AutoMission._escortDetourUntil or escapedDist >= targetEsc then
-					AutoMission._escortDetourDir    = nil
-					AutoMission._escortDetourOrigin = nil
-					AutoMission._escortDetourUntil  = 0
-					AutoMission._escortWaypoints    = nil
-					AutoMission._escortPathAt       = 0
-					AutoMission._escortBestGoalDist = distToGoal
-					AutoMission._escortBestGoalAt   = now
-				end
-			end
-
-			local leadPos = vPos
-			local inDetour = AutoMission._escortDetourDir ~= nil
-			if inDetour then
-				local dDir = AutoMission._escortDetourDir
-				local fwdClear = measureStreetClearance(vPos, dDir, 18, char, escortVip)
-				local walked = AutoMission._escortDetourOrigin and (vPos - AutoMission._escortDetourOrigin).Magnitude or 0
-				local goalDir = areaPos and Vector3.new(areaPos.X - vPos.X, 0, areaPos.Z - vPos.Z) or nil
-				goalDir = (goalDir and goalDir.Magnitude > 5) and goalDir.Unit or nil
-
-				-- Check perpendicular side-street openings (L-turn exits like Tokyo -968 -> +Z!)
-				local canTurn = (fwdClear < 9.5) or (walked >= 8 and (now - AutoMission._escortLastTurnAt) >= 1.8)
-				if canTurn then
-					local leftDir = Vector3.new(-dDir.Z, 0, dDir.X)
-					local rightDir = Vector3.new(dDir.Z, 0, -dDir.X)
-					local lClear, lWalk = measureStreetClearance(vPos, leftDir, 28, char, escortVip)
-					local rClear, rWalk = measureStreetClearance(vPos, rightDir, 28, char, escortVip)
-					local curGoalDot = goalDir and dDir:Dot(goalDir) or 0
-					local bestSide, bestSideScore = nil, -1e9
-					local function considerSide(sDir, sClear, sWalk)
-						if not (sWalk and sClear >= 18) then return end
-						if isMovingIntoAvoidZone(vPos, vPos + sDir * 16, now) then return end
-						local sDot = goalDir and sDir:Dot(goalDir) or 0
-						-- If ahead is still wide open (>=12 st), only turn if side road improves goal alignment!
-						if fwdClear >= 12 and sDot <= (curGoalDot + 0.15) then return end
-						local sc = sClear + sDot * 22
-						if sc > bestSideScore then
-							bestSideScore = sc
-							bestSide = sDir
-						end
-					end
-					considerSide(leftDir, lClear, lWalk)
-					considerSide(rightDir, rClear, rWalk)
-					if bestSide then
-						AutoMission._escortDetourDir    = bestSide
-						AutoMission._escortDetourOrigin = vPos
-						AutoMission._escortLastTurnAt   = now
-						AutoMission._escortDetourUntil  = math.max(AutoMission._escortDetourUntil, now + 5.5)
-						dDir = bestSide
-						fwdClear = measureStreetClearance(vPos, dDir, 18, char, escortVip)
-					end
-				end
-
-				-- Walk ALL the way to the corner (never bounce early 13 studs before an L-turn!)
-				if fwdClear >= 5.5 then
-					local stepDist = math.min(12, math.max(3.5, fwdClear - 2.2))
-					local cand = vPos + dDir * stepDist
-					leadPos = Vector3.new(cand.X, vPos.Y, cand.Z)
-				else
-					-- True dead-end wall reached (<5.5 st ahead): blacklist wall & pick non-reversing escape
-					addAvoidZone(vPos + dDir * 8, 36, 90.0, now)
-					local fresh = pickBestEscapeDirection(vPos, areaPos, char, escortVip, now, dDir)
-					if fresh then
-						AutoMission._escortDetourDir    = fresh
-						AutoMission._escortDetourOrigin = vPos
-						dDir = fresh
-					end
-					local cand = vPos + dDir * 10
-					leadPos = Vector3.new(cand.X, vPos.Y, cand.Z)
-				end
-			else
-				if areaPos and distToGoal > 12 then
-					requestEscortPathAsync(vPos, areaPos, char, escortVip, now)
-					local flatDir = Vector3.new(areaPos.X - vPos.X, 0, areaPos.Z - vPos.Z).Unit
-					requestStreamIfFar(vPos + flatDir * math.min(distToGoal, 180), myPos, now)
-				end
-
-				local wps = AutoMission._escortWaypoints
-				if areaPos and distToGoal <= 14 then
-					-- Walk VIP all the way into the center of the destination zone!
-					leadPos = areaPos
-				elseif type(wps) == "table" and #wps > 0 then
-					while AutoMission._escortWpIdx < #wps and (wps[AutoMission._escortWpIdx] - vPos).Magnitude < 9 do
-						AutoMission._escortWpIdx += 1
-					end
-					local chosen = wps[AutoMission._escortWpIdx]
-					for i = AutoMission._escortWpIdx, #wps do
-						local dVip = (wps[i] - vPos).Magnitude
-						chosen = wps[i]
-						if dVip >= 10 then break end
-					end
-					local toChosen = chosen - vPos
-					if toChosen.Magnitude > 14 then
-						chosen = vPos + toChosen.Unit * 14
-					end
-					-- Committed LOS guard: if chosen waypoint is blocked by a solid box/wall, blacklist it & commit to detour!
-					if hasClearStreetLOS(vPos, chosen, char, escortVip) and (not isPosInAvoidZones(chosen, now)) then
-						leadPos = chosen
-					else
-						startCommittedDetour(chosen, 48, 65, 7.5)
-						if AutoMission._escortDetourDir then
-							local fClr = measureStreetClearance(vPos, AutoMission._escortDetourDir, 16, char, escortVip)
-							local stepD = math.min(12, math.max(3.5, fClr - 2.2))
-							leadPos = Vector3.new(vPos.X + AutoMission._escortDetourDir.X * stepD, vPos.Y, vPos.Z + AutoMission._escortDetourDir.Z * stepD)
-						else
-							leadPos = chosen
-						end
-					end
-				elseif areaPos and distToGoal > 14 then
-					local flatDir = Vector3.new(areaPos.X - vPos.X, 0, areaPos.Z - vPos.Z).Unit
-					local cand = Vector3.new(vPos.X + flatDir.X * 10, vPos.Y, vPos.Z + flatDir.Z * 10)
-					if hasClearStreetLOS(vPos, cand, char, escortVip) and (not isPosInAvoidZones(cand, now)) then
-						leadPos = cand
-					else
-						startCommittedDetour(cand, 48, 65, 7.5)
-						if AutoMission._escortDetourDir then
-							local fClr = measureStreetClearance(vPos, AutoMission._escortDetourDir, 16, char, escortVip)
-							local stepD = math.min(12, math.max(3.5, fClr - 2.2))
-							leadPos = Vector3.new(vPos.X + AutoMission._escortDetourDir.X * stepD, vPos.Y, vPos.Z + AutoMission._escortDetourDir.Z * stepD)
-						else
-							leadPos = cand
-						end
-					end
-				end
-			end
-
-			-- Tether check: never outrun the VIP!
-			local meToVip = (myPos - vPos).Magnitude
-			local targetStand = Vector3.new(leadPos.X, math.min(leadPos.Y, vPos.Y + 4) + 2.2, leadPos.Z)
-			if meToVip > 40 then
-				moveToPosition(hrp, vPos, cdt, true, 2.5)
-			else
-				AutoMission._needNoclip = false
-				local diff = targetStand - myPos
-				local dStep = diff.Magnitude
-				local escortMoveSpd = 34
-				if dStep > 2.0 then
-					hrp.AssemblyLinearVelocity = Vector3.zero
-					hrp.AssemblyAngularVelocity = Vector3.zero
-					local nextP = myPos + diff.Unit * math.min(dStep, escortMoveSpd * cdt)
-					local flat = Vector3.new(diff.X, 0, diff.Z)
-					if flat.Magnitude > 0.05 then
-						hrp.CFrame = CFrame.lookAt(nextP, nextP + flat.Unit)
-					else
-						hrp.CFrame = CFrame.new(nextP)
-					end
-				else
-					hrp.AssemblyLinearVelocity = Vector3.zero
-					hrp.AssemblyAngularVelocity = Vector3.zero
-				end
-			end
-
-			local vHum = escortVip:FindFirstChildOfClass("Humanoid")
-			AutoMission.Phase = inDetour and "EscortDetour" or "Escort"
-			AutoMission.StatusText = ("%s: %s VIP (HP %d, %dst to goal)%s"):format(
-				AutoMission.ActiveTitle,
-				inDetour and "Unstucking" or "Escorting",
-				vHum and math.floor(vHum.Health) or 0,
-				math.floor(distToGoal),
-				timerTag
-			)
-			return
-		elseif action == "prompt_interact" and promptTarget and promptPos then
-			requestStreamIfFar(promptPos, myPos, now)
-			local stayAbove = (promptTarget.RequiresLineOfSight == true) or ((promptTarget.MaxActivationDistance or 10) < 9)
-			local arrived, dist = moveToPosition(hrp, promptPos, cdt, stayAbove, stayAbove and 3.0 or 6.5)
-			if arrived or dist <= math.max(5.0, (promptTarget.MaxActivationDistance or 10) - 2.0) then
-				if triggerMissionPrompt(promptTarget) then
-					AutoMission._itemCooldown[promptTarget] = now + 2.5
-				end
-			end
-			AutoMission.Phase = "Interact"
-			AutoMission.StatusText = ("%s: Interacting (%s, %dst)%s"):format(
-				AutoMission.ActiveTitle,
-				tostring(promptTarget.ObjectText ~= "" and promptTarget.ObjectText or "Prompt"),
-				math.floor(dist),
-				timerTag
-			)
-			return
-		elseif action == "goto_marker" and #markers > 0 then
-			local idx = ((AutoMission._markerIdx - 1) % #markers) + 1
-			local mk = markers[idx]
-			requestStreamIfFar(mk.pos, myPos, now)
-			local arrived, dist = moveToPosition(hrp, mk.pos, cdt, false, nil)
-			if arrived then
-				-- Brief surface touch on Area/Objective arrival so server zone triggers fire reliably!
-				local surfY = Movement.resolveGroundSurfaceY(mk.pos.X, mk.pos.Z, mk.pos.Y)
-				AutoMission._surfaceHoldPos = Vector3.new(mk.pos.X, (surfY or mk.pos.Y) + 3.5, mk.pos.Z)
-				AutoMission._surfaceUntil = now + 1.5
-				AutoMission._markerIdx = (idx % #markers) + 1
-			end
-			AutoMission.Phase = "Navigate"
-			AutoMission.StatusText = ("%s: To %s %d/%d (%dst)%s"):format(
-				AutoMission.ActiveTitle, mk.kind, idx, #markers, math.floor(dist), timerTag
-			)
-			return
-		else
-			-- Waiting for server stage transition or mission completion
-			if Cfg.missionUseUnderground then
-				AutoMission._needNoclip = true
-				Movement.holdUndergroundFloat(hrp, cdt)
-			else
-				AutoMission._needNoclip = false
-			end
-			AutoMission.Phase = "WaitingStage"
-			AutoMission.StatusText = ("%s: Waiting next objective%s"):format(AutoMission.ActiveTitle, timerTag)
 		end
+		stepMission(char, hrp, hum, dt, now, missions, gamemode, timerTag)
 	end
 
 	-- ========================================================================
@@ -8165,7 +9036,519 @@ do
 
 	ClientCtx.AutoMission = AutoMission
 end
+end
 
+do -- 05e_mission_escort.lua
+-- ============================================================================
+-- FLUFFY (DEMON HUNTER), 05E MISSION ESCORT
+-- The villager walks after us, so we lead it along the streets and around dead ends.
+-- ============================================================================
+do
+	local ClientCtx = rawget(_G, "__ClientCtxNS")
+	assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 05e_mission_escort.lua")
+
+	local Workspace          = ClientCtx.Services.Workspace
+	local LocalPlayer        = ClientCtx.Services.LocalPlayer
+	local PathfindingService = game:GetService("PathfindingService")
+	local AutoMission        = ClientCtx.AutoMission
+
+	local ESCORT_SPEED = 34
+	local ESCORT_TETHER = 40
+	local FIRST_AMBUSH_WAIT = 400
+
+	local Escort = {}
+	local state
+
+	function Escort.reset(now)
+		state = {
+			waypoints = nil,
+			waypointIndex = 1,
+			pathAt = 0,
+			computing = false,
+			-- The villager does not walk before the first ambush is beaten (it came 130 to 284 s into the mission)
+			startedAt = nil,
+			hasWalked = false,
+			lastVipPos = nil,
+			lastVipMove = 0,
+			bestGoalDistance = math.huge,
+			bestGoalAt = now,
+			-- A detour is one committed way out of a dead end
+			detourDir = nil,
+			detourOrigin = nil,
+			detourDistance = 55,
+			detourUntil = 0,
+			lastTurnAt = 0,
+			avoidZones = {}, -- { pos, radius, expireAt }
+		}
+	end
+	Escort.reset(os.clock())
+
+	-- Street level only: with roofs, trees and props excluded the escort path stays off the roofs
+	local function resolveStreetGroundY(x, z, refY)
+		local rp = RaycastParams.new()
+		rp.FilterType = Enum.RaycastFilterType.Exclude
+		rp.RespectCanCollide = true
+		local excl = {}
+		for _, n in ipairs({ "Live", "Thrown", "Heads", "NewTrees", "Yasu's_Stylized_Tree_Pack", "Props", "Brushables", "MapProps", "Clothes", "InvisibleWalls", "DarknessBarriers", "Debris", "SnowForest" }) do
+			local f = Workspace:FindFirstChild(n)
+			if f then excl[#excl + 1] = f end
+		end
+		local mapF = Workspace:FindFirstChild("Map")
+		if mapF then
+			local bld = mapF:FindFirstChild("Buildings")
+			if bld then excl[#excl + 1] = bld end
+			local loose = mapF:FindFirstChild("Loose Parts")
+			if loose then excl[#excl + 1] = loose end
+		end
+		if LocalPlayer.Character then excl[#excl + 1] = LocalPlayer.Character end
+		rp.FilterDescendantsInstances = excl
+		local topY = math.max((refY or 60) + 180, 450)
+		local hit = Workspace:Raycast(Vector3.new(x, topY, z), Vector3.new(0, -(topY + 400), 0), rp)
+		if hit then
+			return hit.Position.Y
+		end
+		return nil
+	end
+
+	local function isPosInAvoidZones(pos, now)
+		for _, z in ipairs(state.avoidZones) do
+			local r = z.radius or 48
+			if now < z.expireAt and (Vector3.new(pos.X - z.pos.X, 0, pos.Z - z.pos.Z)).Magnitude < r then
+				return true
+			end
+		end
+		return false
+	end
+
+	-- True when a step enters an avoid zone or goes deeper into one; walking out is fine
+	local function isMovingIntoAvoidZone(fromPos, toPos, now)
+		for _, z in ipairs(state.avoidZones) do
+			local r = z.radius or 48
+			if now < z.expireAt then
+				local dFrom = Vector3.new(fromPos.X - z.pos.X, 0, fromPos.Z - z.pos.Z).Magnitude
+				local dTo   = Vector3.new(toPos.X - z.pos.X, 0, toPos.Z - z.pos.Z).Magnitude
+				if dTo < r and dTo < (dFrom - 1.5) then
+					return true
+				end
+			end
+		end
+		return false
+	end
+
+	local function addAvoidZone(pos, radius, ttl, now)
+		for _, z in ipairs(state.avoidZones) do
+			if (Vector3.new(pos.X - z.pos.X, 0, pos.Z - z.pos.Z)).Magnitude < 25 then
+				z.expireAt = math.max(z.expireAt, now + ttl)
+				z.radius = math.max(z.radius or 48, radius)
+				return
+			end
+		end
+		state.avoidZones[#state.avoidZones + 1] = {
+			pos = pos,
+			radius = radius,
+			expireAt = now + ttl,
+		}
+		if #state.avoidZones > 14 then
+			table.remove(state.avoidZones, 1)
+		end
+	end
+
+	local function buildStreetRaycastParams(myChar, vipModel)
+		local rp = RaycastParams.new()
+		rp.FilterType = Enum.RaycastFilterType.Exclude
+		rp.RespectCanCollide = true
+		local excl = {}
+		if myChar then excl[#excl + 1] = myChar end
+		if vipModel then excl[#excl + 1] = vipModel end
+		local live = Workspace:FindFirstChild("Live")
+		if live then excl[#excl + 1] = live end
+		local thrown = Workspace:FindFirstChild("Thrown")
+		if thrown then excl[#excl + 1] = thrown end
+		rp.FilterDescendantsInstances = excl
+		return rp
+	end
+
+	local function hasClearStreetLOS(fromPos, toPos, myChar, vipModel)
+		local rp = buildStreetRaycastParams(myChar, vipModel)
+		local origin = fromPos + Vector3.new(0, 1.4, 0)
+		local delta = (toPos + Vector3.new(0, 1.4, 0)) - origin
+		if delta.Magnitude < 0.5 then return true end
+		local hit = Workspace:Raycast(origin, delta, rp)
+		return hit == nil
+	end
+
+	local function measureStreetClearance(fromPos, dir, maxDist, myChar, vipModel)
+		local rp = buildStreetRaycastParams(myChar, vipModel)
+		local origin = fromPos + Vector3.new(0, 1.4, 0)
+		local hit = Workspace:Raycast(origin, dir * maxDist, rp)
+		local clearDist = hit and hit.Distance or maxDist
+		local probeDist = math.min(12, math.max(3, clearDist * 0.7))
+		local probe = fromPos + dir * probeDist
+		local fl = Workspace:Raycast(probe + Vector3.new(0, 6, 0), Vector3.new(0, -28, 0), rp)
+		local walkable = (fl ~= nil) and (math.abs(fl.Position.Y - fromPos.Y) <= 14)
+		return clearDist, walkable
+	end
+
+	-- Looks in 12 directions for the most open street, including side streets that open around a corner
+	local function pickBestEscapeDirection(vPos, areaPos, myChar, vipModel, now, prevDir)
+		local rp = buildStreetRaycastParams(myChar, vipModel)
+
+		local goalDir = areaPos and Vector3.new(areaPos.X - vPos.X, 0, areaPos.Z - vPos.Z) or Vector3.new(0, 0, -1)
+		goalDir = (goalDir.Magnitude > 0.1) and goalDir.Unit or Vector3.new(0, 0, -1)
+
+		local bestDir, bestScore = nil, -1e9
+		for deg = 0, 330, 30 do
+			local rad = math.rad(deg)
+			local dir = Vector3.new(math.cos(rad), 0, math.sin(rad))
+			local hit = Workspace:Raycast(vPos + Vector3.new(0, 1.4, 0), dir * 48, rp)
+			local clearDist = hit and hit.Distance or 48
+			-- Check walkable floor ahead
+			local probe = vPos + dir * math.min(12, math.max(3.5, clearDist * 0.75))
+			local fl = Workspace:Raycast(probe + Vector3.new(0, 6, 0), Vector3.new(0, -28, 0), rp)
+			if fl and math.abs(fl.Position.Y - vPos.Y) <= 14 then
+				local score = clearDist * 2.5
+				-- An alley that opens into a side street scores higher,
+				-- but not above a road that is already wide open (clearDist >= 36)
+				if clearDist >= 8 and clearDist < 36 then
+					local leftD = Vector3.new(-dir.Z, 0, dir.X)
+					local rightD = Vector3.new(dir.Z, 0, -dir.X)
+					local cornerD = math.min(20, math.max(6, clearDist - 2.5))
+					local cPos = vPos + dir * cornerD + Vector3.new(0, 1.4, 0)
+					local hL = Workspace:Raycast(cPos, leftD * 30, rp)
+					local hR = Workspace:Raycast(cPos, rightD * 30, rp)
+					local cL = hL and hL.Distance or 30
+					local cR = hR and hR.Distance or 30
+					local maxSide = math.max(cL, cR)
+					if maxSide >= 16 then
+						score += 28.0 + math.min(maxSide, 30) * 0.6
+						local bestSideDir = (cL >= cR) and leftD or rightD
+						score += bestSideDir:Dot(goalDir) * 14.0
+					end
+				end
+				-- Roads toward the goal score higher the more open they are
+				if clearDist >= 24 then
+					score += dir:Dot(goalDir) * 18.0
+				elseif clearDist >= 16 then
+					score += dir:Dot(goalDir) * 8.0
+				end
+				-- Turning back down the alley we came from scores lower
+				if prevDir and dir:Dot(-prevDir) > 0.55 then
+					score -= 45.0
+				end
+				-- Going deeper into a known dead end scores much lower
+				if isMovingIntoAvoidZone(vPos, vPos + dir * math.min(20, clearDist), now) then
+					score -= 60.0
+				end
+				if score > bestScore then
+					bestScore = score
+					bestDir = dir
+				end
+			end
+		end
+		return bestDir
+	end
+
+	-- Plans the escort route in the background: no jumping, no buildings, and every segment is checked
+	-- with a raycast because the navmesh ignores some walls
+	local function requestEscortPathAsync(fromPos, areaPos, myChar, vipModel, now)
+		if state.computing then return end
+		if (now - state.pathAt) < 2.2 then return end
+		local planned = state -- a new mission replaces it
+		state.computing = true
+		state.pathAt = now
+
+		task.spawn(function()
+			local ok, wps = pcall(function()
+				local flat = Vector3.new(areaPos.X - fromPos.X, 0, areaPos.Z - fromPos.Z)
+				local dist = flat.Magnitude
+				if dist < 8 then return { areaPos } end
+				local baseDir = flat.Unit
+
+				local candidates = {}
+				if dist <= 340 then
+					candidates[#candidates + 1] = areaPos
+				end
+				for _, segLen in ipairs({ math.min(dist, 220), math.min(dist, 120), math.min(dist, 55) }) do
+					for _, deg in ipairs({ 0, 25, -25, 55, -55, 85, -85, 115, -115, 145, -145, 180 }) do
+						local rad = math.rad(deg)
+						local c, s = math.cos(rad), math.sin(rad)
+						local dir = Vector3.new(baseDir.X * c - baseDir.Z * s, 0, baseDir.X * s + baseDir.Z * c)
+						local tx = fromPos.X + dir.X * segLen
+						local tz = fromPos.Z + dir.Z * segLen
+						local sy = resolveStreetGroundY(tx, tz, fromPos.Y)
+						if sy and math.abs(sy - fromPos.Y) <= 45 then
+							local cand = Vector3.new(tx, sy + 1.0, tz)
+							if not isPosInAvoidZones(cand, os.clock()) then
+								candidates[#candidates + 1] = cand
+							end
+						end
+					end
+				end
+
+				local nowCheck = os.clock()
+				for _, segGoal in ipairs(candidates) do
+					local path = PathfindingService:CreatePath({
+						AgentRadius = 3.2,
+						AgentHeight = 5.5,
+						AgentCanJump = false,
+						WaypointSpacing = 9,
+					})
+					path:ComputeAsync(fromPos, segGoal)
+					if path.Status == Enum.PathStatus.Success or path.Status == Enum.PathStatus.ClosestNoPath then
+						local raw = path:GetWaypoints()
+						if raw and #raw >= 2 then
+							local pts = {}
+							local invalid = false
+							local prevPt = fromPos
+							for i = 2, #raw do
+								local wpPos = raw[i].Position
+								if wpPos.Y <= fromPos.Y + 14 then
+									if i <= 6 and isPosInAvoidZones(wpPos, nowCheck) then
+										invalid = true
+										break
+									end
+									-- The first 8 segments must not cross walls the navmesh does not know (Cube.006 in Tokyo)
+									if i <= 9 and (not hasClearStreetLOS(prevPt, wpPos, myChar, vipModel)) then
+										invalid = true
+										break
+									end
+									pts[#pts + 1] = wpPos
+									prevPt = wpPos
+								end
+							end
+							if (not invalid) and #pts >= 2 then
+								return pts
+							end
+						end
+					end
+				end
+				return nil
+			end)
+			planned.computing = false
+			if ok and type(wps) == "table" and #wps > 0 then
+				planned.waypoints = wps
+				planned.waypointIndex = 1
+			end
+		end)
+	end
+
+	local function flatVector(from, to)
+		return Vector3.new(to.X - from.X, 0, to.Z - from.Z)
+	end
+
+	local function escortGoal(markers)
+		for _, marker in ipairs(markers) do
+			if marker.kind == "Area" then return marker.pos end
+		end
+		return nil
+	end
+
+	local function clearDetour()
+		state.detourDir = nil
+		state.detourOrigin = nil
+		state.detourUntil = 0
+		state.waypoints = nil
+		state.pathAt = 0
+	end
+
+	-- Marks a spot as a dead end and commits to one way out, so the VIP does not turn around every frame.
+	local function startDetour(frame, vipPos, goal, avoid, radius, distance, duration)
+		addAvoidZone(avoid, radius, 120, frame.now)
+		local dir = pickBestEscapeDirection(vipPos, goal, frame.char, frame.vip, frame.now, state.detourDir)
+		if not dir then return end
+		state.detourDir = dir
+		state.detourOrigin = vipPos
+		state.detourDistance = distance
+		state.detourUntil = frame.now + duration
+		state.waypoints = nil
+		state.pathAt = 0
+	end
+
+	-- Starts a detour when the VIP stands still, or keeps moving without getting closer.
+	local function trackVipProgress(frame, vipPos, goal, goalDistance)
+		local now = frame.now
+		if not state.lastVipPos then
+			state.startedAt = now
+			state.lastVipPos = vipPos
+			state.lastVipMove = now
+			state.bestGoalDistance = goalDistance
+			state.bestGoalAt = now
+			return
+		end
+		if (vipPos - state.lastVipPos).Magnitude >= 3.5 then
+			state.lastVipPos = vipPos
+			state.lastVipMove = now
+			state.hasWalked = true
+		end
+		if not state.hasWalked and now - state.startedAt < FIRST_AMBUSH_WAIT then return end
+		if goalDistance > 0 and goalDistance < state.bestGoalDistance - 10 then
+			state.bestGoalDistance = goalDistance
+			state.bestGoalAt = now
+		end
+
+		local standing = now - state.lastVipMove >= 3.5
+		local circling = not state.detourDir and goalDistance > 25 and now - state.bestGoalAt >= 7.5
+		if (standing or circling) and (frame.pos - vipPos).Magnitude <= 30 then
+			if circling then
+				startDetour(frame, vipPos, goal, vipPos, 56, 85, 9)
+			else
+				startDetour(frame, vipPos, goal, vipPos, 44, 55, 6)
+			end
+			state.lastVipPos = vipPos
+			state.lastVipMove = now
+			state.bestGoalDistance = goalDistance
+			state.bestGoalAt = now
+		end
+	end
+
+	local function pointAlong(from, dir, distance)
+		return Vector3.new(from.X + dir.X * distance, from.Y, from.Z + dir.Z * distance)
+	end
+
+	-- As far ahead as the street allows, staying short of the wall.
+	local function leadAlong(frame, vipPos, dir, reach)
+		local clear = measureStreetClearance(vipPos, dir, reach, frame.char, frame.vip)
+		return pointAlong(vipPos, dir, math.clamp(clear - 2.2, 3.5, 12)), clear
+	end
+
+	-- A side street that is open and, while the way ahead is still open, leads more toward the goal.
+	local function pickSideStreet(frame, vipPos, dir, goalDir, clearAhead)
+		local bestDir, bestScore = nil, -math.huge
+		for _, side in ipairs({ Vector3.new(-dir.Z, 0, dir.X), Vector3.new(dir.Z, 0, -dir.X) }) do
+			local clear, walkable = measureStreetClearance(vipPos, side, 28, frame.char, frame.vip)
+			local toward = goalDir and side:Dot(goalDir) or 0
+			local better = clearAhead < 12 or toward > (goalDir and dir:Dot(goalDir) or 0) + 0.15
+			if walkable and clear >= 18 and better and not isMovingIntoAvoidZone(vipPos, vipPos + side * 16, frame.now) then
+				local score = clear + toward * 22
+				if score > bestScore then bestDir, bestScore = side, score end
+			end
+		end
+		return bestDir
+	end
+
+	local function detourLead(frame, vipPos, goal)
+		local now = frame.now
+		local dir = state.detourDir
+		local lead, clear = leadAlong(frame, vipPos, dir, 18)
+		local walked = state.detourOrigin and (vipPos - state.detourOrigin).Magnitude or 0
+		if clear < 9.5 or (walked >= 8 and now - state.lastTurnAt >= 1.8) then
+			local toGoal = goal and flatVector(vipPos, goal)
+			local side = pickSideStreet(frame, vipPos, dir, toGoal and toGoal.Magnitude > 5 and toGoal.Unit or nil, clear)
+			if side then
+				state.detourDir = side
+				state.detourOrigin = vipPos
+				state.lastTurnAt = now
+				state.detourUntil = math.max(state.detourUntil, now + 5.5)
+				dir = side
+				lead, clear = leadAlong(frame, vipPos, dir, 18)
+			end
+		end
+		if clear >= 5.5 then return lead end
+
+		-- Facing a wall
+		addAvoidZone(vipPos + dir * 8, 36, 90, now)
+		local fresh = pickBestEscapeDirection(vipPos, goal, frame.char, frame.vip, now, dir)
+		if fresh then
+			state.detourDir = fresh
+			state.detourOrigin = vipPos
+		end
+		return pointAlong(vipPos, fresh or dir, 10)
+	end
+
+	-- The first waypoint far enough ahead of the VIP to keep it walking.
+	local function nextEscortWaypoint(vipPos)
+		local points = state.waypoints
+		if type(points) ~= "table" or #points == 0 then return nil end
+		while state.waypointIndex < #points and (points[state.waypointIndex] - vipPos).Magnitude < 9 do
+			state.waypointIndex += 1
+		end
+		local chosen = points[#points]
+		for i = state.waypointIndex, #points do
+			if (points[i] - vipPos).Magnitude >= 10 then
+				chosen = points[i]
+				break
+			end
+		end
+		local offset = chosen - vipPos
+		return offset.Magnitude > 14 and vipPos + offset.Unit * 14 or chosen
+	end
+
+	local function pathLead(frame, vipPos, goal, goalDistance)
+		if not goal then return nextEscortWaypoint(vipPos) or vipPos end
+		if goalDistance > 12 then
+			requestEscortPathAsync(vipPos, goal, frame.char, frame.vip, frame.now)
+			local toGoal = flatVector(vipPos, goal).Unit
+			AutoMission.requestStreamIfFar(vipPos + toGoal * math.min(goalDistance, 180), frame.pos, frame.now)
+		end
+		if goalDistance <= 14 then return goal end
+
+		local point = nextEscortWaypoint(vipPos) or pointAlong(vipPos, flatVector(vipPos, goal).Unit, 10)
+		if hasClearStreetLOS(vipPos, point, frame.char, frame.vip) and not isPosInAvoidZones(point, frame.now) then
+			return point
+		end
+		startDetour(frame, vipPos, goal, point, 48, 65, 7.5)
+		if not state.detourDir then return point end
+		return (leadAlong(frame, vipPos, state.detourDir, 16))
+	end
+
+	local function walkAhead(frame, vipPos, lead)
+		local hrp = frame.hrp
+		local stand = Vector3.new(lead.X, math.min(lead.Y, vipPos.Y + 4) + 2.2, lead.Z)
+		local offset = stand - frame.pos
+		local budget = ClientCtx.Nav.stepBudget(hrp, frame.dt, ESCORT_SPEED)
+		AutoMission._needNoclip = false
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		if offset.Magnitude <= 2 or ClientCtx.Nav.isPaused() then return end
+		local position = frame.pos + offset.Unit * math.min(offset.Magnitude, budget)
+		local flat = Vector3.new(offset.X, 0, offset.Z)
+		hrp.CFrame = flat.Magnitude > 0.05 and CFrame.lookAt(position, position + flat.Unit) or CFrame.new(position)
+		ClientCtx.Nav.noteCommand(hrp)
+	end
+
+	function Escort.step(frame)
+		local now, vipPos = frame.now, frame.vipRoot.Position
+		local goal = escortGoal(frame.markers)
+		local goalDistance = goal and flatVector(vipPos, goal).Magnitude or 0
+
+		for i = #state.avoidZones, 1, -1 do
+			if now >= state.avoidZones[i].expireAt then
+				table.remove(state.avoidZones, i)
+			end
+		end
+		trackVipProgress(frame, vipPos, goal, goalDistance)
+		if state.detourDir and state.detourOrigin then
+			local escaped = (vipPos - state.detourOrigin).Magnitude
+			if now >= state.detourUntil or escaped >= (state.detourDistance or 55) then
+				clearDetour()
+				state.bestGoalDistance = goalDistance
+				state.bestGoalAt = now
+			end
+		end
+
+		local detouring = state.detourDir ~= nil
+		local lead = detouring and detourLead(frame, vipPos, goal) or pathLead(frame, vipPos, goal, goalDistance)
+		if (frame.pos - vipPos).Magnitude > ESCORT_TETHER then
+			AutoMission.moveToPosition(frame.hrp, vipPos, frame.dt, true, 2.5)
+		else
+			walkAhead(frame, vipPos, lead)
+		end
+
+		if not state.hasWalked then
+			AutoMission.setMissionStatus(frame, "Escort", "Waiting for the first ambush")
+			return
+		end
+		local vipHum = frame.vip:FindFirstChildOfClass("Humanoid")
+		AutoMission.setMissionStatus(frame, detouring and "EscortDetour" or "Escort", "%s VIP (HP %d, %dst to goal)",
+			detouring and "Finding a way around with" or "Escorting",
+			vipHum and math.floor(vipHum.Health) or 0, math.floor(goalDistance))
+	end
+
+	ClientCtx.MissionEscort = Escort
+end
+end
+
+do -- 06_ui_lifecycle.lua
 -- ============================================================================
 -- FLUFFY (DEMON HUNTER) - 06 UI, TELEMETRY HUD & LIFECYCLE
 -- Everything (491 attacks, 29 VFX/projectiles, auto-feint, GB/Grab dodge, reach
@@ -8285,7 +9668,7 @@ do
 		lastHudTick = now
 		local st = Engine.Stats
 		local pingMs = math.floor(ClientCtx.getPingSec() * 1000)
-		hudLabel.Text = ("DH %s | P:%d D:%d | Spark:%d/%d | Miss:%d | %dms | %s"):format(
+		hudLabel.Text = ("DH %s, P:%d D:%d, spark %d/%d, miss %d, %dms, %s"):format(
 			Cfg.enabled and "ON" or "OFF",
 			st.parriesTriggered,
 			st.dodgesTriggered,
@@ -8299,35 +9682,60 @@ do
 end
 
 -- ============================================================================
--- BRAND LOGO (validated PNG bytes before getcustomasset)
+-- BRAND LOGO: the 256px Fluffy fox (eldforge assets/fluffy-logo-ui.png, sha256 a15c144f...),
+-- fetched from a pinned commit, checked by size and PNG header, cached as a flat file.
 -- ============================================================================
+local LOGO = {
+	bytes = 49117,
+	cache = "FluffyBrandLogo-a15c144f.png",
+	urls  = {
+		"https://raw.githubusercontent.com/bevankeren/eldforge/0ce81e9ee657f33877535393d9afea2d5c2f7ffb/assets/fluffy-logo-ui.png",
+		"https://raw.githubusercontent.com/bevankeren/eldforge/refs/heads/main/assets/fluffy-logo-ui.png",
+	},
+}
+
+local function validLogo(data)
+	return type(data) == "string" and #data == LOGO.bytes and data:sub(1, 8) == "\137PNG\r\n\26\n"
+end
+
 local function resolveBrandLogo()
 	if ClientCtx.__brandLogoResolved then
 		return ClientCtx.__brandLogo
 	end
 	ClientCtx.__brandLogoResolved = true
-	local LOGO_PNG = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAXklEQVR42u3XuQ0AIBADwWubWmiQLkwJ6D4wkoMNkSYCY2tMe5kJEDiEQ20AOCsDIFkKgKJCABTnAqCpPwBojhuASwkggAC8AN2Eeg1pBgnFJKMYpRSznOZjor9hSxuR9Ap7KMMX7QAAAABJRU5ErkJggg=="
-	local LOGO_BYTES = 151
-	local decode = rawget(_G, "base64_decode") or rawget(_G, "Base64Decode")
-	local assetFn = rawget(_G, "getcustomasset") or rawget(_G, "getsynasset")
-	if type(decode) ~= "function" or type(assetFn) ~= "function" or type(writefile) ~= "function" then
+	-- Executor functions live in the script environment, not in _G: rawget(_G, ...) never finds them.
+	local register = (type(getcustomasset) == "function" and getcustomasset)
+		or (type(getsynasset) == "function" and getsynasset)
+		or nil
+	if not register or type(readfile) ~= "function" or type(writefile) ~= "function" then
+		ClientCtx.BrandLogoState = "no custom assets"
 		return nil
 	end
-	local ok, data = pcall(decode, LOGO_PNG)
-	if not ok or type(data) ~= "string" or #data ~= LOGO_BYTES or data:sub(1, 8) ~= "\137PNG\r\n\26\n" then
-		warn("[DH_AP] brand logo failed validation")
-		return nil
+
+	local okRead, cached = pcall(readfile, LOGO.cache)
+	if not (okRead and validLogo(cached)) then
+		cached = nil
+		for _, url in ipairs(LOGO.urls) do
+			local okGet, body = pcall(function() return game:HttpGet(url) end)
+			if okGet and validLogo(body) then
+				cached = body
+				break
+			end
+		end
+		if not cached then
+			ClientCtx.BrandLogoState = "download failed"
+			return nil
+		end
+		pcall(writefile, LOGO.cache, cached)
 	end
-	if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder("Fluffy") then
-		pcall(makefolder, "Fluffy")
-	end
-	local path = "Fluffy/logo_" .. LOGO_BYTES .. ".png"
-	pcall(writefile, path, data)
-	local okAsset, asset = pcall(assetFn, path)
-	if okAsset and type(asset) == "string" then
+
+	local okAsset, asset = pcall(register, LOGO.cache)
+	if okAsset and type(asset) == "string" and asset ~= "" then
 		ClientCtx.__brandLogo = asset
+		ClientCtx.BrandLogoState = "ready"
 		return asset
 	end
+	ClientCtx.BrandLogoState = "register failed"
 	return nil
 end
 
@@ -8371,7 +9779,6 @@ local function initUI()
 		Title                  = "Fluffy",
 		Version                = "Demon Hunter",
 		Icon                   = brandLogo,
-		IconSize               = UDim2.fromOffset(22, 22),
 		Badge                  = "v" .. ClientCtx.Version,
 		TabLayout              = "Side",
 		SideTabsWidth          = 172,
@@ -8383,16 +9790,11 @@ local function initUI()
 		AdaptiveColumns        = true,
 		ShowProfile            = true,
 		Username               = true,
-		ScriptStatus           = true,
-		ScriptHeartbeatTimeout = 12,
+		ScriptStatus           = false,
 		GlobalSearch           = true,
-		Footer                 = "",
-		FooterLeft             = "Fluffy · Demon Hunter",
-		FooterRight            = "v" .. ClientCtx.Version,
 		Center                 = true,
 		AutoShow               = true,
 		Resizable              = true,
-		NotifySide             = "Right",
 		ToggleKeybind          = Enum.KeyCode.RightShift,
 		Animations             = {
 			ToggleWindow = true,
@@ -8414,7 +9816,6 @@ local function initUI()
 	if type(Window.SetProfile) == "function" then
 		pcall(Window.SetProfile, Window, { Name = LocalPlayer.DisplayName, Game = "Demon Hunter" })
 	end
-	pcall(function() Window:SetScriptStatus("Idle", "Demon Hunter") end)
 
 	local catMain  = Window:AddCategory({ Name = "Main",  Order = 1 })
 	local catOther = Window:AddCategory({ Name = "Other", Order = 2 })
@@ -8428,10 +9829,12 @@ local function initUI()
 		Edition  = "Premium",
 		Stats    = false,
 		Changes  = {
-			"Dusty Rose warm velvet redesign",
-			("Catalog: %d moves, %d counters, %d VFX"):format(nAttacks, nCounters, nPackets),
-			"Sidebar modules: Parry, Farm, Mission, Visual, Movement",
-			"Single unload path with epoch guards",
+			"Pathfinding walker with stuck recovery",
+			"Speed governor, backs off when the server pulls you back",
+			"Parry learns hit timing from real outcomes",
+			"Keeps the dash for unblockables, holds facing on parried hits",
+			"Crow and prop missions move at legit speeds",
+			("%d moves, %d counters, %d VFX"):format(nAttacks, nCounters, nPackets),
 		},
 	})
 
@@ -8450,7 +9853,6 @@ local function initUI()
 		local tab = modParry:AddSubTab("Parry", "shield", "Auto-parry, hitbox visualizer and logger")
 		local gbL = tab:AddGroupbox({ Side = "Left",  Name = "Controls",  IconName = "shield" })
 		local gbR = tab:AddGroupbox({ Side = "Right", Name = "Logger", IconName = "activity" })
-		gbR:AddLabel("accent #E8799B")
 
 		local tgParry = gbL:AddToggle("DH_Enabled", {
 			Text = "Auto-Parry", Default = false,
@@ -8470,7 +9872,6 @@ local function initUI()
 			Text = "Hitbox Visualizer", Default = false,
 			Callback = function(v) Cfg.showHitbox3D = v end,
 		}):AddKeyPicker("DH_Key_Hitbox3D", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "Hitbox 3D" })
-		gbL:AddLabel(("%d moves, %d counters, %d VFX"):format(nAttacks, nCounters, nPackets), true)
 
 		ui.lblParry = gbR:AddLabel("0 parries, 0 dodges", true)
 		gbR:AddButton({
@@ -8487,7 +9888,8 @@ local function initUI()
 			Text = "Clear Log", Risky = true,
 			Func = function()
 				Engine.resetStats()
-				ClientCtx.notify("Logger", "Stats and miss log reset.", 3)
+				ClientCtx.ParryCal.reset()
+				ClientCtx.notify("Logger", "Stats, miss log and learned timings reset.", 3)
 			end,
 		})
 	end
@@ -8555,7 +9957,7 @@ local function initUI()
 			Callback = function(v) Cfg.farmOrbitSpeed = v end,
 		})
 		gbAttach:AddSlider("DH_TravelSpd", {
-			Text = "Tween Speed", Default = Cfg.farmTravelSpeed, Min = 80, Max = 320, Rounding = 0, Suffix = " st/s",
+			Text = "Travel Speed", Default = Cfg.farmTravelSpeed, Min = 30, Max = 120, Rounding = 0, Suffix = " st/s",
 			Callback = function(v) Cfg.farmTravelSpeed = v end,
 		})
 		gbAttach:AddDropdown("DH_FarmTarget", {
@@ -8656,7 +10058,7 @@ local function initUI()
 
 		ui.pillMission = gbR:AddStatusPill("Mission", "off", false)
 		ui.lblMissionStatus = gbR:AddLabel("Off", true)
-		ui.lblMissionMode = gbR:AddLabel("Gamemode: - | Phase: Off", true)
+		ui.lblMissionMode = gbR:AddLabel("-, off", true)
 		gbR:AddButton({
 			Text = "Queue Mission Now",
 			Func = function()
@@ -8703,18 +10105,29 @@ local function initUI()
 			Callback = function(v) Cfg.flyEnabled = v end,
 		}):AddKeyPicker("DH_Key_Fly", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "Fly" })
 		gbL:AddSlider("DH_FlySpeed", {
-			Text = "Fly Speed", Default = Cfg.flySpeed, Min = 30, Max = 350, Rounding = 0, Suffix = " st/s",
+			Text = "Fly Speed", Default = Cfg.flySpeed, Min = 20, Max = ClientCtx.Physics.legalSpeed, Rounding = 0, Suffix = " st/s",
 			Callback = function(v) Cfg.flySpeed = v end,
+		})
+		gbL:AddDropdown("DH_NavMode", {
+			Text = "Travel Mode", Values = { "Path", "Underground" }, Default = Cfg.navMode,
+			Tooltip = "Path walks a real route and glides only when none exists",
+			Callback = function(v) Cfg.navMode = v end,
 		})
 		gbR:AddToggle("DH_Speed", {
 			Text = "High Speed", Default = false,
 			Callback = function(v) Cfg.speedEnabled = v end,
 		}):AddKeyPicker("DH_Key_Speed", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "High Speed" })
 		gbR:AddSlider("DH_WalkSpeed", {
-			Text = "Walk Speed", Default = Cfg.walkSpeed, Min = 24, Max = 220, Rounding = 0, Suffix = " st/s",
+			Text = "Walk Speed", Default = Cfg.walkSpeed, Min = 24, Max = ClientCtx.Physics.legalSpeed, Rounding = 0, Suffix = " st/s",
 			Callback = function(v) Cfg.walkSpeed = v end,
 		})
+		gbR:AddSlider("DH_SpeedCap", {
+			Text = "Speed Cap", Default = Cfg.speedCap, Min = 30, Max = ClientCtx.Physics.legalSpeed, Rounding = 0, Suffix = " st/s",
+			Tooltip = "Ceiling for fly, speed and travel; the script lowers it by itself when the server pulls you back",
+			Callback = function(v) Cfg.speedCap = v end,
+		})
 		ui.pillMove = gbR:AddStatusPill("Speed", "off", false)
+		ui.lblNav = gbR:AddLabel("path idle", true)
 	end
 
 	-- // SETTINGS \\ --
@@ -8739,8 +10152,7 @@ local function initUI()
 			end,
 		})
 
-		ui.lblBuild = gbInfo:AddLabel(("PlaceVersion %d"):format(game.PlaceVersion), true)
-		ui.lblBuild2 = gbInfo:AddLabel(("%d moves, %d VFX"):format(nAttacks, nPackets), true)
+		ui.lblBuild = gbInfo:AddLabel(("v%s on PlaceVersion %d"):format(ClientCtx.Version, game.PlaceVersion), true)
 
 		if ThemeManager then
 			pcall(function()
@@ -8768,11 +10180,6 @@ local function initUI()
 	end
 
 	-- // HEARTBEAT (diff-throttled) \\ --
-	local curFps = 60
-	ClientCtx.regConn(RunService.RenderStepped:Connect(function(dt)
-		if dt > 0.001 then curFps = curFps * 0.9 + (1 / dt) * 0.1 end
-	end))
-
 	local function setLbl(lbl, text)
 		if lbl and lbl.Text ~= text then
 			pcall(lbl.SetText, lbl, text)
@@ -8789,14 +10196,11 @@ local function initUI()
 		local now = os.clock()
 		if now - lastTick < 0.5 then return end
 		lastTick = now
-		pcall(function()
-			Window:SetFooterRight(("v%s · %dfps"):format(ClientCtx.Version, math.floor(curFps + 0.5)))
-			Window:SetScriptStatus(Cfg.enabled and "Running" or "Idle", "Demon Hunter")
-		end)
 		if Library.Toggled == false then return end
 		local st = Engine.Stats
 		setPill(ui.pillParry, Cfg.enabled and "on" or "off", Cfg.enabled)
-		setLbl(ui.lblParry, ("%d parries, %d dodges, %d misses"):format(st.parriesTriggered, st.dodgesTriggered, #Engine.MissLog))
+		setLbl(ui.lblParry, ("%d parries, %d dodges, %d misses, %d timings learned"):format(
+			st.parriesTriggered, st.dodgesTriggered, #Engine.MissLog, ClientCtx.ParryCal.learnedCount()))
 		local farmOn = Cfg.farmPriorityEnabled or Cfg.farmMobEnabled or Cfg.farmBossEnabled or Cfg.farmRoamEnabled
 		setPill(ui.pillFarm, farmOn and "on" or "off", farmOn)
 		local Movement = ClientCtx.Movement
@@ -8805,9 +10209,18 @@ local function initUI()
 		local missOn = Cfg.autoMissionEnabled == true
 		setPill(ui.pillMission, missOn and "on" or "off", missOn)
 		setLbl(ui.lblMissionStatus, tostring((AutoMission and AutoMission.StatusText) or "Off"))
-		setLbl(ui.lblMissionMode, ("%s | %s"):format(tostring((AutoMission and AutoMission.ActiveGamemode) or "-"), tostring((AutoMission and AutoMission.Phase) or "Off")))
-		setLbl(ui.lblEsp, ("%d players, %d NPCs"):format(#Players:GetPlayers(), #workspace:GetChildren()))
+		setLbl(ui.lblMissionMode, ("%s, %s"):format(tostring((AutoMission and AutoMission.ActiveGamemode) or "-"), tostring((AutoMission and AutoMission.Phase) or "Off")))
+		local ESP = ClientCtx.ESP
+		if ESP and not ESP.Supported then
+			setLbl(ui.lblEsp, "Drawing API unavailable")
+		elseif ESP then
+			setLbl(ui.lblEsp, ("%d tracked, %d on screen"):format(ESP.ActiveCount or 0, ESP.VisibleCount or 0))
+		end
 		setPill(ui.pillMove, Cfg.speedEnabled and "on" or "off", Cfg.speedEnabled)
+		local Nav = ClientCtx.Nav
+		if Nav then
+			setLbl(ui.lblNav, ("%s, %d corrections"):format(Nav.describe(), Nav.Corrections))
+		end
 	end
 
 	ClientCtx.regConn(RunService.Heartbeat:Connect(function()
@@ -8841,6 +10254,7 @@ _G.DH_AP = {
 	Engine     = ClientCtx.Engine,
 	ESP        = ClientCtx.ESP,
 	Movement   = ClientCtx.Movement,
+	Nav        = ClientCtx.Nav,
 	AutoMission = ClientCtx.AutoMission,
 	Stats      = ClientCtx.Engine.Stats,
 	Unload     = ClientCtx.Unload,
@@ -8858,9 +10272,13 @@ _G.DH_AP = {
 
 -- Start engine, ESP and movement immediately, then build the UI async so
 -- auto-parry is live on frame 1.
+ClientCtx.ParryCal.start()
+ClientCtx.HitLearn.start()
 Engine.start()
+if ClientCtx.Nav then ClientCtx.Nav.start() end
 if ClientCtx.ESP then ClientCtx.ESP.start() end
 if ClientCtx.Movement then ClientCtx.Movement.start() end
 if ClientCtx.AutoMission then ClientCtx.AutoMission.start() end
 task.spawn(initUI)
 ClientCtx.notify("Demon Hunter AP v" .. ClientCtx.Version, ("Loaded (%d attacks, %d VFX)"):format(nAttacks, nPackets), 4)
+end

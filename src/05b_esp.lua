@@ -1,8 +1,8 @@
 -- ============================================================================
 -- FLUFFY (DEMON HUNTER) — 05B CLEAN DRAWING ESP (PLAYERS, COMBAT NPCS & BOSSES)
--- Renders crisp 2D boxes, dynamic health bars, Race/Breath/BDA/Level tags,
--- live Parry/Block/Stun state tags, and distance using native Drawing API.
--- Automatically filters out static/non-target display NPCs verified on Tokyo PV1876.
+-- 2D boxes, health bars, race/breath/BDA/level tags, live Parry/Block/Stun state and distance (Drawing API).
+-- Attributes checked live in Forest PV1066: trueLVL, Race, Breath, StyleBDA, NPCName, HumanoidTitle, NoTarget,
+-- StaticDisplayNPC. Parry/Blocking/Stun are direct character children, as the game reads them (Hitbox.luau:170).
 -- ============================================================================
 local ClientCtx = rawget(_G, "__ClientCtxNS")
 assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 05b_esp.lua")
@@ -59,7 +59,7 @@ local function lerpHpColor(frac)
 	end
 end
 
--- Pure entity classification using verified Demon Hunter attributes (Tokyo PV1876)
+-- Entity classification from the attributes listed above
 -- Returns nil if model should be skipped (local player, static display NPC, SiL dummy, dead)
 function ESP.classifyModel(model)
 	if not model or not model:IsA("Model") or not model.Parent then return nil end
@@ -94,7 +94,7 @@ function ESP.classifyModel(model)
 			kind     = "player",
 			isBoss   = false,
 			name     = (plr.DisplayName and plr.DisplayName ~= "") and plr.DisplayName or plr.Name,
-			tag      = #tagParts > 0 and ("[" .. table.concat(tagParts, " | ") .. "]") or "",
+			tag      = #tagParts > 0 and ("[" .. table.concat(tagParts, ", ") .. "]") or "",
 			color    = color,
 			maxDist  = Cfg.espPlayerMaxDist or 1200,
 			hum      = hum,
@@ -138,7 +138,7 @@ function ESP.classifyModel(model)
 		kind     = "npc",
 		isBoss   = isBoss,
 		name     = labelName,
-		tag      = #tagParts > 0 and ("[" .. table.concat(tagParts, " | ") .. "]") or "",
+		tag      = #tagParts > 0 and ("[" .. table.concat(tagParts, ", ") .. "]") or "",
 		color    = color,
 		maxDist  = isBoss and (Cfg.espPlayerMaxDist or 1200) or (Cfg.espNpcMaxDist or 450),
 		hum      = hum,
@@ -344,7 +344,7 @@ local function stepESP()
 						entry.topTxt.Visible = true
 					end
 					if entry.botTxt then
-						entry.botTxt.Text = ("%d/%d HP | %dm"):format(math.floor(hp + 0.5), math.floor(maxHp + 0.5), math.floor(dist + 0.5))
+						entry.botTxt.Text = ("%d/%d HP, %dm"):format(math.floor(hp + 0.5), math.floor(maxHp + 0.5), math.floor(dist + 0.5))
 						entry.botTxt.Position = Vector2.new(cx, y + h + 2)
 						entry.botTxt.Visible = true
 					end

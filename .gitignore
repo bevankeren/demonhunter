@@ -3,3 +3,5 @@
 dh_ap_*.json
 dh_sil_*.json
 /dumps/
+__pycache__/
+/parry-lab/reports/

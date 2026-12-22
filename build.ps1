@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Builds c:\Users\bevan\Documents\BeverlyHub\demonhunter\main.lua from modular files in src\*.lua.
+    Builds main.lua from modular files in src\*.lua.
     Verifies Luau block structure and publishes atomically.
 #>
 param([switch]$Quiet)
@@ -25,8 +25,9 @@ $Sb = New-Object System.Text.StringBuilder
 foreach ($File in $Files) {
     $Raw = [System.IO.File]::ReadAllText($File.FullName, [System.Text.Encoding]::UTF8)
     $Norm = $Raw.Replace("`r`n", "`n").Replace("`r", "`n").TrimEnd("`n", "`r")
-    [void]$Sb.Append($Norm)
-    [void]$Sb.Append("`n`n")
+    # Luau allows 200 locals per function. One block per module keeps them from adding up; over the limit the
+    # script does not load and prints nothing.
+    [void]$Sb.Append("do -- $($File.Name)`n$Norm`nend`n`n")
 }
 $Bundle = $Sb.ToString().TrimEnd("`n") + "`n"
 

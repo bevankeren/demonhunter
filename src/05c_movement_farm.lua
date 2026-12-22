@@ -24,9 +24,11 @@ do
 	local LocalPlayer       = ClientCtx.Services.LocalPlayer
 	local Cfg               = ClientCtx.Cfg
 	local Adapter           = ClientCtx.Adapter
+	local Nav               = ClientCtx.Nav
 
 	local EVENTS        = ReplicatedStorage:FindFirstChild("EVENTS")
 	local ServerInput   = EVENTS and EVENTS:FindFirstChild("ServerInput")
+	local TriggerMouse1 = EVENTS and EVENTS:FindFirstChild("TriggerMouse1")
 	local DialogueEvent = EVENTS and EVENTS:FindFirstChild("Dialogue")
 	local BossHPEvent   = EVENTS and EVENTS:FindFirstChild("bossHP")
 
@@ -212,6 +214,7 @@ do
 		PRIO_MODES       = PRIO_MODES,
 		_orbitAngle      = 0,
 		_lastM1At        = 0,
+		_lastEquipAt     = 0,
 		_noclipActive    = false,
 		_origCollide     = setmetatable({}, { __mode = "k" }),
 		_discoveredRings = {}, -- [spawnerType] = Vector3
@@ -329,46 +332,6 @@ do
 	end
 
 	-- ========================================================================
-	-- INSTA-KILL (HANYA untuk target yang network ownership-nya dipegang client ini)
-	-- ========================================================================
-	local function ownsNetworkOf(part)
-		if not part then return false end
-		local ok, owner = pcall(function() return part:GetNetworkOwner() end)
-		if not ok or not owner then return false end
-		return owner == LocalPlayer
-	end
-
-	local function tryInstaKill(char, myPos)
-		if not Cfg.instaKillEnabled then return 0 end
-		local radius = math.clamp(tonumber(Cfg.instaKillRadius) or 60, 5, 200)
-		local hpPctMax = math.clamp(tonumber(Cfg.instaKillHpPct) or 100, 1, 100)
-		local live = Workspace:FindFirstChild("Live")
-		if not live then return 0 end
-
-		local killed = 0
-		for _, m in ipairs(live:GetChildren()) do
-			if m:IsA("Model") and m ~= char and Adapter.isHostile(m) then
-				local hrp = m:FindFirstChild("HumanoidRootPart")
-				local hum = m:FindFirstChildOfClass("Humanoid")
-				if hrp and hum and hum.Health > 0 and (hrp.Position - myPos).Magnitude <= radius then
-					local hpPct = (hum.Health / math.max(hum.MaxHealth, 1)) * 100
-					if hpPct <= hpPctMax and ownsNetworkOf(hrp) then
-						pcall(function() hum.Health = 0 end)
-						pcall(function() hum:TakeDamage(hum.MaxHealth * 10) end)
-						killed += 1
-						if Movement._lastInstaKillAt and (os.clock() - Movement._lastInstaKillAt) > 2.0 then
-							Movement._lastInstaKillAt = os.clock()
-							local nm = tostring(m:GetAttribute("NPCName") or m.Name)
-							if ClientCtx.notify then ClientCtx.notify("Insta-Kill", nm .. " (ownership held)", 2) end
-						end
-					end
-				end
-			end
-		end
-		return killed
-	end
-
-	-- ========================================================================
 	-- WORLD / COOLDOWN / TARGET CLASSIFICATION HELPERS
 	-- ========================================================================
 	local function getCurrentWorld()
@@ -417,7 +380,7 @@ do
 		local s = math.max(0, math.floor(sec))
 		local h = math.floor(s / 3600)
 		local m = math.floor((s % 3600) / 60)
-		if h > 0 then return ("%ClientCtx%02dm"):format(h, m) end
+		if h > 0 then return ("%dh%02dm"):format(h, m) end
 		if m > 0 then return ("%dm%02ds"):format(m, s % 60) end
 		return ("%ds"):format(s)
 	end
@@ -427,7 +390,7 @@ do
 			local ok, res = pcall(SharedFunctions.InCombat, char)
 			if ok then return res == true end
 		end
-		local tags = char and char:FindFirstChild("CombatTags")
+		local tags = LocalPlayer:FindFirstChild("CombatTags")
 		return tags ~= nil and #tags:GetChildren() > 0
 	end
 
@@ -468,13 +431,55 @@ do
 			local friendlyRace = model:GetAttribute("FriendlyToRace")
 			if friendlyRace and myRace and friendlyRace == myRace then return false end
 			local tRace = model:GetAttribute("Race")
-			if (not isModelBoss(model, hum)) and myRace and tRace and tRace == myRace then
+			-- TargetAll NPCs attack their own race too
+			if tRace and tRace == myRace and not isModelBoss(model, hum) and model:GetAttribute("TargetAll") ~= true then
 				return false
 			end
 		end
 		return true
 	end
 	Movement.isValidFarmTarget = isValidFarmTarget
+
+	-- ========================================================================
+	-- INSTA-KILL (only targets this client simulates)
+	-- ========================================================================
+	-- Part:GetNetworkOwner() errors on the client, so ask the executor, or fall back to
+	-- ReceiveAge, which stays 0 for parts we simulate ourselves.
+	local function ownsNetworkOf(part)
+		if type(isnetworkowner) == "function" then
+			local ok, owned = pcall(isnetworkowner, part)
+			if ok then return owned == true end
+		end
+		return not part.Anchored and part.ReceiveAge == 0
+	end
+
+	local function tryInstaKill(char, myPos)
+		if not Cfg.instaKillEnabled then return 0 end
+		local radius = math.clamp(tonumber(Cfg.instaKillRadius) or 60, 5, 200)
+		local hpPctMax = math.clamp(tonumber(Cfg.instaKillHpPct) or 100, 1, 100)
+		local live = Workspace:FindFirstChild("Live")
+		if not live then return 0 end
+
+		local myRace, targetMode = char:GetAttribute("Race"), Cfg.farmTargetMode or "HostileNPC"
+		local killed = 0
+		for _, m in ipairs(live:GetChildren()) do
+			if isValidFarmTarget(m, char, myRace, targetMode) then
+				local hrp = m:FindFirstChild("HumanoidRootPart")
+				local hum = m:FindFirstChildOfClass("Humanoid")
+				local hpPct = hum.Health / math.max(hum.MaxHealth, 1) * 100
+				if hpPct <= hpPctMax and (hrp.Position - myPos).Magnitude <= radius and ownsNetworkOf(hrp) then
+					hum.Health = 0
+					killed += 1
+					local now = os.clock()
+					if ClientCtx.notify and now - (Movement._lastInstaKillAt or 0) > 2 then
+						Movement._lastInstaKillAt = now
+						ClientCtx.notify("Insta-Kill", tostring(m:GetAttribute("NPCName") or m.Name), 2)
+					end
+				end
+			end
+		end
+		return killed
+	end
 
 	local function matchesMobEntry(model, selectedMobs)
 		local npcName = tostring(model:GetAttribute("NPCName") or ""):lower()
@@ -558,15 +563,28 @@ do
 		return rp
 	end
 
-	-- Resolves real terrain/floor surface Y at (x, z), ignoring trees/foliage/props
+	-- Resolves real terrain/floor surface Y at (x, z), ignoring trees/foliage/props. Ground near refY wins over
+	-- whatever is above it, so a valley or cave does not resolve to the mountain top.
 	local function resolveGroundSurfaceY(x, z, refY)
 		local rp = makeGroundRayParams()
+		if refY then
+			local near = Workspace:Raycast(Vector3.new(x, refY + 40, z), Vector3.new(0, -100, 0), rp)
+			if near then return near.Position.Y end
+		end
 		local topY = math.max((refY or 120) + 260, 700)
 		local hit = Workspace:Raycast(Vector3.new(x, topY, z), Vector3.new(0, -(topY + 600), 0), rp)
 		if hit then
 			return hit.Position.Y
 		end
 		return nil
+	end
+
+	-- Where to stand at `point`: the floor right below it, so roofs and treetops above do not count.
+	-- Points under the terrain (or not streamed in) use the surface instead.
+	local function resolveStandPoint(point)
+		local hit = Workspace:Raycast(point + Vector3.new(0, 2, 0), Vector3.new(0, -500, 0), makeWallRayParams())
+		local floorY = (hit and hit.Position.Y) or resolveGroundSurfaceY(point.X, point.Z, point.Y) or point.Y
+		return Vector3.new(point.X, floorY + 3, point.Z)
 	end
 
 	-- Pure helper (exposed for isolated unit verification): computes safe underground Y
@@ -591,7 +609,7 @@ do
 		end
 		desiredY = math.max(desiredY, floorLimit)
 
-		-- If we are above the safe ceiling (about to break surface), drop immediately!
+		-- Too close to the surface
 		if minSurf ~= nil and curY > (minSurf - math.min(d, 9.0)) then
 			return desiredY
 		end
@@ -644,17 +662,44 @@ do
 		end
 	end
 
-	local function popToSurfaceIfUnderground(char)
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if not hrp then return end
+	local function hasFloorBelow(pos)
+		return Workspace:Raycast(pos, Vector3.new(0, -8, 0), makeWallRayParams()) ~= nil
+	end
+
+	-- Height to move to when sinking from standing. The Humanoid holds itself above any floor in reach, noclip or not,
+	-- and at the travel speed it wins (1 of 10 studs in 1.5 s), so the floor itself is passed in one step.
+	local FLOOR_CLEARANCE = 4
+	local function sinkY(pos, wantY)
+		if wantY >= pos.Y then return wantY end
+		local floor = Workspace:Raycast(pos, Vector3.new(0, -5, 0), makeWallRayParams())
+		return floor and math.min(wantY, floor.Position.Y - FLOOR_CLEARANCE) or wantY
+	end
+	Movement.sinkY = sinkY
+
+	-- Closest surface over a point inside the ground. Rays that start inside terrain hit nothing, so look down from
+	-- rising heights until one starts above the surface.
+	local function surfaceAbove(pos)
 		local rp = makeGroundRayParams()
-		local upHit = Workspace:Raycast(hrp.Position, Vector3.new(0, 320, 0), rp)
-		if not upHit then return end
-		local surfY = resolveGroundSurfaceY(hrp.Position.X, hrp.Position.Z, upHit.Position.Y)
-		local targetY = (surfY and (surfY + 3.5)) or (upHit.Position.Y + 4.0)
+		for height = 4, 40, 4 do
+			local hit = Workspace:Raycast(pos + Vector3.new(0, height, 0), Vector3.new(0, -height, 0), rp)
+			if hit then return hit.Position.Y end
+		end
+		return nil
+	end
+
+	local function placeOnSurface(hrp, surfY)
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-		hrp.CFrame = CFrame.new(hrp.Position.X, targetY, hrp.Position.Z)
+		hrp.CFrame = CFrame.new(hrp.Position.X, surfY + 3.5, hrp.Position.Z)
+		Nav.noteCommand(hrp) -- our own jump, not a server snap-back
+	end
+
+	local function popToSurfaceIfUnderground(char)
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if not hrp or hasFloorBelow(hrp.Position) then return end
+		local pos = hrp.Position
+		local surfY = surfaceAbove(pos) or resolveGroundSurfaceY(pos.X, pos.Z, pos.Y)
+		if surfY and surfY + 3.5 > pos.Y then placeOnSurface(hrp, surfY) end
 	end
 
 	-- Float safely underground when waiting/idle/dwelling (never surfaces, never falls to void)
@@ -662,26 +707,27 @@ do
 		local pos = hrp.Position
 		local depth = customDepth or getUndergroundDepth()
 		local surfY = resolveGroundSurfaceY(pos.X, pos.Z, pos.Y)
-		local travelSpeed = math.clamp(tonumber(Cfg.farmTravelSpeed) or 220, 40, 320)
-		local safeY = Movement.computeUndergroundY(pos.Y, surfY, nil, nil, depth, travelSpeed * cdt, getVoidFloorY())
+		local maxStep = Nav.stepBudget(hrp, cdt, Cfg.farmTravelSpeed)
+		local safeY = Movement.computeUndergroundY(pos.Y, surfY, nil, nil, depth, maxStep, getVoidFloorY())
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
 		local look = hrp.CFrame.LookVector
 		local flat = Vector3.new(look.X, 0, look.Z)
 		flat = (flat.Magnitude > 0.01) and flat.Unit or Vector3.new(0, 0, -1)
-		local targetPos = Vector3.new(pos.X, safeY, pos.Z)
+		local targetPos = Vector3.new(pos.X, sinkY(pos, safeY), pos.Z)
 		hrp.CFrame = CFrame.lookAt(targetPos, targetPos + flat)
+		Nav.noteCommand(hrp)
 	end
 
 	-- Terrain-following underground glide: travels horizontally while staying buried beneath
 	-- current + look-ahead ground contour so player NEVER emerges into open air.
-	local function stepUndergroundGlide(hrp, destPos, cdt, arriveDepth)
+	local function glideUnderground(hrp, destPos, cdt, arriveDepth)
 		local pos = hrp.Position
 		local dx = destPos.X - pos.X
 		local dz = destPos.Z - pos.Z
 		local horizDist = math.sqrt(dx * dx + dz * dz)
-		local travelSpeed = math.clamp(tonumber(Cfg.farmTravelSpeed) or 220, 40, 320)
-		local maxStep = travelSpeed * cdt
+		if Nav.isPaused() then return false, horizDist end
+		local maxStep = Nav.stepBudget(hrp, cdt, Cfg.farmTravelSpeed)
 		local transitDepth = getUndergroundDepth()
 		local finalDepth = arriveDepth or transitDepth
 
@@ -727,11 +773,41 @@ do
 
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-		local nextPos = Vector3.new(nextX, nextY, nextZ)
+		local nextPos = Vector3.new(nextX, sinkY(pos, nextY), nextZ)
 		local flatLook = (not arrived) and Vector3.new(dirX, 0, dirZ) or Vector3.new(0, 0, -1)
 		if flatLook.Magnitude < 0.01 then flatLook = Vector3.new(0, 0, -1) end
 		hrp.CFrame = CFrame.lookAt(nextPos, nextPos + flatLook.Unit)
+		Nav.noteCommand(hrp)
 		return arrived, horizDist
+	end
+
+	-- Far targets are walked along a real path (Nav); the last stretch and any
+	-- explicit underground arrival stay on the capped underground glide.
+	local WALK_ENGAGE_DIST, WALK_RELEASE_DIST = 14, 8
+
+	local function stepUndergroundGlide(hrp, destPos, cdt, arriveDepth)
+		local flat = math.sqrt((destPos.X - hrp.Position.X) ^ 2 + (destPos.Z - hrp.Position.Z) ^ 2)
+		local walkable = Cfg.navMode == "Path" and arriveDepth == nil
+		local threshold = Nav.isWalking() and WALK_RELEASE_DIST or WALK_ENGAGE_DIST
+		if walkable and flat > threshold then
+			local char, _, hum = Adapter.getLocalCharacter()
+			if char and hum then
+				if Movement._noclipActive then
+					if not hasFloorBelow(hrp.Position) then
+						local surfY = surfaceAbove(hrp.Position)
+						if not surfY then return glideUnderground(hrp, destPos, cdt, arriveDepth) end
+						placeOnSurface(hrp, surfY)
+					end
+					setNoclip(char, false)
+				end
+				-- Walking into a swing that has already started leaves too little time to answer it.
+				local threatened = ClientCtx.Engine and os.clock() < ClientCtx.Engine._threatUntil
+				local arrived = Nav.travel(char, hum, hrp, resolveStandPoint(destPos), cdt, { hold = threatened })
+				return arrived, flat
+			end
+		end
+		if Nav.isWalking() then Nav.stop() end
+		return glideUnderground(hrp, destPos, cdt, arriveDepth)
 	end
 
 	-- ========================================================================
@@ -744,27 +820,37 @@ do
 
 		local def = Adapter.getDefenseState()
 		if (not def.alive) or def.isStunned or def.isParrying or def.isBlocking or def.isDodging then return end
-		if ClientCtx.Engine and ClientCtx.Engine._feintBusy then return end
+		-- A swing cancels a dodge or parry the server has not confirmed yet, so wait from the moment it was sent.
+		local Engine = ClientCtx.Engine
+		if Engine and (Engine._feintBusy or now - Engine._lastDefenseAt < ClientCtx.getPingSec() + 0.35) then return end
+		-- A dodge out of our own swing needs a feint first and arrives too late, so let a coming attack pass.
+		if Engine and now < Engine._threatUntil then return end
 
-		local combat = char:FindFirstChild("Combat")
-		if not combat then
-			local bp = LocalPlayer:FindFirstChild("Backpack")
-			local tool = bp and bp:FindFirstChild("Combat")
-			if tool then
-				pcall(function() hum:EquipTool(tool) end)
-				Movement._lastM1At = now
-				return
+		-- Same calls as the game's PlayerControls (Equip, Attack). The weapon is drawn by the server through
+		-- ToggleEquip; Humanoid:EquipTool leaves it sheathed and every swing is ignored.
+		local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+		local combat = (bp and bp:FindFirstChild("Combat")) or char:FindFirstChild("Combat")
+		if not combat then return end
+		if not combat:GetAttribute("ToolEquipped") then
+			local toggleEquip = combat:FindFirstChild("ToggleEquip")
+			if toggleEquip and now - Movement._lastEquipAt > 1.5 and not char:FindFirstChild("PauseCharacter") then
+				Movement._lastEquipAt = now
+				toggleEquip:FireServer(true)
 			end
+			return
 		end
 
 		Movement._lastM1At = now
 		Adapter.lastM1FireAt = now
-		local toggleAct = combat and combat:FindFirstChild("ToggleActivated")
+		local toggleAct = combat:FindFirstChild("ToggleActivated")
 		if toggleAct and toggleAct:IsA("RemoteEvent") then
 			pcall(function() toggleAct:FireServer(true) end)
 		end
 		if ServerInput and ServerInput:IsA("RemoteEvent") then
 			pcall(function() ServerInput:FireServer("M1", true) end)
+		end
+		if TriggerMouse1 and TriggerMouse1:IsA("RemoteEvent") then
+			pcall(function() TriggerMouse1:FireServer() end)
 		end
 		task.delay(0.06, function()
 			if toggleAct and toggleAct.Parent then
@@ -1043,7 +1129,7 @@ do
 		local curWorld = worldOverride or getCurrentWorld()
 		local isForest = (curWorld == "Forest") or (game.PlaceId == 14220581641)
 
-		-- 1. First anchor at the last observed real spawn position of any selected mob so we camp its exact respawn!
+		-- 1. The last place a selected mob was seen
 		if type(selectedMobs) == "table" then
 			for _, mKey in ipairs(MOB_ORDER) do
 				if selectedMobs[mKey] == true then
@@ -1058,7 +1144,7 @@ do
 		-- 2. Tight verified spawn zones ONLY (never drags the player across the whole map!)
 		if isForest and type(selectedMobs) == "table" then
 			if selectedMobs["Spider Demon"] then
-				-- Strictly inside Spider Forest valley (verified live spawn 246,3,-1157 + Spider Forest core; ~350 st span)
+				-- Spider Forest valley only (spawn seen at 246, 3, -1157), about 350 studs across
 				addUniqueWaypoint(pts, Vector3.new(246, 10, -1157))
 				addUniqueWaypoint(pts, Vector3.new(430, 20, -960))
 				addUniqueWaypoint(pts, Vector3.new(180, 20, -860))
@@ -1075,7 +1161,7 @@ do
 			end
 		end
 
-		-- Return tight zone/camp points if we have any; NEVER fall back to whole-map Roam for zone-locked mobs!
+		-- Mobs that live in one zone are not searched for on the whole map
 		if #pts > 0 then return pts end
 
 		-- For generic overworld mobs (e.g. Savage Demon / Demon NPC Any) with no seen spawn yet, stay underground where we are
@@ -1136,16 +1222,16 @@ do
 		local dz = desiredCF.Position.Z - hrp.Position.Z
 		local horizDist = math.sqrt(dx * dx + dz * dz)
 
-		-- Travel completely underground until directly under target so we never emerge mid-transit!
+		-- Stay underground until under the target
 		if horizDist > 8.0 then
 			stepUndergroundGlide(hrp, tHrp.Position, cdt, nil)
 			return
 		end
 
+		if Nav.isPaused() then return end
 		local toDest = desiredCF.Position - hrp.Position
 		local dist = toDest.Magnitude
-		local travelSpeed = math.clamp(tonumber(Cfg.farmTravelSpeed) or 220, 40, 320)
-		local maxStep = travelSpeed * cdt
+		local maxStep = Nav.stepBudget(hrp, cdt, Cfg.farmTravelSpeed)
 
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
@@ -1154,8 +1240,10 @@ do
 			tryAutoM1(char, hum, forceAutoM1)
 		else
 			local nextPos = hrp.Position + toDest.Unit * maxStep
+			nextPos = Vector3.new(nextPos.X, sinkY(hrp.Position, nextPos.Y), nextPos.Z)
 			hrp.CFrame = CFrame.lookAt(nextPos, tHrp.Position)
 		end
+		Nav.noteCommand(hrp)
 	end
 
 	local function findNearestMob(myChar, myPos, selectedMobs)
@@ -1210,8 +1298,8 @@ do
 			return
 		end
 
-		-- Verified live: Raid Ring prompts have MaxActivationDistance=23, LOS=false -> 11.0 st underground reaches cleanly!
-		-- Boss Raid NPC Talk prompts have MaxActivationDistance=10, LOS=false -> 8.2 st below HRP (~5.2 st below ground) reaches cleanly!
+		-- Raid ring prompts reach 23 studs without line of sight, so 11 studs below works
+		-- Raid NPC prompts reach 10 studs, so stay 8.2 below
 		local interactDepth = (entry.kind == "ring") and 11.0 or 8.2
 		local arrived, dist = stepUndergroundGlide(hrp, spotPos, cdt, interactDepth)
 		if not arrived then
@@ -1321,6 +1409,11 @@ do
 		if not char then return end
 		local cdt = math.clamp(dt or 0.016, 0.002, 0.08)
 
+		if Nav.isPaused() and (Cfg.flyEnabled or Cfg.speedEnabled or isAnyFarmEnabled()) then
+			Movement.StatusText = "Server moved us, cooling down"
+			return
+		end
+
 		-- Insta-Kill (ownership-gated): runs before farm priority so owned targets die instantly
 		local killedNow = tryInstaKill(char, hrp.Position)
 		if killedNow > 0 then
@@ -1354,7 +1447,7 @@ do
 			local selBosses = Movement.normalizeMultiSelection(Cfg.farmSelectedBosses)
 			local selMobs   = Movement.normalizeMultiSelection(Cfg.farmSelectedMobs)
 
-			-- Sticky Lock: if currently inside a live Boss Arena fight, ALWAYS finish the live boss first!
+			-- Finish a boss fight we are already in
 			if Cfg.farmPriorityEnabled or Cfg.farmBossEnabled then
 				local liveBoss = findActiveBossInArena(char, hrp.Position, selBosses)
 				if liveBoss then
@@ -1491,11 +1584,11 @@ do
 				end
 			end
 
-			local speed = math.clamp(Cfg.flySpeed or 120, 20, 380)
+			local budget = Nav.stepBudget(hrp, cdt, Cfg.flySpeed)
 			hrp.AssemblyLinearVelocity = Vector3.zero
 			hrp.AssemblyAngularVelocity = Vector3.zero
-			if moveVec.Magnitude > 0.01 then
-				local step = moveVec.Unit * speed * cdt
+			if moveVec.Magnitude > 0.01 and not Nav.isPaused() then
+				local step = moveVec.Unit * budget
 				local nextPos = hrp.Position + step
 				if cam then
 					local flatLook = Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z)
@@ -1507,11 +1600,12 @@ do
 				else
 					hrp.CFrame = hrp.CFrame + step
 				end
+				Nav.noteCommand(hrp)
 			end
 			return
 		end
 
-		-- Priority 3: Smooth CFrame High Speed (coexists cleanly with UpdateSpeeds.luau & LaunchGuard)
+		-- Priority 3: High Speed
 		if Cfg.speedEnabled then
 			local def = Adapter.getDefenseState()
 			if not def.isStunned then
@@ -1519,17 +1613,15 @@ do
 				local flat = Vector3.new(moveDir.X, 0, moveDir.Z)
 				if flat.Magnitude > 0.05 then
 					flat = flat.Unit
-					local targetSpeed = math.clamp(Cfg.walkSpeed or 70, 16, 240)
-					local curSpeed = math.max(0, hum.WalkSpeed or 16)
-					local extra = targetSpeed - curSpeed
-					if extra > 0.5 then
-						local stepDist = extra * cdt
+					local stepDist = Nav.stepBudget(hrp, cdt, Cfg.walkSpeed)
+					if stepDist > 0 and not Nav.isPaused() then
 						local hit = Workspace:Raycast(hrp.Position, flat * (stepDist + 1.8), makeWallRayParams())
 						if hit then
 							stepDist = math.max(0, hit.Distance - 1.8)
 						end
 						if stepDist > 0.001 then
 							hrp.CFrame = hrp.CFrame + flat * stepDist
+							Nav.noteCommand(hrp)
 						end
 					end
 				end
@@ -1543,6 +1635,12 @@ do
 		if not char then return end
 		local missionNoclip = ClientCtx.AutoMission and type(ClientCtx.AutoMission.needsNoclip) == "function" and ClientCtx.AutoMission.needsNoclip() or false
 		local needNoclip = (Cfg.flyEnabled == true) or isAnyFarmEnabled() or missionNoclip
+		if Nav.isPaused() then
+			-- Cooldown after a server correction: collide again and let physics settle.
+			setNoclip(char, false)
+			return
+		end
+		if Nav.isWalking() then needNoclip = false end
 		if (not needNoclip) and Movement._noclipActive then
 			popToSurfaceIfUnderground(char)
 		end
@@ -1551,6 +1649,7 @@ do
 
 	-- Shared safe physics & helper exports for 05d_auto_mission.lua
 	Movement.resolveGroundSurfaceY     = resolveGroundSurfaceY
+	Movement.resolveStandPoint         = resolveStandPoint
 	Movement.getVoidFloorY             = getVoidFloorY
 	Movement.stepUndergroundGlide      = stepUndergroundGlide
 	Movement.holdUndergroundFloat      = holdUndergroundFloat

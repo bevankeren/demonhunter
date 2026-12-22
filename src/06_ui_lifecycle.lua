@@ -117,7 +117,7 @@ do
 		lastHudTick = now
 		local st = Engine.Stats
 		local pingMs = math.floor(ClientCtx.getPingSec() * 1000)
-		hudLabel.Text = ("DH %s | P:%d D:%d | Spark:%d/%d | Miss:%d | %dms | %s"):format(
+		hudLabel.Text = ("DH %s, P:%d D:%d, spark %d/%d, miss %d, %dms, %s"):format(
 			Cfg.enabled and "ON" or "OFF",
 			st.parriesTriggered,
 			st.dodgesTriggered,
@@ -131,35 +131,60 @@ do
 end
 
 -- ============================================================================
--- BRAND LOGO (validated PNG bytes before getcustomasset)
+-- BRAND LOGO: the 256px Fluffy fox (eldforge assets/fluffy-logo-ui.png, sha256 a15c144f...),
+-- fetched from a pinned commit, checked by size and PNG header, cached as a flat file.
 -- ============================================================================
+local LOGO = {
+	bytes = 49117,
+	cache = "FluffyBrandLogo-a15c144f.png",
+	urls  = {
+		"https://raw.githubusercontent.com/bevankeren/eldforge/0ce81e9ee657f33877535393d9afea2d5c2f7ffb/assets/fluffy-logo-ui.png",
+		"https://raw.githubusercontent.com/bevankeren/eldforge/refs/heads/main/assets/fluffy-logo-ui.png",
+	},
+}
+
+local function validLogo(data)
+	return type(data) == "string" and #data == LOGO.bytes and data:sub(1, 8) == "\137PNG\r\n\26\n"
+end
+
 local function resolveBrandLogo()
 	if ClientCtx.__brandLogoResolved then
 		return ClientCtx.__brandLogo
 	end
 	ClientCtx.__brandLogoResolved = true
-	local LOGO_PNG = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAXklEQVR42u3XuQ0AIBADwWubWmiQLkwJ6D4wkoMNkSYCY2tMe5kJEDiEQ20AOCsDIFkKgKJCABTnAqCpPwBojhuASwkggAC8AN2Eeg1pBgnFJKMYpRSznOZjor9hSxuR9Ap7KMMX7QAAAABJRU5ErkJggg=="
-	local LOGO_BYTES = 151
-	local decode = rawget(_G, "base64_decode") or rawget(_G, "Base64Decode")
-	local assetFn = rawget(_G, "getcustomasset") or rawget(_G, "getsynasset")
-	if type(decode) ~= "function" or type(assetFn) ~= "function" or type(writefile) ~= "function" then
+	-- Executor functions live in the script environment, not in _G: rawget(_G, ...) never finds them.
+	local register = (type(getcustomasset) == "function" and getcustomasset)
+		or (type(getsynasset) == "function" and getsynasset)
+		or nil
+	if not register or type(readfile) ~= "function" or type(writefile) ~= "function" then
+		ClientCtx.BrandLogoState = "no custom assets"
 		return nil
 	end
-	local ok, data = pcall(decode, LOGO_PNG)
-	if not ok or type(data) ~= "string" or #data ~= LOGO_BYTES or data:sub(1, 8) ~= "\137PNG\r\n\26\n" then
-		warn("[DH_AP] brand logo failed validation")
-		return nil
+
+	local okRead, cached = pcall(readfile, LOGO.cache)
+	if not (okRead and validLogo(cached)) then
+		cached = nil
+		for _, url in ipairs(LOGO.urls) do
+			local okGet, body = pcall(function() return game:HttpGet(url) end)
+			if okGet and validLogo(body) then
+				cached = body
+				break
+			end
+		end
+		if not cached then
+			ClientCtx.BrandLogoState = "download failed"
+			return nil
+		end
+		pcall(writefile, LOGO.cache, cached)
 	end
-	if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder("Fluffy") then
-		pcall(makefolder, "Fluffy")
-	end
-	local path = "Fluffy/logo_" .. LOGO_BYTES .. ".png"
-	pcall(writefile, path, data)
-	local okAsset, asset = pcall(assetFn, path)
-	if okAsset and type(asset) == "string" then
+
+	local okAsset, asset = pcall(register, LOGO.cache)
+	if okAsset and type(asset) == "string" and asset ~= "" then
 		ClientCtx.__brandLogo = asset
+		ClientCtx.BrandLogoState = "ready"
 		return asset
 	end
+	ClientCtx.BrandLogoState = "register failed"
 	return nil
 end
 
@@ -203,7 +228,6 @@ local function initUI()
 		Title                  = "Fluffy",
 		Version                = "Demon Hunter",
 		Icon                   = brandLogo,
-		IconSize               = UDim2.fromOffset(22, 22),
 		Badge                  = "v" .. ClientCtx.Version,
 		TabLayout              = "Side",
 		SideTabsWidth          = 172,
@@ -215,16 +239,11 @@ local function initUI()
 		AdaptiveColumns        = true,
 		ShowProfile            = true,
 		Username               = true,
-		ScriptStatus           = true,
-		ScriptHeartbeatTimeout = 12,
+		ScriptStatus           = false,
 		GlobalSearch           = true,
-		Footer                 = "",
-		FooterLeft             = "Fluffy · Demon Hunter",
-		FooterRight            = "v" .. ClientCtx.Version,
 		Center                 = true,
 		AutoShow               = true,
 		Resizable              = true,
-		NotifySide             = "Right",
 		ToggleKeybind          = Enum.KeyCode.RightShift,
 		Animations             = {
 			ToggleWindow = true,
@@ -246,7 +265,6 @@ local function initUI()
 	if type(Window.SetProfile) == "function" then
 		pcall(Window.SetProfile, Window, { Name = LocalPlayer.DisplayName, Game = "Demon Hunter" })
 	end
-	pcall(function() Window:SetScriptStatus("Idle", "Demon Hunter") end)
 
 	local catMain  = Window:AddCategory({ Name = "Main",  Order = 1 })
 	local catOther = Window:AddCategory({ Name = "Other", Order = 2 })
@@ -260,10 +278,12 @@ local function initUI()
 		Edition  = "Premium",
 		Stats    = false,
 		Changes  = {
-			"Dusty Rose warm velvet redesign",
-			("Catalog: %d moves, %d counters, %d VFX"):format(nAttacks, nCounters, nPackets),
-			"Sidebar modules: Parry, Farm, Mission, Visual, Movement",
-			"Single unload path with epoch guards",
+			"Pathfinding walker with stuck recovery",
+			"Speed governor, backs off when the server pulls you back",
+			"Parry learns hit timing from real outcomes",
+			"Keeps the dash for unblockables, holds facing on parried hits",
+			"Crow and prop missions move at legit speeds",
+			("%d moves, %d counters, %d VFX"):format(nAttacks, nCounters, nPackets),
 		},
 	})
 
@@ -282,7 +302,6 @@ local function initUI()
 		local tab = modParry:AddSubTab("Parry", "shield", "Auto-parry, hitbox visualizer and logger")
 		local gbL = tab:AddGroupbox({ Side = "Left",  Name = "Controls",  IconName = "shield" })
 		local gbR = tab:AddGroupbox({ Side = "Right", Name = "Logger", IconName = "activity" })
-		gbR:AddLabel("accent #E8799B")
 
 		local tgParry = gbL:AddToggle("DH_Enabled", {
 			Text = "Auto-Parry", Default = false,
@@ -302,7 +321,6 @@ local function initUI()
 			Text = "Hitbox Visualizer", Default = false,
 			Callback = function(v) Cfg.showHitbox3D = v end,
 		}):AddKeyPicker("DH_Key_Hitbox3D", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "Hitbox 3D" })
-		gbL:AddLabel(("%d moves, %d counters, %d VFX"):format(nAttacks, nCounters, nPackets), true)
 
 		ui.lblParry = gbR:AddLabel("0 parries, 0 dodges", true)
 		gbR:AddButton({
@@ -319,7 +337,8 @@ local function initUI()
 			Text = "Clear Log", Risky = true,
 			Func = function()
 				Engine.resetStats()
-				ClientCtx.notify("Logger", "Stats and miss log reset.", 3)
+				ClientCtx.ParryCal.reset()
+				ClientCtx.notify("Logger", "Stats, miss log and learned timings reset.", 3)
 			end,
 		})
 	end
@@ -387,7 +406,7 @@ local function initUI()
 			Callback = function(v) Cfg.farmOrbitSpeed = v end,
 		})
 		gbAttach:AddSlider("DH_TravelSpd", {
-			Text = "Tween Speed", Default = Cfg.farmTravelSpeed, Min = 80, Max = 320, Rounding = 0, Suffix = " st/s",
+			Text = "Travel Speed", Default = Cfg.farmTravelSpeed, Min = 30, Max = 120, Rounding = 0, Suffix = " st/s",
 			Callback = function(v) Cfg.farmTravelSpeed = v end,
 		})
 		gbAttach:AddDropdown("DH_FarmTarget", {
@@ -488,7 +507,7 @@ local function initUI()
 
 		ui.pillMission = gbR:AddStatusPill("Mission", "off", false)
 		ui.lblMissionStatus = gbR:AddLabel("Off", true)
-		ui.lblMissionMode = gbR:AddLabel("Gamemode: - | Phase: Off", true)
+		ui.lblMissionMode = gbR:AddLabel("-, off", true)
 		gbR:AddButton({
 			Text = "Queue Mission Now",
 			Func = function()
@@ -535,18 +554,29 @@ local function initUI()
 			Callback = function(v) Cfg.flyEnabled = v end,
 		}):AddKeyPicker("DH_Key_Fly", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "Fly" })
 		gbL:AddSlider("DH_FlySpeed", {
-			Text = "Fly Speed", Default = Cfg.flySpeed, Min = 30, Max = 350, Rounding = 0, Suffix = " st/s",
+			Text = "Fly Speed", Default = Cfg.flySpeed, Min = 20, Max = ClientCtx.Physics.legalSpeed, Rounding = 0, Suffix = " st/s",
 			Callback = function(v) Cfg.flySpeed = v end,
+		})
+		gbL:AddDropdown("DH_NavMode", {
+			Text = "Travel Mode", Values = { "Path", "Underground" }, Default = Cfg.navMode,
+			Tooltip = "Path walks a real route and glides only when none exists",
+			Callback = function(v) Cfg.navMode = v end,
 		})
 		gbR:AddToggle("DH_Speed", {
 			Text = "High Speed", Default = false,
 			Callback = function(v) Cfg.speedEnabled = v end,
 		}):AddKeyPicker("DH_Key_Speed", { Default = "None", Mode = "Toggle", SyncToggleState = true, Text = "High Speed" })
 		gbR:AddSlider("DH_WalkSpeed", {
-			Text = "Walk Speed", Default = Cfg.walkSpeed, Min = 24, Max = 220, Rounding = 0, Suffix = " st/s",
+			Text = "Walk Speed", Default = Cfg.walkSpeed, Min = 24, Max = ClientCtx.Physics.legalSpeed, Rounding = 0, Suffix = " st/s",
 			Callback = function(v) Cfg.walkSpeed = v end,
 		})
+		gbR:AddSlider("DH_SpeedCap", {
+			Text = "Speed Cap", Default = Cfg.speedCap, Min = 30, Max = ClientCtx.Physics.legalSpeed, Rounding = 0, Suffix = " st/s",
+			Tooltip = "Ceiling for fly, speed and travel; the script lowers it by itself when the server pulls you back",
+			Callback = function(v) Cfg.speedCap = v end,
+		})
 		ui.pillMove = gbR:AddStatusPill("Speed", "off", false)
+		ui.lblNav = gbR:AddLabel("path idle", true)
 	end
 
 	-- // SETTINGS \\ --
@@ -571,8 +601,7 @@ local function initUI()
 			end,
 		})
 
-		ui.lblBuild = gbInfo:AddLabel(("PlaceVersion %d"):format(game.PlaceVersion), true)
-		ui.lblBuild2 = gbInfo:AddLabel(("%d moves, %d VFX"):format(nAttacks, nPackets), true)
+		ui.lblBuild = gbInfo:AddLabel(("v%s on PlaceVersion %d"):format(ClientCtx.Version, game.PlaceVersion), true)
 
 		if ThemeManager then
 			pcall(function()
@@ -600,11 +629,6 @@ local function initUI()
 	end
 
 	-- // HEARTBEAT (diff-throttled) \\ --
-	local curFps = 60
-	ClientCtx.regConn(RunService.RenderStepped:Connect(function(dt)
-		if dt > 0.001 then curFps = curFps * 0.9 + (1 / dt) * 0.1 end
-	end))
-
 	local function setLbl(lbl, text)
 		if lbl and lbl.Text ~= text then
 			pcall(lbl.SetText, lbl, text)
@@ -621,14 +645,11 @@ local function initUI()
 		local now = os.clock()
 		if now - lastTick < 0.5 then return end
 		lastTick = now
-		pcall(function()
-			Window:SetFooterRight(("v%s · %dfps"):format(ClientCtx.Version, math.floor(curFps + 0.5)))
-			Window:SetScriptStatus(Cfg.enabled and "Running" or "Idle", "Demon Hunter")
-		end)
 		if Library.Toggled == false then return end
 		local st = Engine.Stats
 		setPill(ui.pillParry, Cfg.enabled and "on" or "off", Cfg.enabled)
-		setLbl(ui.lblParry, ("%d parries, %d dodges, %d misses"):format(st.parriesTriggered, st.dodgesTriggered, #Engine.MissLog))
+		setLbl(ui.lblParry, ("%d parries, %d dodges, %d misses, %d timings learned"):format(
+			st.parriesTriggered, st.dodgesTriggered, #Engine.MissLog, ClientCtx.ParryCal.learnedCount()))
 		local farmOn = Cfg.farmPriorityEnabled or Cfg.farmMobEnabled or Cfg.farmBossEnabled or Cfg.farmRoamEnabled
 		setPill(ui.pillFarm, farmOn and "on" or "off", farmOn)
 		local Movement = ClientCtx.Movement
@@ -637,9 +658,18 @@ local function initUI()
 		local missOn = Cfg.autoMissionEnabled == true
 		setPill(ui.pillMission, missOn and "on" or "off", missOn)
 		setLbl(ui.lblMissionStatus, tostring((AutoMission and AutoMission.StatusText) or "Off"))
-		setLbl(ui.lblMissionMode, ("%s | %s"):format(tostring((AutoMission and AutoMission.ActiveGamemode) or "-"), tostring((AutoMission and AutoMission.Phase) or "Off")))
-		setLbl(ui.lblEsp, ("%d players, %d NPCs"):format(#Players:GetPlayers(), #workspace:GetChildren()))
+		setLbl(ui.lblMissionMode, ("%s, %s"):format(tostring((AutoMission and AutoMission.ActiveGamemode) or "-"), tostring((AutoMission and AutoMission.Phase) or "Off")))
+		local ESP = ClientCtx.ESP
+		if ESP and not ESP.Supported then
+			setLbl(ui.lblEsp, "Drawing API unavailable")
+		elseif ESP then
+			setLbl(ui.lblEsp, ("%d tracked, %d on screen"):format(ESP.ActiveCount or 0, ESP.VisibleCount or 0))
+		end
 		setPill(ui.pillMove, Cfg.speedEnabled and "on" or "off", Cfg.speedEnabled)
+		local Nav = ClientCtx.Nav
+		if Nav then
+			setLbl(ui.lblNav, ("%s, %d corrections"):format(Nav.describe(), Nav.Corrections))
+		end
 	end
 
 	ClientCtx.regConn(RunService.Heartbeat:Connect(function()
@@ -673,6 +703,7 @@ _G.DH_AP = {
 	Engine     = ClientCtx.Engine,
 	ESP        = ClientCtx.ESP,
 	Movement   = ClientCtx.Movement,
+	Nav        = ClientCtx.Nav,
 	AutoMission = ClientCtx.AutoMission,
 	Stats      = ClientCtx.Engine.Stats,
 	Unload     = ClientCtx.Unload,
@@ -690,7 +721,10 @@ _G.DH_AP = {
 
 -- Start engine, ESP and movement immediately, then build the UI async so
 -- auto-parry is live on frame 1.
+ClientCtx.ParryCal.start()
+ClientCtx.HitLearn.start()
 Engine.start()
+if ClientCtx.Nav then ClientCtx.Nav.start() end
 if ClientCtx.ESP then ClientCtx.ESP.start() end
 if ClientCtx.Movement then ClientCtx.Movement.start() end
 if ClientCtx.AutoMission then ClientCtx.AutoMission.start() end

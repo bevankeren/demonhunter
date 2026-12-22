@@ -1,14 +1,19 @@
 -- ============================================================================
--- DEMON HUNTER AUTO-PARRY — 03 CATALOGS (100% VERIFIED PlaceVersion 1869)
--- Sourced from live ReplicatedStorage.Assets.Animations + KeyframeSequence
--- markers/kinematics + Info/Components.luau + Info/Weapons.luau + LocalEffectModules
+-- DEMON HUNTER AUTO-PARRY — 03 CATALOGS
+-- Sourced from ReplicatedStorage.Assets.Animations (PlaceVersion 1869), Info/Components.luau,
+-- Info/Weapons.luau and LocalEffectModules. Animations without hit markers have an estimated hitAt
+-- (arm kinematics). Entries measured against a real attacker say so.
 -- ============================================================================
 local ClientCtx = rawget(_G, "__ClientCtxNS")
 assert(type(ClientCtx) == "table", "[DH_AP] 01_config.lua must load before 03_catalogs.lua")
 
 local Catalogs = {}
 
--- Weapon style hitbox scale multipliers (verified from Info/Weapons.luau)
+-- Speed curve of the common demon punches, measured over 44 live swings (PV1066):
+-- 0.6x until track position 0.21-0.35 (median 0.26), then 1.0x until the hit.
+local NPC_RELEASE = { windup = 0.6, at = 0.26, speed = 1 }
+
+-- Weapon hitbox scale (Info/Weapons.luau)
 Catalogs.WEAPON_REACH_MULT = {
 	["Tanto"]                 = 0.80,
 	["Tanto and Shotgun"]     = 0.85,
@@ -608,6 +613,7 @@ Catalogs.NON_THREATS = {
 
 -- Verified attack animations (per-AnimID timing, multiHits, hitbox geometry, flags)
 Catalogs.ATTACKS = {
+	["131527328533039"] = { name = "SwampDomainLunge", cat = "bda", hitAt = 0.592, len = 1.083, reach = 18.0, width = 9.0, shape = "lane" },
 	["78278065055566"] = { name = "AirLunge", cat = "bda", hitAt = 0.36, len = 1.169, reach = 18.0, width = 9.0, shape = "lane" },
 	["115811373840994"] = { name = "GroundLunge", cat = "bda", hitAt = 0.34, len = 2.933, reach = 18.0, width = 9.0, shape = "lane" },
 	["119363116513686"] = { name = "GyokkoFish Shoot1", cat = "bda", hitAt = 0.275, len = 0.583, reach = 32.0, width = 8.0, shape = "ray" },
@@ -620,7 +626,7 @@ Catalogs.ATTACKS = {
 	["71396316517368"] = { name = "FX Speed Clones Animation2", cat = "bda", hitAt = 0.358, len = 0.833, reach = 20.0, width = 12.0, shape = "lane" },
 	["118722335179354"] = { name = "ShoulderBash Bash", cat = "bda", hitAt = 0.35, len = 0.649, reach = 14.0, width = 8.5, shape = "lane" },
 	["117584575203141"] = { name = "ShoulderBash Bash_", cat = "bda", hitAt = 0.35, len = 0.6, reach = 14.0, width = 8.5, shape = "lane" },
-	["96957897890995"] = { name = "360\\xC2\\xB0 Slash", cat = "bda", hitAt = 0.558, len = 1.066, reach = 16.0, width = 10.0, shape = "lane" },
+	["96957897890995"] = { name = "360° Slash", cat = "bda", hitAt = 0.332, len = 1.066, reach = 16.0, width = 10.0, shape = "circle" },
 	["72563736191373"] = { name = "8LayeredObi", cat = "bda", hitAt = 0.41, len = 1.066, reach = 24.0, width = 12.0, shape = "cone", coneHalfDeg = 45 },
 	["120156202736827"] = { name = "AkazaBarrage", cat = "bda", hitAt = 0.56, len = 1.933, reach = 16.0, width = 9.0, shape = "lane", multiHits = { 0.56, 0.84, 1.24, 1.48 } },
 	["118609756944691"] = { name = "Barrage", cat = "bda", hitAt = 0.45, len = 2.833, reach = 18.0, width = 10.0, shape = "lane", multiHits = { 0.45, 0.7, 1.04, 1.37, 1.7, 2.36 } },
@@ -787,7 +793,7 @@ Catalogs.ATTACKS = {
 	["88619624852658"] = { name = "Beast Initiate", cat = "breathing", hitAt = 0.26, len = 0.583, reach = 18.0, width = 10.0, shape = "lane", isGrab = true, resp = "dodge" },
 	["89794269701587"] = { name = "Beast Saw", cat = "breathing", hitAt = 0.58, len = 5.316, reach = 16.0, width = 16.0, shape = "circle", multiHits = { 0.58, 1.0, 1.45, 2.33, 3.0, 3.58, 4.25 } },
 	["81141273169812"] = { name = "Bisection", cat = "breathing", hitAt = 0.22, len = 0.983, reach = 13.9, width = 9.4, shape = "lane", weaponScale = true },
-	["120798496842118"] = { name = "Blade Screen", cat = "breathing", hitAt = 0.3, len = 1.149, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
+	["120798496842118"] = { name = "Blade Screen", cat = "breathing", hitAt = 0.338, len = 1.149, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
 	["118184796138330"] = { name = "BreathlessFeast", cat = "breathing", hitAt = 0.36, len = 0.8, reach = 13.0, width = 8.0, shape = "lane", isGrab = true, resp = "dodge" },
 	["134968671761863"] = { name = "BreathlessGrabStartUp", cat = "breathing", hitAt = 0.42, len = 0.8, reach = 14.0, width = 8.5, shape = "lane", isGrab = true, resp = "dodge" },
 	["107645984826464"] = { name = "BreathlessShoot1", cat = "breathing", hitAt = 0.38, len = 0.683, reach = 28.0, width = 8.0, shape = "cone", coneHalfDeg = 28 },
@@ -796,127 +802,127 @@ Catalogs.ATTACKS = {
 	["89817371365365"] = { name = "Cleave", cat = "breathing", hitAt = 0.28, len = 0.983, reach = 14.8, width = 10.1, shape = "lane", weaponScale = true },
 	["92506149922959"] = { name = "Constant Flux Attack", cat = "breathing", hitAt = 0.45, len = 4.0, reach = 22.0, width = 12.0, shape = "lane", multiHits = { 0.45, 0.77, 1.22, 1.94, 3.44 } },
 	["90911407805938"] = { name = "Constant Flux Trigger", cat = "breathing", hitAt = 0.82, len = 1.566, reach = 22.0, width = 11.0, shape = "lane" },
-	["137849748189124"] = { name = "Dashing Draw", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 19.6, width = 14.0, shape = "lane", weaponScale = true },
+	["137849748189124"] = { name = "Dashing Draw", cat = "breathing", hitAt = 0.529, len = 0.983, reach = 19.6, width = 14.0, shape = "lane", weaponScale = true },
 	["86538140927802"] = { name = "Dashing Strike", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 14.2, width = 9.6, shape = "lane", weaponScale = true },
-	["93668794419491"] = { name = "Dashing Vertical Strike", cat = "breathing", hitAt = 0.267, len = 0.983, reach = 14.8, width = 10.1, shape = "lane", weaponScale = true },
+	["93668794419491"] = { name = "Dashing Vertical Strike", cat = "breathing", hitAt = 0.517, len = 0.983, reach = 14.8, width = 10.1, shape = "lane", weaponScale = true },
 	["118385876741193"] = { name = "Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 10.4, width = 8.6, shape = "lane", weaponScale = true },
 	["135126991448456"] = { name = "Fancy Draw", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 14.8, width = 10.1, shape = "lane", weaponScale = true },
 	["121892521405281"] = { name = "Slash", cat = "breathing", hitAt = 0.14, len = 0.733, reach = 18.0, width = 10.0, shape = "lane" },
 	["119123536369877"] = { name = "FlameUltimate", cat = "breathing", hitAt = 1.18, len = 1.666, reach = 24.0, width = 14.0, shape = "lane", guardbreak = true, resp = "dodge" },
 	["73411127351583"] = { name = "FlowerStrike", cat = "breathing", hitAt = 0.22, len = 0.816, reach = 16.0, width = 9.0, shape = "lane" },
 	["107694643687594"] = { name = "GunBash", cat = "breathing", hitAt = 0.3, len = 0.55, reach = 11.5, width = 7.5, shape = "lane" },
-	["70850582197552"] = { name = "Horizontal Cut", cat = "breathing", hitAt = 0.32, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
+	["70850582197552"] = { name = "Horizontal Cut", cat = "breathing", hitAt = 0.414, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
 	["112042992590979"] = { name = "Insect Super", cat = "breathing", hitAt = 0.75, len = 5.766, reach = 20.0, width = 10.0, shape = "lane", multiHits = { 0.75, 1.47, 1.74, 2.0, 2.27, 2.55, 2.8, 3.39 } },
 	["81142631458201"] = { name = "InsectUltimate", cat = "breathing", hitAt = 1.95, len = 5.983, reach = 22.0, width = 12.0, shape = "lane" },
 	["94974349145857"] = { name = "Leap Cut", cat = "breathing", hitAt = 0.47, len = 1.149, reach = 19.6, width = 14.0, shape = "lane", weaponScale = true },
 	["83954113772334"] = { name = "Left Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.766, reach = 10.4, width = 8.6, shape = "lane", weaponScale = true },
 	["92483985212649"] = { name = "Left Blade Sweep", cat = "breathing", hitAt = 0.25, len = 0.983, reach = 12.3, width = 10.1, shape = "lane", weaponScale = true },
 	["124081542432422"] = { name = "Log Throw", cat = "breathing", hitAt = 1.1, len = 1.983, reach = 45.0, width = 9.0, shape = "ray" },
-	["73300071471229"] = { name = "Low Sweep", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
+	["73300071471229"] = { name = "Low Sweep", cat = "breathing", hitAt = 0.344, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
 	["93425934290786"] = { name = "MistCounter", cat = "breathing", hitAt = 0.78, len = 5.066, reach = 18.0, width = 14.0, shape = "circle", multiHits = { 0.78, 1.12, 1.58, 2.3, 3.18 } },
 	["131437321411676"] = { name = "MistCounter_2", cat = "breathing", hitAt = 0.78, len = 2.983, reach = 18.0, width = 14.0, shape = "circle", multiHits = { 0.78, 1.07, 1.32, 1.57, 1.82, 2.32, 2.57 } },
 	["83271627029817"] = { name = "PuncturingStab", cat = "breathing", hitAt = 0.29, len = 0.566, reach = 14.0, width = 7.0, shape = "lane" },
 	["109862351425934"] = { name = "Razor Slash", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
-	["77377502968818"] = { name = "Reverse Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 10.4, width = 8.6, shape = "lane", weaponScale = true },
+	["77377502968818"] = { name = "Reverse Deflecting Slash", cat = "breathing", hitAt = 0.271, len = 1.0, reach = 10.4, width = 8.6, shape = "lane", weaponScale = true },
 	["122967157784719"] = { name = "Right Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.766, reach = 10.4, width = 8.6, shape = "lane", weaponScale = true },
 	["72522149225706"] = { name = "Right Blade Sweep", cat = "breathing", hitAt = 0.25, len = 0.983, reach = 12.3, width = 10.1, shape = "lane", weaponScale = true },
 	["100436114818064"] = { name = "Rising Vertical Slash", cat = "breathing", hitAt = 0.25, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
-	["72320572966654"] = { name = "Shifting Thrust", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 13.9, width = 9.4, shape = "lane", weaponScale = true },
+	["72320572966654"] = { name = "Shifting Thrust", cat = "breathing", hitAt = 0.300, len = 0.983, reach = 13.9, width = 9.4, shape = "lane", weaponScale = true },
 	["116634767170748"] = { name = "Skyscraper", cat = "breathing", hitAt = 0.28, len = 0.75, reach = 14.2, width = 11.7, shape = "lane", weaponScale = true },
 	["126671933936816"] = { name = "StoneUlt1", cat = "breathing", hitAt = 0.66, len = 1.166, reach = 22.0, width = 12.0, shape = "lane" },
 	["78261294631140"] = { name = "StoneUlt2", cat = "breathing", hitAt = 0.28, len = 0.666, reach = 20.0, width = 12.0, shape = "lane" },
 	["113851423559354"] = { name = "StoneUlt3", cat = "breathing", hitAt = 1.65, len = 2.549, reach = 24.0, width = 24.0, shape = "circle", guardbreak = true, resp = "dodge" },
 	["85283772458880"] = { name = "String Performance, Bursting Bloom Attack", cat = "breathing", hitAt = 0.54, len = 1.049, reach = 20.0, width = 14.0, shape = "circle" },
 	["71957187089045"] = { name = "String Performance, Bursting Bloom Startup", cat = "breathing", hitAt = 0.45, len = 0.816, reach = 20.0, width = 12.0, shape = "lane" },
-	["110459686571998"] = { name = "Surface Slash", cat = "breathing", hitAt = 0.5, len = 0.983, reach = 16.8, width = 11.7, shape = "lane", weaponScale = true },
-	["110295561450800"] = { name = "Thrust", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 12.3, width = 10.1, shape = "lane", weaponScale = true },
+	["110459686571998"] = { name = "Surface Slash", cat = "breathing", hitAt = 0.542, len = 0.983, reach = 16.8, width = 11.7, shape = "lane", weaponScale = true },
+	["110295561450800"] = { name = "Thrust", cat = "breathing", hitAt = 0.329, len = 0.983, reach = 12.3, width = 10.1, shape = "lane", weaponScale = true },
 	["75626377405623"] = { name = "Thunderclap and Flash", cat = "breathing", hitAt = 0.68, len = 1.666, reach = 38.0, width = 11.0, shape = "ray", multiHits = { 0.68, 1.3 } },
 	["92450137405039"] = { name = "Vertical Slash", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 11.4, width = 9.4, shape = "lane", weaponScale = true },
 	["92022596098087"] = { name = "Water Dragon Attack", cat = "breathing", hitAt = 2.52, len = 3.666, reach = 26.0, width = 14.0, shape = "lane" },
 	["95201557692619"] = { name = "Water Dragon Trigger", cat = "breathing", hitAt = 1.2, len = 1.566, reach = 24.0, width = 12.0, shape = "lane" },
 	["96650971986904"] = { name = "Wheelcut", cat = "breathing", hitAt = 0.187, len = 0.866, reach = 16.8, width = 11.7, shape = "lane", weaponScale = true, multiHits = { 0.187, 0.297, 0.407, 0.517 } },
 	["134511187868427"] = { name = "Whirling Rising Slash", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 16.8, width = 11.7, shape = "lane", weaponScale = true },
-	["102228076842817"] = { name = "Axe and Flail: 360\\xC2\\xB0 Slash", cat = "breathing", hitAt = 0.558, len = 1.166, reach = 23.1, width = 14.8, shape = "lane" },
+	["102228076842817"] = { name = "Axe and Flail: 360° Slash", cat = "breathing", hitAt = 0.325, len = 1.166, reach = 23.1, width = 14.8, shape = "circle" },
 	["102034180660717"] = { name = "Axe and Flail: Bisection", cat = "breathing", hitAt = 0.22, len = 1.0, reach = 20.7, width = 14.3, shape = "lane" },
-	["136209992367906"] = { name = "Axe and Flail: Blade Screen", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 18.2, width = 14.3, shape = "lane" },
-	["84790596028656"] = { name = "Axe and Flail: Charged Strike", cat = "breathing", hitAt = 0.6, len = 1.5, reach = 18.2, width = 14.3, shape = "lane", unparryable = true, guardbreak = true, blockable = false, resp = "dodge" },
+	["136209992367906"] = { name = "Axe and Flail: Blade Screen", cat = "breathing", hitAt = 0.338, len = 1.0, reach = 18.2, width = 14.3, shape = "lane" },
+	["84790596028656"] = { name = "Axe and Flail: Charged Strike", cat = "breathing", hitAt = 0.72, len = 1.5, reach = 18.2, width = 14.3, shape = "lane", unparryable = true, guardbreak = true, blockable = false, resp = "dodge" },
 	["78549063320103"] = { name = "Axe and Flail: Cleave", cat = "breathing", hitAt = 0.28, len = 1.166, reach = 22.2, width = 15.4, shape = "lane" },
-	["95133925911240"] = { name = "Axe and Flail: Dashing Draw", cat = "breathing", hitAt = 0.3, len = 1.016, reach = 29.8, width = 21.4, shape = "lane" },
+	["95133925911240"] = { name = "Axe and Flail: Dashing Draw", cat = "breathing", hitAt = 0.531, len = 1.016, reach = 29.8, width = 21.4, shape = "lane" },
 	["124068894263063"] = { name = "Axe and Flail: Dashing Strike", cat = "breathing", hitAt = 0.35, len = 1.333, reach = 21.2, width = 14.6, shape = "lane" },
-	["126605606669012"] = { name = "Axe and Flail: Dashing Vertical Strike", cat = "breathing", hitAt = 0.2, len = 1.0, reach = 22.2, width = 15.4, shape = "lane" },
+	["126605606669012"] = { name = "Axe and Flail: Dashing Vertical Strike", cat = "breathing", hitAt = 0.32, len = 1.0, reach = 22.2, width = 15.4, shape = "lane" },
 	["116596541271857"] = { name = "Axe and Flail: Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 16.7, width = 13.1, shape = "lane" },
 	["121030390212655"] = { name = "Axe and Flail: Fancy Draw", cat = "breathing", hitAt = 0.35, len = 1.0, reach = 22.2, width = 15.4, shape = "lane" },
-	["120878668112112"] = { name = "Axe and Flail: Horizontal Cut", cat = "breathing", hitAt = 0.32, len = 1.149, reach = 18.2, width = 14.3, shape = "lane" },
+	["120878668112112"] = { name = "Axe and Flail: Horizontal Cut", cat = "breathing", hitAt = 0.414, len = 1.149, reach = 18.2, width = 14.3, shape = "lane" },
 	["119377552211100"] = { name = "Axe and Flail: Leap Cut", cat = "breathing", hitAt = 0.47, len = 1.366, reach = 29.8, width = 21.4, shape = "lane" },
 	["73869668635578"] = { name = "Axe and Flail: Left Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.75, reach = 16.7, width = 13.1, shape = "lane" },
 	["103235478978957"] = { name = "Axe and Flail: Left Blade Sweep", cat = "breathing", hitAt = 0.25, len = 1.016, reach = 19.7, width = 15.4, shape = "lane" },
-	["99754666846218"] = { name = "Axe and Flail: Low Sweep", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 18.2, width = 14.3, shape = "lane" },
+	["99754666846218"] = { name = "Axe and Flail: Low Sweep", cat = "breathing", hitAt = 0.344, len = 1.0, reach = 18.2, width = 14.3, shape = "lane" },
 	["123174663833735"] = { name = "Axe and Flail: Razor Slash", cat = "breathing", hitAt = 0.35, len = 1.016, reach = 18.2, width = 14.3, shape = "lane" },
-	["75600176467906"] = { name = "Axe and Flail: Reverse Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 16.7, width = 13.1, shape = "lane" },
+	["75600176467906"] = { name = "Axe and Flail: Reverse Deflecting Slash", cat = "breathing", hitAt = 0.271, len = 1.0, reach = 16.7, width = 13.1, shape = "lane" },
 	["123366598899761"] = { name = "Axe and Flail: Right Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.75, reach = 16.7, width = 13.1, shape = "lane" },
 	["106561048957795"] = { name = "Axe and Flail: Right Blade Sweep", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 19.7, width = 15.4, shape = "lane" },
 	["133808293054177"] = { name = "Axe and Flail: Rising Vertical Slash", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 18.2, width = 14.3, shape = "lane" },
-	["78571525189903"] = { name = "Axe and Flail: Shifting Thrust", cat = "breathing", hitAt = 0.35, len = 1.0, reach = 20.7, width = 14.3, shape = "lane" },
+	["78571525189903"] = { name = "Axe and Flail: Shifting Thrust", cat = "breathing", hitAt = 0.300, len = 1.0, reach = 20.7, width = 14.3, shape = "lane" },
 	["101376356487138"] = { name = "Axe and Flail: Skyscraper", cat = "breathing", hitAt = 0.28, len = 1.0, reach = 22.8, width = 17.8, shape = "lane" },
-	["92637237945434"] = { name = "Axe and Flail: Surface Slash", cat = "breathing", hitAt = 0.5, len = 1.216, reach = 25.3, width = 17.8, shape = "lane" },
-	["112409007112838"] = { name = "Axe and Flail: Thrust", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 19.7, width = 15.4, shape = "lane" },
+	["92637237945434"] = { name = "Axe and Flail: Surface Slash", cat = "breathing", hitAt = 0.542, len = 1.216, reach = 25.3, width = 17.8, shape = "lane" },
+	["112409007112838"] = { name = "Axe and Flail: Thrust", cat = "breathing", hitAt = 0.329, len = 1.0, reach = 19.7, width = 15.4, shape = "lane" },
 	["80024788239977"] = { name = "Axe and Flail: Vertical Slash", cat = "breathing", hitAt = 0.35, len = 1.166, reach = 18.2, width = 14.3, shape = "lane" },
 	["73848868615467"] = { name = "Axe and Flail: Wheelcut", cat = "breathing", hitAt = 0.187, len = 1.666, reach = 25.3, width = 17.8, shape = "lane", multiHits = { 0.187, 0.297, 0.407, 0.517 } },
 	["83430322556601"] = { name = "Axe and Flail: Whirling Rising Slash", cat = "breathing", hitAt = 0.3, len = 0.85, reach = 25.3, width = 17.8, shape = "lane" },
-	["138006268699237"] = { name = "Dual Katanas: 360\\xC2\\xB0 Slash", cat = "breathing", hitAt = 0.558, len = 1.066, reach = 14.7, width = 9.5, shape = "lane" },
+	["138006268699237"] = { name = "Dual Katanas: 360° Slash", cat = "breathing", hitAt = 0.325, len = 1.066, reach = 14.7, width = 9.5, shape = "circle" },
 	["94875958382680"] = { name = "Dual Katanas: Bisection", cat = "breathing", hitAt = 0.22, len = 0.983, reach = 14.1, width = 9.1, shape = "lane" },
-	["132752614630493"] = { name = "Dual Katanas: Blade Screen", cat = "breathing", hitAt = 0.3, len = 1.149, reach = 11.6, width = 9.1, shape = "lane" },
+	["132752614630493"] = { name = "Dual Katanas: Blade Screen", cat = "breathing", hitAt = 0.338, len = 1.149, reach = 11.6, width = 9.1, shape = "lane" },
 	["78276636693839"] = { name = "Dual Katanas: Charged Strike", cat = "breathing", hitAt = 0.6, len = 1.149, reach = 11.6, width = 9.1, shape = "lane", unparryable = true, guardbreak = true, blockable = false, resp = "dodge" },
 	["92533536977293"] = { name = "Dual Katanas: Cleave", cat = "breathing", hitAt = 0.28, len = 0.983, reach = 15.1, width = 9.8, shape = "lane" },
 	["105864439668467"] = { name = "Dual Katanas: Crosscut", cat = "breathing", hitAt = 0.625, len = 0.833, reach = 14.7, width = 9.5, shape = "lane" },
-	["116351523989705"] = { name = "Dual Katanas: Dashing Draw", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 19.9, width = 13.6, shape = "lane" },
+	["116351523989705"] = { name = "Dual Katanas: Dashing Draw", cat = "breathing", hitAt = 0.531, len = 0.983, reach = 19.9, width = 13.6, shape = "lane" },
 	["112945367118544"] = { name = "Dual Katanas: Dashing Strike", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 14.4, width = 9.3, shape = "lane" },
-	["139566551106205"] = { name = "Dual Katanas: Dashing Vertical Strike", cat = "breathing", hitAt = 0.2, len = 0.983, reach = 15.1, width = 9.8, shape = "lane" },
+	["139566551106205"] = { name = "Dual Katanas: Dashing Vertical Strike", cat = "breathing", hitAt = 0.337, len = 0.983, reach = 15.1, width = 9.8, shape = "lane" },
 	["85621954061666"] = { name = "Dual Katanas: Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 10.6, width = 8.3, shape = "lane" },
 	["97663328200199"] = { name = "Dual Katanas: Fancy Draw", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 15.1, width = 9.8, shape = "lane" },
-	["127889462510427"] = { name = "Dual Katanas: Horizontal Cut", cat = "breathing", hitAt = 0.32, len = 0.983, reach = 11.6, width = 9.1, shape = "lane" },
+	["127889462510427"] = { name = "Dual Katanas: Horizontal Cut", cat = "breathing", hitAt = 0.426, len = 0.983, reach = 11.6, width = 9.1, shape = "lane" },
 	["93502856786121"] = { name = "Dual Katanas: LateralWheel", cat = "breathing", hitAt = 0.658, len = 2.033, reach = 14.7, width = 9.5, shape = "lane" },
 	["128496462597825"] = { name = "Dual Katanas: Leap Cut", cat = "breathing", hitAt = 0.47, len = 1.149, reach = 19.9, width = 13.6, shape = "lane" },
 	["72642790606502"] = { name = "Dual Katanas: Left Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.766, reach = 10.6, width = 8.3, shape = "lane" },
 	["123489467717732"] = { name = "Dual Katanas: Left Blade Sweep", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 12.6, width = 9.8, shape = "lane" },
-	["88296764957898"] = { name = "Dual Katanas: Low Sweep", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 11.6, width = 9.1, shape = "lane" },
+	["88296764957898"] = { name = "Dual Katanas: Low Sweep", cat = "breathing", hitAt = 0.344, len = 1.0, reach = 11.6, width = 9.1, shape = "lane" },
 	["129979814269477"] = { name = "Dual Katanas: Razor Slash", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 11.6, width = 9.1, shape = "lane" },
-	["105055975605365"] = { name = "Dual Katanas: Reverse Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 10.6, width = 8.3, shape = "lane" },
+	["105055975605365"] = { name = "Dual Katanas: Reverse Deflecting Slash", cat = "breathing", hitAt = 0.271, len = 1.0, reach = 10.6, width = 8.3, shape = "lane" },
 	["118458817131541"] = { name = "Dual Katanas: Right Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.766, reach = 10.6, width = 8.3, shape = "lane" },
 	["83477095064393"] = { name = "Dual Katanas: Right Blade Sweep", cat = "breathing", hitAt = 0.25, len = 0.983, reach = 12.6, width = 9.8, shape = "lane" },
 	["109723145745607"] = { name = "Dual Katanas: Rising Vertical Slash", cat = "breathing", hitAt = 0.25, len = 0.983, reach = 11.6, width = 9.1, shape = "lane" },
-	["111262299858742"] = { name = "Dual Katanas: Shifting Thrust", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 14.1, width = 9.1, shape = "lane" },
-	["80812885747182"] = { name = "Dual Katanas: Surface Slash", cat = "breathing", hitAt = 0.5, len = 0.983, reach = 17.0, width = 11.3, shape = "lane" },
-	["119743876975903"] = { name = "Dual Katanas: Thrust", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 12.6, width = 9.8, shape = "lane" },
+	["111262299858742"] = { name = "Dual Katanas: Shifting Thrust", cat = "breathing", hitAt = 0.300, len = 0.983, reach = 14.1, width = 9.1, shape = "lane" },
+	["80812885747182"] = { name = "Dual Katanas: Surface Slash", cat = "breathing", hitAt = 0.525, len = 0.983, reach = 17.0, width = 11.3, shape = "lane" },
+	["119743876975903"] = { name = "Dual Katanas: Thrust", cat = "breathing", hitAt = 0.329, len = 0.983, reach = 12.6, width = 9.8, shape = "lane" },
 	["104594614993155"] = { name = "Dual Katanas: Vertical Slash", cat = "breathing", hitAt = 0.35, len = 0.983, reach = 11.6, width = 9.1, shape = "lane" },
 	["102688228343773"] = { name = "Dual Katanas: Wheelcut", cat = "breathing", hitAt = 0.187, len = 0.866, reach = 17.0, width = 11.3, shape = "lane", multiHits = { 0.187, 0.297, 0.407, 0.517 } },
 	["139827274631896"] = { name = "Dual Katanas: Whirling Rising Slash", cat = "breathing", hitAt = 0.3, len = 0.983, reach = 17.0, width = 11.3, shape = "lane" },
-	["78347753088902"] = { name = "Whip Blade: 360\\xC2\\xB0 Slash", cat = "breathing", hitAt = 0.517, len = 1.166, reach = 23.8, width = 15.3, shape = "lane" },
+	["78347753088902"] = { name = "Whip Blade: 360° Slash", cat = "breathing", hitAt = 0.517, len = 1.166, reach = 23.8, width = 15.3, shape = "circle" },
 	["89148937225339"] = { name = "Whip Blade: Bisection", cat = "breathing", hitAt = 0.22, len = 1.0, reach = 21.3, width = 14.7, shape = "lane" },
-	["78984170407095"] = { name = "Whip Blade: Blade Screen", cat = "breathing", hitAt = 0.3, len = 1.166, reach = 18.8, width = 14.7, shape = "lane" },
+	["78984170407095"] = { name = "Whip Blade: Blade Screen", cat = "breathing", hitAt = 0.338, len = 1.166, reach = 18.8, width = 14.7, shape = "lane" },
 	["93768214650846"] = { name = "Whip Blade: Charged Strike", cat = "breathing", hitAt = 0.6, len = 1.333, reach = 18.8, width = 14.7, shape = "lane", unparryable = true, guardbreak = true, blockable = false, resp = "dodge" },
 	["100430706050141"] = { name = "Whip Blade: Cleave", cat = "breathing", hitAt = 0.28, len = 1.0, reach = 22.8, width = 15.9, shape = "lane" },
 	["119133808259426"] = { name = "Whip Blade: Crosscut", cat = "breathing", hitAt = 0.641, len = 0.833, reach = 23.8, width = 15.3, shape = "lane" },
-	["76726735762666"] = { name = "Whip Blade: Dashing Draw", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 30.7, width = 22.0, shape = "lane" },
+	["76726735762666"] = { name = "Whip Blade: Dashing Draw", cat = "breathing", hitAt = 0.531, len = 1.0, reach = 30.7, width = 22.0, shape = "lane" },
 	["80501132033501"] = { name = "Whip Blade: Dashing Strike", cat = "breathing", hitAt = 0.35, len = 1.666, reach = 21.7, width = 15.1, shape = "lane" },
 	["139452747541837"] = { name = "Whip Blade: Dashing Vertical Strike", cat = "breathing", hitAt = 0.2, len = 1.0, reach = 22.8, width = 15.9, shape = "lane" },
 	["137443115523738"] = { name = "Whip Blade: Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 17.2, width = 13.5, shape = "lane" },
 	["76288603637672"] = { name = "Whip Blade: Fancy Draw", cat = "breathing", hitAt = 0.35, len = 1.0, reach = 22.8, width = 15.9, shape = "lane" },
-	["126984020707739"] = { name = "Whip Blade: Horizontal Cut", cat = "breathing", hitAt = 0.32, len = 1.0, reach = 18.8, width = 14.7, shape = "lane" },
+	["126984020707739"] = { name = "Whip Blade: Horizontal Cut", cat = "breathing", hitAt = 0.414, len = 1.0, reach = 18.8, width = 14.7, shape = "lane" },
 	["135183753909148"] = { name = "Whip Blade: LateralWheel", cat = "breathing", hitAt = 0.675, len = 2.033, reach = 23.8, width = 15.3, shape = "lane" },
 	["114187419844994"] = { name = "Whip Blade: Leap Cut", cat = "breathing", hitAt = 0.47, len = 1.666, reach = 30.7, width = 22.0, shape = "lane" },
 	["135873959411814"] = { name = "Whip Blade: Left Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.75, reach = 17.2, width = 13.5, shape = "lane" },
 	["97931451183476"] = { name = "Whip Blade: Left Blade Sweep", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 20.3, width = 15.9, shape = "lane" },
-	["100515622257002"] = { name = "Whip Blade: Low Sweep", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 18.8, width = 14.7, shape = "lane" },
+	["100515622257002"] = { name = "Whip Blade: Low Sweep", cat = "breathing", hitAt = 0.344, len = 1.0, reach = 18.8, width = 14.7, shape = "lane" },
 	["93606523254327"] = { name = "Whip Blade: Razor Slash", cat = "breathing", hitAt = 0.35, len = 1.0, reach = 18.8, width = 14.7, shape = "lane" },
-	["111643235450282"] = { name = "Whip Blade: Reverse Deflecting Slash", cat = "breathing", hitAt = 0.21, len = 1.0, reach = 17.2, width = 13.5, shape = "lane" },
+	["111643235450282"] = { name = "Whip Blade: Reverse Deflecting Slash", cat = "breathing", hitAt = 0.271, len = 1.0, reach = 17.2, width = 13.5, shape = "lane" },
 	["122351283248619"] = { name = "Whip Blade: Right Ascending Slash", cat = "breathing", hitAt = 0.267, len = 0.75, reach = 17.2, width = 13.5, shape = "lane" },
 	["108901078044840"] = { name = "Whip Blade: Right Blade Sweep", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 20.3, width = 15.9, shape = "lane" },
 	["136281912863528"] = { name = "Whip Blade: Rising Vertical Slash", cat = "breathing", hitAt = 0.25, len = 1.0, reach = 18.8, width = 14.7, shape = "lane" },
-	["100990285405088"] = { name = "Whip Blade: Shifting Thrust", cat = "breathing", hitAt = 0.35, len = 1.0, reach = 21.3, width = 14.7, shape = "lane" },
-	["95400068788207"] = { name = "Whip Blade: Surface Slash", cat = "breathing", hitAt = 0.5, len = 1.216, reach = 26.0, width = 18.4, shape = "lane" },
-	["134020577619971"] = { name = "Whip Blade: Thrust", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 20.3, width = 15.9, shape = "lane" },
-	["131224529193765"] = { name = "Whip Blade: Thrust", cat = "breathing", hitAt = 0.3, len = 1.0, reach = 20.3, width = 15.9, shape = "lane" },
+	["100990285405088"] = { name = "Whip Blade: Shifting Thrust", cat = "breathing", hitAt = 0.300, len = 1.0, reach = 21.3, width = 14.7, shape = "lane" },
+	["95400068788207"] = { name = "Whip Blade: Surface Slash", cat = "breathing", hitAt = 0.542, len = 1.216, reach = 26.0, width = 18.4, shape = "lane" },
+	["134020577619971"] = { name = "Whip Blade: Thrust", cat = "breathing", hitAt = 0.329, len = 1.0, reach = 20.3, width = 15.9, shape = "lane" },
+	["131224529193765"] = { name = "Whip Blade: Thrust", cat = "breathing", hitAt = 0.329, len = 1.0, reach = 20.3, width = 15.9, shape = "lane" },
 	["82067081765871"] = { name = "Whip Blade: Wheelcut", cat = "breathing", hitAt = 0.187, len = 1.666, reach = 26.0, width = 18.4, shape = "lane", multiHits = { 0.187, 0.297, 0.407, 0.517 } },
 	["97482492158334"] = { name = "Whip Blade: Whirling Rising Slash", cat = "breathing", hitAt = 0.3, len = 0.85, reach = 26.0, width = 18.4, shape = "lane" },
 	["78755473676699"] = { name = "NPC CrawlerDemon ChargeRoar", cat = "npc", hitAt = 1.075, len = 2.0, reach = 18.0, width = 18.0, shape = "circle" },
@@ -928,7 +934,9 @@ Catalogs.ATTACKS = {
 	["89840346428051"] = { name = "NPC FishDemon Swing 1", cat = "npc", hitAt = 0.55, len = 1.0, reach = 15.0, width = 9.5, shape = "lane" },
 	["112155766524595"] = { name = "NPC FishDemon Swing 2", cat = "npc", hitAt = 0.381, len = 1.0, reach = 15.0, width = 9.5, shape = "lane" },
 	["95893358311161"] = { name = "NPC FishDemon SwingHeavy", cat = "npc", hitAt = 0.791, len = 1.416, reach = 17.5, width = 12.5, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
-	["12479234506"] = { name = "NPC Hand_Demon ChargeRoar", cat = "npc", hitAt = 1.041, len = 2.0, reach = 20.5, width = 19.5, shape = "circle" },
+	-- Measured on PV1066: damage ticks from track position 0.65 to 1.73. The server ends any guard after ~0.9 s,
+	-- so one block cannot cover it: dash out on the first tick and block what still reaches us.
+	["12479234506"] = { name = "NPC Hand_Demon ChargeRoar", cat = "npc", hitAt = 0.69, multiHits = { 0.69, 0.95, 1.2, 1.45, 1.7 }, len = 2.0, reach = 20.5, width = 19.5, shape = "circle", resp = "dodge" },
 	["82165133143657"] = { name = "NPC HeadlessDemon ChargeRoar", cat = "npc", hitAt = 0.958, len = 2.0, reach = 18.0, width = 18.0, shape = "circle" },
 	["130642179790781"] = { name = "NPC HeadlessDemon Swing 1", cat = "npc", hitAt = 0.275, len = 0.5, reach = 12.5, width = 8.0, shape = "lane" },
 	["104624076057366"] = { name = "NPC HeadlessDemon Swing 2", cat = "npc", hitAt = 0.291, len = 0.5, reach = 12.5, width = 8.0, shape = "lane" },
@@ -958,12 +966,13 @@ Catalogs.ATTACKS = {
 	["127692314562393"] = { name = "NPC TongueDemon Swing 1", cat = "npc", hitAt = 0.391, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
 	["72892713377575"] = { name = "NPC TongueDemon Swing 2", cat = "npc", hitAt = 0.133, len = 0.833, reach = 12.5, width = 8.0, shape = "lane" },
 	["77211261155160"] = { name = "NPC TongueDemon SwingHeavy", cat = "npc", hitAt = 0.375, len = 1.0, reach = 16.0, width = 12.0, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
-	["12378289241"] = { name = "NPC 1 Swing 1", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane" },
-	["12378293285"] = { name = "NPC 1 Swing 2", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane" },
+	["12378289241"] = { name = "NPC 1 Swing 1", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane", release = NPC_RELEASE },
+	["12378293285"] = { name = "NPC 1 Swing 2", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane", release = NPC_RELEASE },
 	["12471770267"] = { name = "NPC 1 SwingHeavy", cat = "npc", hitAt = 0.380, len = 1.0, reach = 16.0, width = 12.0, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
-	["12934301557"] = { name = "NPC 2 Swing 1", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane" },
-	["12934303610"] = { name = "NPC 2 Swing 2", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane" },
-	["12934568935"] = { name = "NPC 2 SwingHeavy", cat = "npc", hitAt = 0.474, len = 1.0, reach = 16.0, width = 12.0, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
+	["12934301557"] = { name = "NPC 2 Swing 1", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane", release = NPC_RELEASE },
+	["12934303610"] = { name = "NPC 2 Swing 2", cat = "npc", hitAt = 0.365, len = 0.833, reach = 14.5, width = 11.0, shape = "lane", release = NPC_RELEASE },
+	-- Measured on Fat Savage Demon, PV1066: damage at track position 0.378 and 0.401 (was a 0.474 kinematic guess).
+	["12934568935"] = { name = "NPC 2 SwingHeavy", cat = "npc", hitAt = 0.385, len = 1.0, reach = 16.0, width = 12.0, shape = "lane", guardbreak = true, blockable = false, resp = "dodge" },
 	["114963944500430"] = { name = "Akaza Swing 1", cat = "weapon", hitAt = 0.275, len = 0.5, reach = 11.5, width = 7.0, shape = "lane", weaponScale = true },
 	["140516316607535"] = { name = "Akaza Swing 2", cat = "weapon", hitAt = 0.275, len = 0.5, reach = 11.5, width = 7.0, shape = "lane", weaponScale = true },
 	["110422029540939"] = { name = "Akaza Swing 3", cat = "weapon", hitAt = 0.316, len = 0.833, reach = 11.5, width = 7.0, shape = "lane", weaponScale = true },
@@ -993,9 +1002,9 @@ Catalogs.ATTACKS = {
 	["106512854050219"] = { name = "Dual Chained Cleavers Swing 1", cat = "weapon", hitAt = 0.325, len = 0.833, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
 	["98407683592963"] = { name = "Dual Chained Cleavers Swing 2", cat = "weapon", hitAt = 0.308, len = 0.833, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
 	["107780513052787"] = { name = "Dual Chained Cleavers Swing 3", cat = "weapon", hitAt = 0.267, len = 0.699, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
-	["128960804765215"] = { name = "Dual Katanas Swing 1", cat = "weapon", hitAt = 0.292, len = 0.833, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
-	["79852390175718"] = { name = "Dual Katanas Swing 2", cat = "weapon", hitAt = 0.292, len = 0.833, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
-	["139523947244480"] = { name = "Dual Katanas Swing 3", cat = "weapon", hitAt = 0.275, len = 0.833, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["128960804765215"] = { name = "Dual Katanas Swing 1", cat = "weapon", hitAt = 0.235, len = 0.833, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["79852390175718"] = { name = "Dual Katanas Swing 2", cat = "weapon", hitAt = 0.255, len = 0.833, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
+	["139523947244480"] = { name = "Dual Katanas Swing 3", cat = "weapon", hitAt = 0.242, len = 0.833, reach = 10.5, width = 7.0, shape = "lane", weaponScale = true },
 	["104501855908218"] = { name = "Enmu Swing 1", cat = "weapon", hitAt = 0.216, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
 	["108085668986090"] = { name = "Enmu Swing 2", cat = "weapon", hitAt = 0.308, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
 	["109389209093322"] = { name = "Enmu Swing 3", cat = "weapon", hitAt = 0.308, len = 0.833, reach = 12.5, width = 7.5, shape = "lane", weaponScale = true },
@@ -1025,9 +1034,9 @@ Catalogs.ATTACKS = {
 	["120259486116215"] = { name = "Hiasobi Temari Swing 3", cat = "weapon", hitAt = 0.341, len = 0.649, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
 	["94317075057628"] = { name = "Hiasobi Temari Swing 4", cat = "weapon", hitAt = 0.625, len = 0.966, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
 	["130259369625634"] = { name = "Hiasobi Temari Swing 5", cat = "weapon", hitAt = 0.525, len = 1.083, reach = 11.0, width = 7.0, shape = "lane", weaponScale = true },
-	["96747725033769"] = { name = "Katana Swing 1", cat = "weapon", hitAt = 0.308, len = 0.816, reach = 10.5, width = 6.8, shape = "lane", weaponScale = true },
-	["126497145789890"] = { name = "Katana Swing 2", cat = "weapon", hitAt = 0.192, len = 0.733, reach = 10.5, width = 6.8, shape = "lane", weaponScale = true },
-	["82783009023595"] = { name = "Katana Swing 3", cat = "weapon", hitAt = 0.308, len = 0.816, reach = 10.5, width = 6.8, shape = "lane", weaponScale = true },
+	["96747725033769"] = { name = "Katana Swing 1", cat = "weapon", hitAt = 0.248, len = 0.816, reach = 10.5, width = 6.8, shape = "lane", weaponScale = true },
+	["126497145789890"] = { name = "Katana Swing 2", cat = "weapon", hitAt = 0.233, len = 0.733, reach = 10.5, width = 6.8, shape = "lane", weaponScale = true },
+	["82783009023595"] = { name = "Katana Swing 3", cat = "weapon", hitAt = 0.247, len = 0.816, reach = 10.5, width = 6.8, shape = "lane", weaponScale = true },
 	["86345034464310"] = { name = "KokushiboFF Swing 1", cat = "weapon", hitAt = 0.424, len = 0.716, reach = 14.5, width = 8.5, shape = "lane", weaponScale = true },
 	["94987219493777"] = { name = "KokushiboFF Swing 2", cat = "weapon", hitAt = 0.258, len = 0.55, reach = 14.5, width = 8.5, shape = "lane", weaponScale = true },
 	["77119445485125"] = { name = "KokushiboFF Swing 3", cat = "weapon", hitAt = 0.341, len = 0.699, reach = 14.5, width = 8.5, shape = "lane", weaponScale = true },
@@ -1085,6 +1094,9 @@ Catalogs.ATTACKS = {
 	["105168905236797"] = { name = "Tanto and Shotgun Swing 1", cat = "weapon", hitAt = 0.275, len = 0.55, reach = 9.5, width = 6.5, shape = "lane", weaponScale = true },
 	["99833867695710"] = { name = "Tanto and Shotgun Swing 2", cat = "weapon", hitAt = 0.25, len = 0.583, reach = 9.5, width = 6.5, shape = "lane", weaponScale = true },
 	["115088385557886"] = { name = "Tanto and Shotgun Swing 3", cat = "weapon", hitAt = 0.292, len = 0.6, reach = 9.5, width = 6.5, shape = "lane", weaponScale = true },
+	["121872951497335"] = { name = "Swamp Swing 1", cat = "weapon", hitAt = 0.275, len = 0.8, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["138571528471265"] = { name = "Swamp Swing 2", cat = "weapon", hitAt = 0.242, len = 0.766, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
+	["82021176268032"] = { name = "Swamp Swing 3", cat = "weapon", hitAt = 0.292, len = 0.766, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
 	["77205070699470"] = { name = "Tanto Swing 1", cat = "weapon", hitAt = 0.292, len = 0.666, reach = 9.0, width = 6.0, shape = "lane", weaponScale = true },
 	["128367306934142"] = { name = "Tanto Swing 2", cat = "weapon", hitAt = 0.308, len = 0.666, reach = 9.0, width = 6.0, shape = "lane", weaponScale = true },
 	["131686287650090"] = { name = "Tanto Swing 3", cat = "weapon", hitAt = 0.342, len = 0.666, reach = 9.0, width = 6.0, shape = "lane", weaponScale = true },
@@ -1101,7 +1113,7 @@ Catalogs.ATTACKS = {
 	["103483862078181"] = { name = "Zohakuten Swing 3", cat = "weapon", hitAt = 0.275, len = 0.666, reach = 11.5, width = 7.5, shape = "lane", weaponScale = true },
 }
 
--- Channel B VFX & live-projectile packet catalog (verified from LocalEffectModules/*.luau)
+-- Effects and projectiles sent to the client (LocalEffectModules/*.luau)
 Catalogs.PACKETS = {
 	-- Live server BasePart projectiles (tracked via RenderStepped velocity + 3D CPA)
 	["Play-Ball-Projectile"]      = { kind = "part_proj", field = "Projectile", radius = 5.5, resp = "parry", cat = "projectiles", label = "Temari Play Ball" },
@@ -1114,7 +1126,7 @@ Catalogs.PACKETS = {
 	["ArrowBlast"]                = { kind = "tween_proj", stateField = "SkillType", fireState = "Blast", cancelState = "Cancel", idField = "ID", duration = 0.35, radius = 6.5, resp = "parry", cat = "projectiles", label = "Arrow Blast" },
 	["ArrowM1Blast"]              = { kind = "tween_proj", intervalField = "Interval", steps = 10, idField = "ID", radius = 5.5, resp = "parry", cat = "projectiles", label = "Arrow M1 Blast" },
 	["enmuBallThrow"]             = { kind = "tween_proj", startField = "startCF", endField = "targetPos", durField = "travel", defaultDur = 0.70, cancelField = "action", cancelVal = "detonate", idField = "id", radius = 7.5, resp = "parry", cat = "projectiles", label = "Enmu Ball Throw" },
-	-- Timed ground / area AoE hazards (exact server delays verified from LocalEffectModules)
+	-- Ground and area hazards with their server delay
 	["HeelCrush"]                 = { kind = "heel_rings", radius = 8.5, groundOnly = true, resp = "dodge", unparryable = false, cat = "vfx", label = "Heel Crush Rings" },
 	["iceShards"]                 = { kind = "timed_aoe", posField = "startPos", hitAt = 0.52, radius = 12.0, resp = "parry", cat = "vfx", label = "Douma Ice Shards" },
 	["iceBuddha"]                 = { kind = "timed_aoe", cfField = "spawnCF", hitAt = 0.96, radius = 26.0, resp = "parry", cat = "vfx", label = "Douma Ice Buddha" },
@@ -1127,7 +1139,7 @@ Catalogs.PACKETS = {
 	["Swamp-Spin"]                = { kind = "char_aoe", state = "Start", cancelState = "End", hitAt = 0.24, radius = 18.0, resp = "parry", cat = "vfx", label = "Swamp Spin" },
 	["Swamp-Undertow"]            = { kind = "char_aoe", state = "Whirlpool", cancelState = "WhirlpoolEnd", hitAt = 0.30, radius = 18.0, resp = "dodge", cat = "vfx", label = "Swamp Undertow" },
 	["Wind-ball"]                 = { kind = "wind_ball", radius = 13.0, resp = "parry", cat = "projectiles", label = "Wind Ball" },
-	-- Enmu Monster Boss VFX exact timings (verified from EnmuBoss.luau)
+	-- Enmu's monster form (EnmuBoss.luau)
 	["EnmuBoss"]                  = { kind = "enmu_boss", cat = "boss", label = "Enmu Monster Boss" },
 	-- Counter VFX signals (reinforce COUNTER_STANCES when VFX arrives)
 	["Hatred-Counter"]            = { kind = "counter_fx", state = "Enable", duration = 2.0 },
@@ -1140,5 +1152,59 @@ Catalogs.PACKETS = {
 	["dodgeSmear"]                = { kind = "oracle_dodge" },
 	["SuperFeint"]                = { kind = "feint_cancel" },
 }
+
+-- R6 bodies play the animation in the "ID" attribute instead of AnimationId (MovementController/Run does the same
+-- swap). Of 416 attacks with such a version 407 have the same length; these differ, so they carry their own timing.
+local R6_TIMING = {
+	["73185032034375"]  = { hitAt = 0.550, len = 1.667 }, -- Axe and Flail: Dashing Strike
+	["77315305386818"]  = { hitAt = 0.275, len = 0.850 }, -- Axe and Flail: Left Ascending Slash
+	["84038699694538"]  = { hitAt = 0.275, len = 0.850 }, -- Axe and Flail: Right Ascending Slash
+	["96994499778218"]  = { hitAt = 0.358, len = 1.167 }, -- Axe and Flail: Blade Screen
+	["73855358335028"]  = { hitAt = 0.792, len = 1.333 }, -- Axe and Flail: Charged Strike
+	["140231244307304"] = { hitAt = 0.225, len = 1.000 }, -- Axe and Flail: Cleave
+	["109273997400301"] = { hitAt = 0.675, len = 1.667 }, -- Axe and Flail: Leap Cut
+	["108128627360541"] = { hitAt = 0.400, len = 1.000 }, -- Axe and Flail: Horizontal Cut
+}
+
+-- Gives every R6 version the entry of its main animation. Listed ids are never overwritten, an attack beats a
+-- non-threat, and when two attacks share an id the earlier hit wins: a guard can be held longer, not sent back.
+function Catalogs.linkR6(root)
+	local attacks, others = {}, {}
+	for _, anim in ipairs(root:GetDescendants()) do
+		local alt = anim:IsA("Animation") and anim:GetAttribute("ID")
+		local altId = type(alt) == "string" and alt:match("%d+")
+		local mainId = altId and anim.AnimationId:match("%d+")
+		local listed = altId and (Catalogs.ATTACKS[altId] or Catalogs.NON_THREATS[altId] or Catalogs.COUNTER_STANCES[altId])
+		if mainId and mainId ~= altId and not listed then
+			local spec = Catalogs.ATTACKS[mainId]
+			if spec then
+				if not attacks[altId] or spec.hitAt < attacks[altId].hitAt then attacks[altId] = spec end
+			elseif Catalogs.COUNTER_STANCES[mainId] then
+				others[altId] = "COUNTER_STANCES"
+			elseif Catalogs.NON_THREATS[mainId] and not others[altId] then
+				others[altId] = "NON_THREATS"
+			end
+		end
+	end
+
+	local linked = 0
+	for altId, spec in pairs(attacks) do
+		local own = R6_TIMING[altId]
+		if own then
+			spec = table.clone(spec)
+			spec.hitAt, spec.len, spec.multiHits = own.hitAt, own.len, nil
+		end
+		Catalogs.ATTACKS[altId] = spec
+		linked += 1
+	end
+	for altId, list in pairs(others) do
+		if not attacks[altId] then
+			Catalogs[list][altId] = (list == "NON_THREATS") or { name = "R6 counter", len = 1.5 }
+		end
+	end
+	Catalogs.R6Linked = linked
+	return linked
+end
+Catalogs.linkR6(ClientCtx.Services.ReplicatedStorage)
 
 ClientCtx.Catalogs = Catalogs
