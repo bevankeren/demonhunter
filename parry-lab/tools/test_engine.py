@@ -35,6 +35,7 @@ V.__add = function(a, b) return vec(a.X + b.X, a.Y + b.Y, a.Z + b.Z) end
 V.__sub = function(a, b) return vec(a.X - b.X, a.Y - b.Y, a.Z - b.Z) end
 V.__mul = function(a, n) return vec(a.X * n, a.Y * n, a.Z * n) end
 V.__div = function(a, n) return vec(a.X / n, a.Y / n, a.Z / n) end
+V.Dot = function(a, b) return a.X * b.X + a.Y * b.Y + a.Z * b.Z end
 V.Lerp = function(a, b, n) return a + (b - a) * n end
 Vector3 = { new = vec, zero = vec(0, 0, 0), zAxis = vec(0, 0, 1) }
 Color3 = { fromRGB = function() end }
@@ -48,7 +49,7 @@ local function root(x)
   local at = vec(x, 0, 0)
   return { Position = at, AssemblyLinearVelocity = vec(0, 0, 0), CFrame = { Position = at, LookVector = vec(0, 0, 1) } }
 end
-local me, myRoot = {}, root(0)
+local me, myRoot = { FindFirstChild = function() end }, root(0)
 
 local cfg = { enabled = true, catWeapon = true, maxTrackDist = 100, rangePad = 0, blockFallback = true, avoidGuardbreak = true, lowPosturePct = 0.3,
   feintOwnSwing = true, dodgeGrabs = true, minHoldSec = 0.12, maxHoldSec = 0.5, parryLeadBase = 0.105, dodgeLeadBase = 0.14 }
@@ -57,8 +58,9 @@ local Adapter = { lastFeintSendAt = 0, activeAnimFXCount = 0 }
 function Adapter.getLocalCharacter() return me, myRoot, {} end
 function Adapter.getDefenseState()
   local free = not guard.blocking and not guard.arrivesAt
-  return { alive = true, isStunned = false, isSwinging = false, hasFeintCD = false, activeAnimFX = 0, posturePct = 1,
+  return { alive = true, isStunned = false, hasStun = guard.stunUntil > clock, isSwinging = false, hasFeintCD = false, activeAnimFX = 0, posturePct = 1,
     isParrying = guard.parryUntil > clock, isBlocking = guard.blocking, isDodging = guard.dodgeUntil > clock,
+    parryLeft = (guard.arrivesAt and guard.arrivesAt + 0.25 or guard.blocking and guard.parryUntil or clock) - clock,
     canParry = free, canBlock = free, canDodge = clock >= guard.dashAt }
 end
 function Adapter.pressBlock()
@@ -94,6 +96,7 @@ _G.__ClientCtxNS = {
     pruneDebugHitboxes = function() end, drawDebugHitbox = function() end,
     computeTrackRemainingSec = function(position, hitAt) return hitAt - position end,
     evalHitbox = function() return true end,
+    closestApproach = function(_, _, _, _, dt) return dt end,
   },
   getPingSec = function() return RTT end, isAlive = function() return true end,
   regConn = function(c) return c end, regCleanup = function() end,
@@ -102,11 +105,13 @@ _G.__ClientCtxNS = {
 local function attacker(id, startsAt)
   local track = { Animation = { AnimationId = "rbxassetid://" .. id }, Speed = 1, Length = 2, TimePosition = 0, IsPlaying = true,
     DidLoop = signal, Stopped = signal }
-  local animator = { AnimationPlayed = signal }
+  local animator, onPlayed = {}, {}
+  animator.AnimationPlayed = { Connect = function(_, f) onPlayed[#onPlayed + 1] = f return { Disconnect = function() end } end }
   function animator:IsA(class) return class == "Animator" end
-  function animator:GetPlayingAnimationTracks() return { track } end
+  function animator:GetPlayingAnimationTracks() return {} end
   local body = root(5)
-  local model = { Parent = true, DescendantAdded = signal, AncestryChanged = signal, track = track, startsAt = startsAt, spec = attacks[id] }
+  body.CFrame.LookVector = vec(-1, 0, 0)
+  local model = { Parent = true, DescendantAdded = signal, AncestryChanged = signal, track = track, startsAt = startsAt, spec = attacks[id], onPlayed = onPlayed }
   function model:IsA(class) return class == "Model" end
   function model:FindFirstChild(name) return name == "HumanoidRootPart" and body or nil end
   function model:WaitForChild() end
@@ -116,9 +121,9 @@ local function attacker(id, startsAt)
 end
 
 -- Plays the attacks and returns what was sent and how every hit ended.
-function play(...)
-  clock = 10
-  guard = { log = {}, blocking = false, parryUntil = 0, dodgeUntil = 0, dodgeFrom = 0, dashAt = 0, lockUntil = 0 }
+function play(rtt, ...)
+  clock, RTT = 10, rtt
+  guard = { log = {}, blocking = false, parryUntil = 0, dodgeUntil = 0, dodgeFrom = 0, dashAt = 0, lockUntil = 0, stunUntil = 0 }
   Adapter.blockDesired = false
   live.list = {}
   for i, swing in ipairs({ ... }) do live.list[i] = attacker(swing[1], clock + swing[2]) end
@@ -134,6 +139,10 @@ function play(...)
     if guard.blocking and clock >= guard.lockUntil then guard.blocking = false end
     for i, model in ipairs(live.list) do
       model.track.TimePosition = clock - model.startsAt
+      if not model.started and clock >= model.startsAt then
+        model.started = true
+        for _, f in ipairs(model.onPlayed) do f(model.track) end
+      end
       if not out.hits[i] and model.track.TimePosition >= model.spec.hitAt then
         if clock >= guard.dodgeFrom and clock <= guard.dodgeUntil then
           out.hits[i] = "dodged"
@@ -143,6 +152,7 @@ function play(...)
           Adapter.blockDesired = false
         else
           out.hits[i] = "HIT"
+          guard.stunUntil = clock + 0.65
         end
       end
     end
@@ -153,9 +163,13 @@ end
 
 attacks["1"] = { name = "Swing", cat = "weapon", hitAt = 0.5, reach = 12 }
 attacks["2"] = { name = "Heavy", cat = "weapon", hitAt = 0.5, reach = 12, unparryable = true, blockable = false }
+attacks["3"] = { name = "Katana Swing 1", cat = "weapon", hitAt = 0.24, reach = 12 }
+attacks["4"] = { name = "Katana Swing 2", cat = "weapon", hitAt = 0.5, reach = 12 }
 """
 
-# name -> attacks as { id, start delay }, expected outcome, actions sent
+LOW, HIGH = 0.13, 0.34 # round trip in seconds; at HIGH a press on sight cannot reach an M1 in time
+
+# name -> attacks as { id, start delay }, expected outcome, actions sent, round trip
 SCENES = {
     "one swing": ("{'1', 0}", "parried", 1),
     "one heavy": ("{'2', 0}", "dodged", 1),
@@ -166,6 +180,10 @@ SCENES = {
     "heavy 0.10 s after a swing": ("{'1', 0}, {'2', 0.10}", "dodged dodged", None),
     "heavy 0.20 s after a swing": ("{'1', 0}, {'2', 0.20}", "parried dodged", 2),
     "heavy 0.30 s after a swing": ("{'1', 0}, {'2', 0.30}", "parried dodged", 2),
+    "high ping, one swing": ("{'1', 0}", "parried", 1, HIGH),
+    "high ping, M1 combo": ("{'3', 0}, {'3', 0.74}", "HIT parried", 1, HIGH),
+    "high ping, fast M1 combo": ("{'3', 0}, {'3', 0.66}", "HIT parried", 1, HIGH),
+    "high ping, no extra guard after a parried M1": ("{'4', 0}", "parried", 1, HIGH),
 }
 
 
@@ -183,8 +201,8 @@ def main() -> int:
     """)
     lua.execute(STAGE)
     failed = 0
-    for name, (swings, want, count) in SCENES.items():
-        have, sent = lua.eval(f"function() return play({swings}) end")()
+    for name, (swings, want, count, *rtt) in SCENES.items():
+        have, sent = lua.eval(f"function() return play({rtt[0] if rtt else LOW}, {swings}) end")()
         ok = have == want and count in (None, sent)
         failed += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {name}: {have}, {sent} sent (want {want})")

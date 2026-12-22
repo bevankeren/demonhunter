@@ -134,6 +134,16 @@ function Geometry.evalHitbox(spec, originCF, myPos, pad, reachMult, lunge)
 	end
 end
 
+-- Seconds until the attacker is closest to us, at most `dt`. A dash slows down at its target; carried on at full
+-- speed it ended up behind us, and at 340 ms ping the parry then waited until the attacker had arrived.
+function Geometry.closestApproach(originPos, originVel, myPos, myVel, dt)
+	local gap = Vector3.new(originPos.X - myPos.X, 0, originPos.Z - myPos.Z)
+	local closing = Vector3.new(originVel.X - myVel.X, 0, originVel.Z - myVel.Z)
+	local speedSq = closing:Dot(closing)
+	if speedSq < 1 then return dt end
+	return math.clamp(-gap:Dot(closing) / speedSq, 0, dt)
+end
+
 -- Predict attacker & defender positions forward by `dt` seconds (clamped for stability)
 function Geometry.predictPositions(originCF, originVel, myPos, myVel, dt)
 	local cdt = math.clamp(tonumber(dt) or 0, 0, 0.35)

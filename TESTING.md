@@ -1,6 +1,6 @@
 # Testing
 
-Last run: 2026-12-22. The live results are from v2.7 builds; **v2.8 and v2.9 have only passed the offline checks** (see "Not tested"). Forest (PlaceId `14220581641`, PlaceVersion `1066`) first, then Plains (`14220581884`, `1007`) with a level 11 character at 170 to 270 ms ping.
+Last run: 2026-12-22. The slayer fights and the self-test are from v3.0, the other live results from v2.7. Forest (PlaceId `14220581641`, PlaceVersion `1066`) first, then Plains (`14220581884`, `1007`) with a level 11 character at 170 to 270 ms ping.
 
 ## How to run
 
@@ -34,6 +34,7 @@ The other live tests, each run after `main.lua`:
 |---|---|---|
 | `tests/live_parry_fight.lua` | walks to the nearest hostile NPC and defends in its reach, never attacks. `_G.DH_FIGHT_MODE = "kite"` keeps moving, `_G.DH_FIGHT_GROUP = true` picks a group of three | `_G.DH_FIGHT` |
 | `tests/live_parry_lunge.lua` | unknown against learned lunge on a local dummy | `_G.DH_LUNGE` |
+| `tests/live_pvp_bench.lua` | finds slayers, one fight per breathing style, moves like a player and only defends after the opening hits. Backs off when a player comes near. `_G.DH_BENCH_OPTS` | `_G.DH_BENCH` |
 | `tests/live_hit_collect.lua` | watches NPC fights and collects hit times | `_G.DH_COLLECT` |
 | `tests/live_mission.lua` | logs one auto mission, with the NPCs near every hit | see the file |
 | `tests/live_farm.lua` | runs Auto Farm. `_G.DH_FARM_OPTS = { seconds, kills, cfg }` | `_G.DH_FARM` |
@@ -47,18 +48,18 @@ The other live tests, each run after `main.lua`:
 
 | Check | Result |
 |---|---|
-| `build.ps1` | exit 0, `Block check: OK`, 10217 lines, 13 modules |
+| `build.ps1` | exit 0, `Block check: OK`, 10309 lines, 13 modules |
 | `selene src`, `selene tests` | 0 errors, 0 parse errors; `src` also 0 warnings |
 | `test_calibration.py` | all 29 checks ok |
-| `test_engine.py` | all 9 scenes ok; v2.8 fails two of them (below) |
+| `test_engine.py` | all 13 scenes ok; v2.9 fails the two high-ping combos, v2.8 two of the older ones (below) |
 | `run_headless.py quick` | 18 named scenarios ok |
 | `run_headless.py` (full) | 139,980 cells, 20 of 20 mutants caught, every gate 0 except `missedAnswerable` 64 (below) |
-| `tests/live_selftest.lua` | 56 pass, 1 fail, 0 skip. The fail: 3 of the 10 Plains roam waypoints have no walkable route, so the farm glides there |
+| `tests/live_selftest.lua` | v3.0 at 306 to 312 ms ping: 61 pass, 1 fail, 0 skip. The fail: 1 of the 10 Plains roam waypoints had no walkable route, so the farm glides there |
 | `tests/live_parry_motion.lua` | 48 pass, 0 fail (before the last three fixes, which do not touch what it checks) |
 | `tests/live_parry_sweep.lua` | all 909 attack ids answered with the right defence in time, 0 failed to load (same build as the motion test) |
 | Animation id coverage | all 1906 ids in the live game are listed or linked, 0 unknown, in Forest and Plains |
 
-The self-test, motion test and sweep were last run before v2.8.
+The motion test and sweep were last run before v2.8.
 
 The first version of the sweep (16 dummies, all ids at once) was running when the client crashed. The current one ran all ten parts without trouble.
 
@@ -142,6 +143,28 @@ Fights 3 to 6 are 173 swings. While standing in reach, one punch landed late and
 
 The full parry-lab run predates the last live-engine and navigation edits; those are in `src/`, which the lab does not load.
 
+### v3.0 against slayers, Plains, 310 to 460 ms ping
+
+`tests/live_pvp_bench.lua`: a few hits until the slayer fights back, then no attacks at all, only Auto Parry while moving like a player (strafe, step in and out, stop, run through, jump). Fights end after about 30 s or at 25% HP (40% in the v2.9 ones). Every slayer used a katana.
+
+| Build | Breathing | Swings | Damage taken | Seconds | Presses / dashes / parry sparks |
+|---|---|---|---|---|---|
+| v2.9 | Water | 20 | 93 | 30 | 9 / 0 / 2 |
+| v2.9 | Snake | 15 | 67 | 20 | 7 / 0 / 1 |
+| v2.9 | Wind | 8 | 83 | 10 | 5 / 7 / 1 |
+| v3.0, before the last changes | Wind | 24 | 11 (1 hit) | 39 | 15 / 8 / 8 |
+| v3.0, before the last changes | Water | 32 | 60 (7 hits) | 41 | 14 / 9 / 7 |
+| v3.0, before the last changes | Snake | 29 | 33 (4 hits) | 34 | 14 / 6 / 8 |
+| v3.0, before the last changes | Flame | 22 | 71 (7 hits) | 32 | 11 / 7 / 4 |
+| v3.0 as shipped | Snake, demons joined in | 14 | 17 (3 hits) | 33 | 5 / 4 / 0 |
+| v3.0 as shipped | Flame, another slayer and demons joined in | 11 | 44 (4 hits) | 33 | 5 / 5 / 3 |
+
+One fight per row, so the numbers show a direction and not a rate. The v2.9 fights also had us poking back now and then, which costs parries. Three more v3.0 fights are left out: two on early builds that traded blows the whole time (Snake with three slayers around, 61 lost in 12 s; Water, 75 lost in 15 s), and one Water fight stopped by hand after 12 s with 23 lost. A last Water attempt gave no result: the slayer did not fight and a player walked up.
+
+Only Water, Snake, Wind and Flame slayers that can be fought were in this server. The Mist one is a display. **Beast, Thunder, Stone, Insect, Sound, Love and the others were not met.**
+
+What still gets through at this ping is mostly physics. A press shows on the server one round trip after we see the swing, and a katana M1 lands 0.24 s into it, so the first M1 of a string cannot be parried on sight above about 250 ms. The same goes for Rising Vertical Slash (0.24), Deflecting Slash (0.28) and Left Ascending Slash (0.28).
+
 ### v2.7 parry work, Plains, 120 to 190 ms ping
 
 | Fight | Swings | Hits | HP lost | Presses / parry sparks |
@@ -163,6 +186,8 @@ In the standing fight with 6 hits the parries left about 380 ms before the hit, 
 **The character died once more** during a cooldown measurement: Auto Parry was off while the NPC was still following. It was not a permadeath character.
 
 ### Hit times from other fights
+
+After the slayer fights: 61 more times changed, from 597 samples in all; 24 of them measured, the rest taken from the same form of another weapon. Examples: Dashing Strike 0.350 to 0.554, Left Blade Sweep 0.250 to 0.405, Right Blade Sweep 0.250 to 0.366, Fancy Draw 0.350 to 0.422, Deflecting Slash 0.210 to 0.276. The table below is the first round.
 
 188 samples in about 20 minutes, 43 catalog times changed: 14 measured with three or more samples, 29 taken from the same form of another weapon.
 
@@ -243,6 +268,11 @@ Movement legs are as long as the clear flat ground allows (30 studs in the last 
 | 360° Slash ignored behind the attacker | catalog had a forward lane | circle |
 | Heavy swing from a second attacker hit us during a parry (v2.9) | `test_engine.py`: heavy 0.20 s after a swing | an unparryable is dodged even while the parry marker is up |
 | Next parry held back about 80 ms (v2.9) | `test_engine.py`: swing 0.18 s after a swing | the marker outlasts a landed parry; the server's lock decides |
+| Dashing attacks answered about 100 ms before the hit (v3.0) | Dashing Draw, hit time 0.53 s, pressed 26 and 107 ms before | the dash was extrapolated past us; the closest point of its path counts too |
+| No guard while stunned (v3.0) | the hit after a hit was never answered | the server does raise a guard during hit stun: 5 presses that arrived 0.04 to 0.31 s into one |
+| M1 strings went through at high ping (v3.0) | `test_engine.py`: high ping, M1 combo | the press that is already too late is skipped, and a guard is sent for the next hit of the string, 0.74 s later (44 pairs, most 0.62 to 0.88) |
+| Guard for a follow-up that never came (v3.0) | 6 of 6 in the event logs caught nothing, among them ones sent right after a parry | only while the last hit has us stunned |
+| RTT in the report read 756 and 956 ms (v3.0) | a second `Parry` marker counted as the answer to an old press | only the first marker after a press counts |
 | Insta-Kill could never fire | `GetNetworkOwner()` errors on the client | uses `isnetworkowner` (not run in game) |
 | Learned timing survived a catalog fix | the old correction would be added to the new number | saved samples carry the catalog time they were measured against |
 | Boss timer text | format string was wrong | `%dh%02dm` |
@@ -253,11 +283,12 @@ The script behind the pink-dot and dash bugs passed build and lint both times. N
 
 | What | Why | How to test it |
 |---|---|---|
-| **v2.8 and v2.9 in game** | the client disconnected before it could be loaded | self-test, then `live_parry_fight.lua` alone, in `kite` mode and with `_G.DH_FIGHT_GROUP` |
+| Slayers of other breathings, or with other weapons | none were in this server | `tests/live_pvp_bench.lua` in another server |
+| v3.0 at a normal ping | 310 to 460 ms during the whole session; the string guard is off below 200 ms | same benchmark on a faster connection |
+| The predicted guard on its own | too few fights to tell its share from the other fixes | count `follow-up` presses followed by a spark in `exportForensicReport` |
 | Speed limit outside Plains, or with a speed buff | measured in one place | `tests/live_rubberband.lua` there |
 | Fights against real players | one player joined in by chance, not a proper test; starting one would involve other people | a duel with someone who agreed to it |
 | Hits logged as `UNKNOWN_ANIM` | seen twice, no enemy animation was playing; may have been an unlinked R6 id | farm again and look for that cause |
-| Ping above about 270 ms | not available here | same fight on a slower connection |
 | Other demons, bosses and skills | only NPC 1 / NPC 2 punches, their heavies and one roar were measured; other entries are still estimates | same fight, compare the `track` value in each HIT line with the catalog |
 | Insta-Kill on a target this client simulates | none of the demons were | watch `isnetworkowner` on the target |
 | Auto Boss / Raid | normal bosses need level 20 or more. The Raid Rings in Forest have no level requirement | run one raid ring |

@@ -92,9 +92,13 @@ section("parry decisions", function()
 			{ isParrying = true, isBlocking = true, canParry = false, canBlock = false }, "dodge" },
 		{ "parry landed, marker still there -> parry", hit, { isParrying = true }, "parry" },
 		{ "stunned -> nothing", hit, { isStunned = true }, nil },
+		{ "guard up, hit inside the parry window -> nothing", hit,
+			{ canParry = false, canBlock = false, isBlocking = true, parryLeft = 0.2 }, nil, 0.1 },
+		{ "guard up, hit after the parry window -> dash", hit,
+			{ canParry = false, canBlock = false, isBlocking = true, parryLeft = 0.05 }, "dodge", 0.3 },
 	}
 	for _, c in ipairs(cases) do
-		local got = Engine.chooseAction(c[2], state(c[3]), Cfg)
+		local got = Engine.chooseAction(c[2], state(c[3]), Cfg, c[5])
 		check("chooseAction: " .. c[1], got == c[4], "got " .. tostring(got))
 	end
 	local lead = Engine.computeLeadSec("parry", false, false, false)
@@ -301,6 +305,7 @@ section("parry SiL", function()
 				task.wait()
 				if not result.actAt and Engine.Stats.lastActionAt ~= before then
 					result.actAt, result.action = Engine.Stats.lastActionAt, Engine.Stats.lastActionText
+					result.pingMs = ns.getPingSec() * 1000
 				end
 				if not result.hitAt and track.TimePosition >= 0.458 then
 					result.hitAt = os.clock()
@@ -311,13 +316,13 @@ section("parry SiL", function()
 			return result
 		end
 
-		local dodges = Engine.Stats.dodgesTriggered
 		for i = 1, 3 do
 			local r = swing()
 			local leadMs = r.actAt and r.hitAt and (r.hitAt - r.actAt) * 1000
 			check("SiL single swing " .. i .. " parried in time",
-				r.action:sub(1, 5) == "PARRY" and leadMs ~= nil and leadMs > 80 and leadMs < 320 and r.guard == true,
-				("%s, %s ms before hit"):format(r.action, leadMs and math.floor(leadMs) or "?"))
+				-- The guard is up a round trip after the press and parries for 240 ms
+				r.action:sub(1, 5) == "PARRY" and leadMs ~= nil and leadMs > r.pingMs - 20 and leadMs < r.pingMs + 240 and r.guard == true,
+				("%s, %s ms before hit, ping %d ms"):format(r.action, leadMs and math.floor(leadMs) or "?", r.pingMs or 0))
 			task.wait(1.6)
 		end
 		local first
@@ -325,9 +330,8 @@ section("parry SiL", function()
 		task.wait(0.35)
 		local second = swing()
 		repeat task.wait() until first
-		check("SiL paired swing is covered by the held guard", second.guard == true and second.action == "none",
+		check("SiL paired swing is answered", second.guard == true or second.action:sub(1, 5) == "DODGE",
 			("second=%s guardAtHit=%s"):format(second.action, tostring(second.guard)))
-		check("SiL pair does not spend the dash", Engine.Stats.dodgesTriggered == dodges)
 	end)
 	pcall(Engine.unbindDummy, dummy)
 	dummy:Destroy()

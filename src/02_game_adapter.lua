@@ -35,6 +35,7 @@ local Adapter = {
 	activeAnimFXCount      = 0,
 	lastParryOnAt          = 0,
 	lastParryDurMs         = 0,
+	stunEndsAt             = 0,
 	lastMeasuredRttMs      = 0,
 	serverParryActive      = false,
 	serverBlockActive      = false,
@@ -168,6 +169,11 @@ function Adapter.isHostile(model)
 	return true
 end
 
+-- Seen in Plains PV1007: a hit stuns 0.65 s (its Length attribute says so), a blocked one 0.85 to 0.89 s.
+local HIT_STUN, BLOCK_STUN = 0.65, 0.9
+local STUN_MARGIN = 0.03
+local PARRY_WINDOW = 0.24
+
 -- Block is a toggle, so a second press or release must wait until the server has answered the first.
 local function togglesInFlight(now)
 	local window = ClientCtx.getPingSec() * 1.45 + 0.16
@@ -194,9 +200,12 @@ function Adapter.getDefenseState()
 	local isDodging   = (char:FindFirstChild("Dodge") ~= nil) or (char:FindFirstChild("BigDodge") ~= nil)
 	local hasNLCD     = char:FindFirstChild("NLCDSABL") ~= nil
 
-	-- Stun and lock states (IsNotStunned.luau, LaunchGuard.luau)
-	local isStunned = (char:FindFirstChild("Stun") ~= nil)
-		or (char:FindFirstChild("Ragdoll") ~= nil)
+	-- Hit stun does not stop a guard: the server raised it for presses that arrived 0.04 to 0.31 s into one. It does
+	-- stop a dash, and that takes a round trip too, so one sent that long before the stun ends arrives right after it.
+	local hasStun = char:FindFirstChild("Stun") ~= nil
+	local inHitStun = hasStun and Adapter.stunEndsAt - now > ClientCtx.getPingSec() - STUN_MARGIN
+	-- Lock states (IsNotStunned.luau, LaunchGuard.luau)
+	local isStunned = (char:FindFirstChild("Ragdoll") ~= nil)
 		or (char:FindFirstChild("Grabbed") ~= nil)
 		or (char:FindFirstChild("PauseCharacter") ~= nil)
 		or (char:FindFirstChild("Disabled") ~= nil)
@@ -250,12 +259,22 @@ function Adapter.getDefenseState()
 		or (char:FindFirstChild("MovementImpaired") ~= nil)
 		or (char:FindFirstChild("Bogged") ~= nil)
 	local dodgeReady = (not isStunned)
+		and (not inHitStun)
 		and (not isDodging)
 		and (not noDash)
 		and (dodgeCdRem <= 0)
 
+	-- How much longer a hit is parried by the press already made
+	local parryLeft = 0
+	if pressInFlight then
+		parryLeft = Adapter.lastBlockPressSendAt + ClientCtx.getPingSec() + PARRY_WINDOW - now
+	elseif isBlocking and isParrying then
+		parryLeft = Adapter.lastParryOnAt + PARRY_WINDOW - now
+	end
+
 	return {
 		alive             = true,
+		parryLeft         = parryLeft,
 		char              = char,
 		hrp               = hrp,
 		hum               = hum,
@@ -264,6 +283,8 @@ function Adapter.getDefenseState()
 		isBlocking        = isBlocking,
 		isDodging         = isDodging,
 		isStunned         = isStunned,
+		hasStun           = hasStun,
+		inHitStun         = inHitStun,
 		isUsingSkill      = char:FindFirstChild("UsingSkill") ~= nil,
 		isSwinging        = isSwinging,
 		canFeintNow       = canFeintNow,
@@ -531,8 +552,9 @@ local function bindCharacterOracle(char)
 		if n == "Parry" or n == "PingParry" then
 			Adapter.serverParryActive = true
 			if n == "Parry" then
+				local answersPress = Adapter.lastParryOnAt < Adapter.lastBlockPressSendAt
 				Adapter.lastParryOnAt = now
-				if Adapter.lastBlockPressSendAt > 0 and (now - Adapter.lastBlockPressSendAt) < 1.2 then
+				if answersPress and Adapter.lastBlockPressSendAt > 0 and (now - Adapter.lastBlockPressSendAt) < 1.2 then
 					Adapter.lastMeasuredRttMs = math.floor((now - Adapter.lastBlockPressSendAt) * 1000)
 				end
 			end
@@ -548,6 +570,9 @@ local function bindCharacterOracle(char)
 			Adapter.serverDodgeActive = true
 			emit("DODGE_ON", n, ch:IsA("StringValue") and ch.Value or nil)
 		elseif n == "Hit" or n == "Stun" or n == "Guardbreak" then
+			-- Stun comes first and Hit in the same frame, unless the hit was blocked
+			local length = n == "Hit" and (tonumber(ch:GetAttribute("Length")) or HIT_STUN) or BLOCK_STUN
+			Adapter.stunEndsAt = now + length
 			Adapter.lastM1FireAt = 0
 			Adapter.lastLocalAttackAt = 0
 			emit("DAMAGE_FLAG", n)

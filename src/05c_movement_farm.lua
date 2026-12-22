@@ -819,7 +819,7 @@ do
 		if (now - Movement._lastM1At) < 0.38 then return end
 
 		local def = Adapter.getDefenseState()
-		if (not def.alive) or def.isStunned or def.isParrying or def.isBlocking or def.isDodging then return end
+		if (not def.alive) or def.isStunned or def.inHitStun or def.isParrying or def.isBlocking or def.isDodging then return end
 		-- A swing cancels a dodge or parry the server has not confirmed yet, so wait from the moment it was sent.
 		local Engine = ClientCtx.Engine
 		if Engine and (Engine._feintBusy or now - Engine._lastDefenseAt < ClientCtx.getPingSec() + 0.35) then return end
@@ -1608,7 +1608,7 @@ do
 		-- Priority 3: High Speed
 		if Cfg.speedEnabled then
 			local def = Adapter.getDefenseState()
-			if not def.isStunned then
+			if not (def.isStunned or def.inHitStun) then
 				local moveDir = hum.MoveDirection
 				local flat = Vector3.new(moveDir.X, 0, moveDir.Z)
 				if flat.Magnitude > 0.05 then

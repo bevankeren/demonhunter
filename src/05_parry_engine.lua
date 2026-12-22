@@ -19,6 +19,12 @@ local CAL_RANGE = 40
 local THREAT_MARGIN = 6 -- studs beyond an attack's reach that still count as threatened
 local FEINT_REPEAT = 0.6 -- seconds one feint is trusted to have ended our swing
 local TOO_LATE_SHARE = 0.7 -- of the round trip; a second press with less time left comes after the hit
+local FOLLOW_UP_PING = 0.2 -- from this round trip on, a light attack lands before a press made on sight
+local FOLLOW_UP_RANGE = 14
+local M1_REPEAT = 0.74 -- seconds between the hits of an M1 combo: 44 pairs in Plains PV1007, most of them 0.62 to 0.88
+local M1_TOO_LATE = 0.04 -- a press this much later than the hit only spoils the guard for the next one
+local OUT_NOTE_RANGE = 16
+local PARRY_CENTRE = 0.12 -- half the parry window
 local MIN_HIT_DAMAGE = 3 -- less is bleeding or poison, not a hit
 
 local Engine = {
@@ -173,8 +179,9 @@ local function isCategoryEnabled(cat)
 end
 
 -- Pure decision function (exposed for offline unit tests!)
+-- `rem` = seconds until the hit, if known.
 -- Returns: "parry" | "dodge" | "block" | nil
-function Engine.chooseAction(spec, defState, cfg)
+function Engine.chooseAction(spec, defState, cfg, rem)
 	cfg = cfg or ClientCtx.Cfg
 	if not defState or not defState.alive or defState.isStunned then
 		return nil
@@ -208,9 +215,13 @@ function Engine.chooseAction(spec, defState, cfg)
 	-- unblockable that may not be visible yet, so an ordinary hit spends it last (parry lab mutant "last dodge not
 	-- kept for the unblockable"). Low posture is the exception: a block could break the guard, so dash first.
 	local postureOk = (not cfg.avoidGuardbreak) or (defState.posturePct > cfg.lowPosturePct)
-	-- A guard that is already up answers this hit; the caller extends its hold. Spending the dash here is what
-	-- the live SiL test caught: the second swing of a pair was dodged while the first parry's guard was still held.
+	-- The press already made parries this hit too, if it lands inside the window. Later than that the guard only
+	-- blocks, and a blocked hit stuns for 0.87 s, so the dash is the better answer when it is ready.
+	if rem and spec.blockable ~= false and defState.parryLeft and defState.parryLeft >= rem then
+		return nil
+	end
 	if defState.isBlocking and spec.blockable ~= false and postureOk then
+		if rem and defState.canDodge then return "dodge" end
 		return nil
 	end
 	if defState.canParry then
@@ -365,6 +376,13 @@ local function registerTrack(model, uid, track)
 	local spec = Catalogs.ATTACKS[animId]
 	if not spec then return end
 	if not isCategoryEnabled(spec.cat) then return end
+
+	local bound = Engine._boundModels[uid]
+	local attack = Catalogs.ATTACKS[animId]
+	if bound and attack then
+		local isM1 = attack.cat == "weapon" and attack.name:match("Swing %d$")
+		bound.followUpAt = isM1 and os.clock() + attack.hitAt + M1_REPEAT or nil
+	end
 
 	local key = tostring(uid) .. ":" .. tostring(animId) .. ":" .. tostring(track)
 	local now = os.clock()
@@ -824,6 +842,27 @@ local function attackerVelocity(root, now)
 	return physics.Magnitude > 1 and physics or measured
 end
 
+-- At a high ping a light attack lands before a press made on sight can arrive, but the next one of the combo follows
+-- at a steady pace. True when a press sent now would have its parry window centred on that next hit. Only while the
+-- last one has us stunned: a parried attacker does not follow up, and the wasted press locks the guard for 0.9 s.
+local function followUpDue(myPos, state)
+	local ping = ClientCtx.getPingSec()
+	if ping < FOLLOW_UP_PING or not state.canParry or not state.hasStun then return false end
+	local now = os.clock()
+	for _, rec in pairs(Engine._boundModels) do
+		local untilHit = rec.followUpAt and rec.followUpAt - now
+		if untilHit and untilHit <= ping + PARRY_CENTRE then
+			rec.followUpAt = nil
+			local root = rec.model:FindFirstChild("HumanoidRootPart")
+			local toMe = root and myPos - root.Position
+			if untilHit > ping and toMe and toMe.Magnitude < FOLLOW_UP_RANGE and toMe.Unit:Dot(root.CFrame.LookVector) > 0.3 then
+				return true, untilHit
+			end
+		end
+	end
+	return false
+end
+
 local function stepEngine(dt)
 	if not ClientCtx.isAlive() then return end
 
@@ -917,12 +956,15 @@ local function stepEngine(dt)
 										end
 									end
 
-									local actionKind = Engine.chooseAction(spec, defState, cfg)
+									local actionKind = Engine.chooseAction(spec, defState, cfg, rem)
 									local isDummy = ClientCtx.SiLMode and (model:GetAttribute("__DH_SIL_DUMMY") == true)
 									local lead = Engine.computeLeadSec(actionKind or "parry", defState.isSwinging, isDummy, defState.hasFeintCD)
 
 									-- A second press that reaches the server after the hit only locks the guard for 0.9 s
-									if entry.held[hitIdx] and defState.canParry and rem < ClientCtx.getPingSec() * TOO_LATE_SHARE then
+									local pingSec = ClientCtx.getPingSec()
+									local tooLate = entry.held[hitIdx] and rem < pingSec * TOO_LATE_SHARE
+										or pingSec >= FOLLOW_UP_PING and spec.cat == "weapon" and rem < pingSec - M1_TOO_LATE
+									if tooLate and defState.canParry then
 										entry.fired[hitIdx] = true
 									elseif rem <= lead and rem >= -0.06 then
 										-- Predict positions at impact if enabled
@@ -934,6 +976,16 @@ local function stepEngine(dt)
 										if not inHb then
 											local serverCF, serverPos = Geometry.serverPositions(hrp.CFrame, originVel, myPos, myVel, rem, ClientCtx.getPingSec())
 											inHb = Geometry.evalHitbox(spec, serverCF, serverPos, cfg.rangePad, reachMult, lunge)
+										end
+										if not inHb and rem > 0 then
+											local nearest = Geometry.closestApproach(hrp.Position, originVel, myPos, myVel, rem)
+											evalCF, evalMyPos = Geometry.predictPositions(hrp.CFrame, originVel, myPos, myVel, nearest)
+											inHb = Geometry.evalHitbox(spec, evalCF, evalMyPos, cfg.rangePad, reachMult, lunge)
+										end
+										if not inHb and not entry.outNoted and distNow <= OUT_NOTE_RANGE then
+											entry.outNoted = true
+											Engine.recordEvent({ kind = "OUT_OF_HITBOX", name = spec.name, animId = entry.animId,
+												remMs = math.floor(rem * 1000), note = ("d=%.1f v=%.0f"):format(distNow, originVel.Magnitude) })
 										end
 										if inHb then
 											Geometry.drawDebugHitbox(spec, evalCF, cfg.rangePad, reachMult,
@@ -1111,6 +1163,11 @@ local function stepEngine(dt)
 	if bestCandidate then
 		local threat = { name = bestCandidate.name, rem = bestCandidate.rem, origin = bestCandidate.originPos, animId = bestCandidate.animId }
 		if executeDefense(bestCandidate.actionKind, threat) then bestCandidate.onFire() end
+	else
+		local due, untilHit = followUpDue(myPos, defState)
+		if due and defState.posturePct > cfg.lowPosturePct then
+			executeDefense("parry", { name = "follow-up", rem = untilHit })
+		end
 	end
 end
 
