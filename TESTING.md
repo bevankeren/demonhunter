@@ -1,6 +1,6 @@
 # Testing
 
-Last run: 2026-12-22. The live results are from v2.7 builds; **v2.8 has only passed the offline checks** (see "Not tested"). Forest (PlaceId `14220581641`, PlaceVersion `1066`) first, then Plains (`14220581884`, `1007`) with a level 11 character at 170 to 270 ms ping.
+Last run: 2026-12-22. The live results are from v2.7 builds; **v2.8 and v2.9 have only passed the offline checks** (see "Not tested"). Forest (PlaceId `14220581641`, PlaceVersion `1066`) first, then Plains (`14220581884`, `1007`) with a level 11 character at 170 to 270 ms ping.
 
 ## How to run
 
@@ -14,6 +14,10 @@ selene src
 
 ```powershell
 python -I parry-lab/tools/test_calibration.py
+```
+
+```powershell
+python -I parry-lab/tools/test_engine.py
 ```
 
 ```powershell
@@ -43,9 +47,10 @@ The other live tests, each run after `main.lua`:
 
 | Check | Result |
 |---|---|
-| `build.ps1` | exit 0, `Block check: OK`, 10285 lines, 13 modules |
+| `build.ps1` | exit 0, `Block check: OK`, 10217 lines, 13 modules |
 | `selene src`, `selene tests` | 0 errors, 0 parse errors; `src` also 0 warnings |
 | `test_calibration.py` | all 29 checks ok |
+| `test_engine.py` | all 9 scenes ok; v2.8 fails two of them (below) |
 | `run_headless.py quick` | 18 named scenarios ok |
 | `run_headless.py` (full) | 139,980 cells, 20 of 20 mutants caught, every gate 0 except `missedAnswerable` 64 (below) |
 | `tests/live_selftest.lua` | 56 pass, 1 fail, 0 skip. The fail: 3 of the 10 Plains roam waypoints have no walkable route, so the farm glides there |
@@ -236,6 +241,8 @@ Movement legs are as long as the clear flat ground allows (30 studs in the last 
 | Locked too long after a parry | the engine waited up to 1.02 s, the server 0 | reads `Blocking` instead of a timer |
 | Second attacker never answered | marked as answered while the guard was up for the first | stays open and gets its own press |
 | 360° Slash ignored behind the attacker | catalog had a forward lane | circle |
+| Heavy swing from a second attacker hit us during a parry (v2.9) | `test_engine.py`: heavy 0.20 s after a swing | an unparryable is dodged even while the parry marker is up |
+| Next parry held back about 80 ms (v2.9) | `test_engine.py`: swing 0.18 s after a swing | the marker outlasts a landed parry; the server's lock decides |
 | Insta-Kill could never fire | `GetNetworkOwner()` errors on the client | uses `isnetworkowner` (not run in game) |
 | Learned timing survived a catalog fix | the old correction would be added to the new number | saved samples carry the catalog time they were measured against |
 | Boss timer text | format string was wrong | `%dh%02dm` |
@@ -246,7 +253,7 @@ The script behind the pink-dot and dash bugs passed build and lint both times. N
 
 | What | Why | How to test it |
 |---|---|---|
-| **v2.8 in game** | the client disconnected before it could be loaded | self-test, then `live_parry_fight.lua` alone, in `kite` mode and with `_G.DH_FIGHT_GROUP` |
+| **v2.8 and v2.9 in game** | the client disconnected before it could be loaded | self-test, then `live_parry_fight.lua` alone, in `kite` mode and with `_G.DH_FIGHT_GROUP` |
 | Speed limit outside Plains, or with a speed buff | measured in one place | `tests/live_rubberband.lua` there |
 | Fights against real players | one player joined in by chance, not a proper test; starting one would involve other people | a duel with someone who agreed to it |
 | Hits logged as `UNKNOWN_ANIM` | seen twice, no enemy animation was playing; may have been an unlinked R6 id | farm again and look for that cause |

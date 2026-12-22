@@ -168,6 +168,13 @@ function Adapter.isHostile(model)
 	return true
 end
 
+-- Block is a toggle, so a second press or release must wait until the server has answered the first.
+local function togglesInFlight(now)
+	local window = ClientCtx.getPingSec() * 1.45 + 0.16
+	return Adapter._pressInFlight and now - Adapter.lastBlockPressSendAt < window,
+		Adapter._releaseInFlight and now - Adapter.lastBlockReleaseSendAt < window
+end
+
 -- Reads REAL live server-replicated defense state from LocalPlayer.Character
 function Adapter.getDefenseState()
 	local now = os.clock()
@@ -220,9 +227,7 @@ function Adapter.getDefenseState()
 	local posturePct = math.clamp(posture / postureMax, 0, 1)
 
 	local phys = ClientCtx.Physics
-	local inFlightWin = ClientCtx.getPingSec() * 1.45 + 0.16
-	local pressInFlight   = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
-	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
+	local pressInFlight, releaseInFlight = togglesInFlight(now)
 	if Adapter._pressInFlight and not pressInFlight then Adapter._pressInFlight = false end
 	if Adapter._releaseInFlight and not releaseInFlight then Adapter._releaseInFlight = false end
 
@@ -231,13 +236,8 @@ function Adapter.getDefenseState()
 	local parryCdRem = isBlocking and math.max(0, phys.parryCooldown - (now - Adapter.lastParryStartAt)) or 0
 	local dodgeCdRem = math.max(0, phys.dodgeCooldown - (now - Adapter.lastDodgeSendAt))
 
-	local parryReady = (not isStunned)
-		and (not isBlocking)
-		and (not hasNLCD)
-		and (not pressInFlight)
-		and (not releaseInFlight)
-
-	local blockReady = (not isStunned)
+	-- One press is both: it parries early on and blocks after that
+	local guardReady = (not isStunned)
 		and (not isBlocking)
 		and (not hasNLCD)
 		and (not pressInFlight)
@@ -275,8 +275,8 @@ function Adapter.getDefenseState()
 		posture           = posture,
 		postureMax        = postureMax,
 		posturePct        = posturePct,
-		canParry          = parryReady,
-		canBlock          = blockReady,
+		canParry          = guardReady,
+		canBlock          = guardReady,
 		canDodge          = dodgeReady,
 	}
 end
@@ -287,9 +287,7 @@ function Adapter.pressBlock()
 	local char = LocalPlayer.Character
 	if not char then return false end
 	local now = os.clock()
-	local inFlightWin = ClientCtx.getPingSec() * 1.45 + 0.16
-	local pressInFlight = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
-	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
+	local pressInFlight, releaseInFlight = togglesInFlight(now)
 
 	-- Already pressing (in-flight) -> do not double-toggle
 	if pressInFlight then
@@ -318,9 +316,7 @@ function Adapter.releaseBlock()
 	local char = LocalPlayer.Character
 	if not char then return false end
 	local now = os.clock()
-	local inFlightWin = ClientCtx.getPingSec() * 1.45 + 0.16
-	local pressInFlight = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
-	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
+	local pressInFlight, releaseInFlight = togglesInFlight(now)
 
 	-- Do not send a second toggle while the release is still on its way
 	if releaseInFlight then

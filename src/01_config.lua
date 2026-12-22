@@ -74,7 +74,7 @@ do
 end
 
 local ClientCtx = {
-	Version        = "2.8",
+	Version        = "2.9",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },

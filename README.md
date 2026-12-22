@@ -21,7 +21,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 | `05b_esp.lua`, `05c_movement_farm.lua`, `05d_auto_mission.lua`, `05e_mission_escort.lua` | ESP, fly and farm, missions, villager escort |
 | `06_ui_lifecycle.lua` | BeverlyLIB UI, HUD, unload |
 
-`parry-lab/` is the offline timing lab (not bundled). `python -I parry-lab/tools/test_calibration.py` checks the calibration logic.
+`parry-lab/` is the offline timing lab (not bundled). `python -I parry-lab/tools/test_calibration.py` checks the calibration logic, `python -I parry-lab/tools/test_engine.py` runs the shipped parry engine against several attackers.
 
 ## Verified facts
 
@@ -104,7 +104,7 @@ R6 bodies play the animation in an `Animation`'s `ID` attribute instead of `Anim
 - Learned parry offsets need real fights to accumulate (3 matched outcomes per animation, or 2 that agree within 50 ms).
 - Attack timings other than the common demon punches, their heavies, the Hand Demon roar and those in `parry-lab/data`. The four Swamp attacks, the eight R6 Axe and Flail timings and four hit times moved after their trail marker are estimates.
 - Mission names set by the server (`missionMarker`, `CrowDelivery`, `EscortStalkActive`, `StartingQueue`) are not in the client dump; they need an active mission to re-check.
-- v2.8 as a whole: it was built after the last game session, so the measured hit times and the guard fix for several attackers have not been fought with yet.
+- v2.8 and v2.9 as a whole: they were built after the last game session, so the measured hit times and the guard fix for several attackers have not been fought with yet.
 - Raids in game, and whether clicking the flowers of a flower mission counts.
 - Insta-Kill has no effect: a client only controls NPCs it simulates, and none of the hostile ones were.
 - Parry against real players.

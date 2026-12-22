@@ -75,7 +75,7 @@ do
 end
 
 local ClientCtx = {
-	Version        = "2.8",
+	Version        = "2.9",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
@@ -490,6 +490,13 @@ function Adapter.isHostile(model)
 	return true
 end
 
+-- Block is a toggle, so a second press or release must wait until the server has answered the first.
+local function togglesInFlight(now)
+	local window = ClientCtx.getPingSec() * 1.45 + 0.16
+	return Adapter._pressInFlight and now - Adapter.lastBlockPressSendAt < window,
+		Adapter._releaseInFlight and now - Adapter.lastBlockReleaseSendAt < window
+end
+
 -- Reads REAL live server-replicated defense state from LocalPlayer.Character
 function Adapter.getDefenseState()
 	local now = os.clock()
@@ -542,9 +549,7 @@ function Adapter.getDefenseState()
 	local posturePct = math.clamp(posture / postureMax, 0, 1)
 
 	local phys = ClientCtx.Physics
-	local inFlightWin = ClientCtx.getPingSec() * 1.45 + 0.16
-	local pressInFlight   = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
-	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
+	local pressInFlight, releaseInFlight = togglesInFlight(now)
 	if Adapter._pressInFlight and not pressInFlight then Adapter._pressInFlight = false end
 	if Adapter._releaseInFlight and not releaseInFlight then Adapter._releaseInFlight = false end
 
@@ -553,13 +558,8 @@ function Adapter.getDefenseState()
 	local parryCdRem = isBlocking and math.max(0, phys.parryCooldown - (now - Adapter.lastParryStartAt)) or 0
 	local dodgeCdRem = math.max(0, phys.dodgeCooldown - (now - Adapter.lastDodgeSendAt))
 
-	local parryReady = (not isStunned)
-		and (not isBlocking)
-		and (not hasNLCD)
-		and (not pressInFlight)
-		and (not releaseInFlight)
-
-	local blockReady = (not isStunned)
+	-- One press is both: it parries early on and blocks after that
+	local guardReady = (not isStunned)
 		and (not isBlocking)
 		and (not hasNLCD)
 		and (not pressInFlight)
@@ -597,8 +597,8 @@ function Adapter.getDefenseState()
 		posture           = posture,
 		postureMax        = postureMax,
 		posturePct        = posturePct,
-		canParry          = parryReady,
-		canBlock          = blockReady,
+		canParry          = guardReady,
+		canBlock          = guardReady,
 		canDodge          = dodgeReady,
 	}
 end
@@ -609,9 +609,7 @@ function Adapter.pressBlock()
 	local char = LocalPlayer.Character
 	if not char then return false end
 	local now = os.clock()
-	local inFlightWin = ClientCtx.getPingSec() * 1.45 + 0.16
-	local pressInFlight = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
-	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
+	local pressInFlight, releaseInFlight = togglesInFlight(now)
 
 	-- Already pressing (in-flight) -> do not double-toggle
 	if pressInFlight then
@@ -640,9 +638,7 @@ function Adapter.releaseBlock()
 	local char = LocalPlayer.Character
 	if not char then return false end
 	local now = os.clock()
-	local inFlightWin = ClientCtx.getPingSec() * 1.45 + 0.16
-	local pressInFlight = Adapter._pressInFlight and ((now - Adapter.lastBlockPressSendAt) < inFlightWin)
-	local releaseInFlight = Adapter._releaseInFlight and ((now - Adapter.lastBlockReleaseSendAt) < inFlightWin)
+	local pressInFlight, releaseInFlight = togglesInFlight(now)
 
 	-- Do not send a second toggle while the release is still on its way
 	if releaseInFlight then
@@ -3234,12 +3230,6 @@ function Cal.lungeStuds(animId)
 	return lunges[animId] or 0
 end
 
-function Cal.lungeCount()
-	local n = 0
-	for _ in pairs(lunges) do n += 1 end
-	return n
-end
-
 function Cal.forgetLunge(animId)
 	travels[animId], lunges[animId] = nil, nil
 	dirty = true
@@ -3499,10 +3489,14 @@ function Learn.addSample(animId, position)
 	dirty = true
 end
 
+-- NPC swings change speed in the middle and are measured to a few ms already; listed hits (the roar) are
+-- chosen for how the engine answers them
+local function isLearnable(spec)
+	return spec and not spec.release and not spec.multiHits
+end
+
 function Learn.watch(model, track, animId, spec)
-	-- NPC swings change speed in the middle and are measured to a few ms already; listed hits (the roar) are
-	-- chosen for how the engine answers them
-	if spec.release or spec.multiHits then return end
+	if not isLearnable(spec) then return end
 	swings[track] = { model = model, animId = animId, spec = spec, startedAt = os.clock(), lastHitAt = 0 }
 end
 
@@ -3550,13 +3544,13 @@ function Learn.start()
 	if Learn.Running then return end
 	Learn.Running = true
 	for animId, ring in pairs(Cal.readFile(fileName()) or {}) do
-		local clean = {}
-		for _, v in ipairs(type(ring) == "table" and ring or {}) do
-			if type(v) == "number" and v >= EARLIEST then clean[#clean + 1] = v end
-		end
-		if #clean > 0 then
-			samples[tostring(animId)] = clean
-			learned[tostring(animId)] = findHits(clean)
+		if type(ring) == "table" and isLearnable(ClientCtx.Catalogs.ATTACKS[animId]) then
+			local clean = {}
+			for _, v in ipairs(ring) do
+				if type(v) == "number" and v >= EARLIEST then clean[#clean + 1] = v end
+			end
+			samples[animId] = clean
+			learned[animId] = findHits(clean)
 		end
 	end
 	ClientCtx.regConn(game:GetService("RunService").Heartbeat:Connect(function()
@@ -3748,8 +3742,8 @@ function Engine.chooseAction(spec, defState, cfg)
 	if not defState or not defState.alive or defState.isStunned then
 		return nil
 	end
-	if defState.isParrying or defState.isDodging then
-		return nil -- already protected
+	if defState.isDodging then
+		return nil
 	end
 
 	local wantDodge = (spec.resp == "dodge")
@@ -3764,6 +3758,12 @@ function Engine.chooseAction(spec, defState, cfg)
 				return "block"
 			end
 		end
+		return nil
+	end
+
+	-- The parry covers this one too. Its marker outlasts a parry that landed by about 80 ms; the server already takes
+	-- the next press then, and canParry says so.
+	if defState.isParrying and not defState.canParry then
 		return nil
 	end
 
@@ -3820,151 +3820,84 @@ local function feintEarly(name)
 	Adapter.tapFeintAsync(function() Engine._feintBusy = false end)
 end
 
--- Executes a defensive action (handles 2-layer mid-swing Feint, FeintCD fallback, and dynamic block hold)
-local function executeDefense(actionKind, threatName, remSec, threatOrigin, animId)
-	local now = os.clock()
-	local cfg = ClientCtx.Cfg
-	local def = Adapter.getDefenseState()
-	if not def.alive or def.isStunned then return false end
+local DEFENSE_STAT = { parry = "parriesTriggered", block = "blocksTriggered", dodge = "dodgesTriggered" }
 
-	-- Mid-swing with the feint on cooldown a parry would be blocked by the server
-	if cfg.feintOwnSwing and def.isSwinging and def.hasFeintCD then
-		if def.canDodge then
-			local okD, dir = Adapter.fireDodge(threatOrigin)
-			if okD then
-				Engine.Stats.dodgesTriggered += 1
-				Engine.Stats.lastActionText = ("DODGE[FCD] (%s) <- %s"):format(tostring(dir or "?"), tostring(threatName))
-				Engine.Stats.lastActionAt = now
-				Engine.Stats.lastThreatName = tostring(threatName)
-				Engine._lastDefenseAt = now
-				Engine._lastDefenseKind = "dodge"
-				Engine.recordEvent({
-					kind = "FEINT_CD_DODGE",
-					name = threatName,
-					animId = animId,
-					remMs = math.floor((remSec or 0) * 1000),
-					note = ("dir=%s animFX=%d"):format(tostring(dir), def.activeAnimFX or 0),
-				})
+local function noteDefense(kind, threatName)
+	local now = os.clock()
+	Engine.Stats[DEFENSE_STAT[kind]] += 1
+	Engine.Stats.lastActionText = ("%s <- %s"):format(kind:upper(), tostring(threatName))
+	Engine.Stats.lastActionAt = now
+	Engine.Stats.lastThreatName = tostring(threatName)
+	Engine._lastDefenseAt = now
+	Engine._lastDefenseKind = kind
+end
+
+-- Sends the press or the dash and records it. `threat` = { name, rem, origin, animId }.
+local function sendDefense(kind, threat)
+	local cfg = ClientCtx.Cfg
+	local note
+	if kind == "dodge" then
+		local sent, direction = Adapter.fireDodge(threat.origin)
+		if not sent then return false end
+		note = "dir=" .. tostring(direction)
+	else
+		if not Adapter.pressBlock() then return false end
+		local hold = math.clamp(cfg.minHoldSec + ClientCtx.getPingSec() * 0.35 + math.max(0, threat.rem), cfg.minHoldSec, cfg.maxHoldSec)
+		Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, os.clock() + hold)
+		note = ("hold=%.0fms"):format(hold * 1000)
+	end
+	noteDefense(kind, threat.name)
+	Engine.recordEvent({ kind = kind:upper(), name = threat.name, animId = threat.animId, remMs = math.floor(threat.rem * 1000), note = note })
+	return true
+end
+
+-- The same once our own swing has ended, if we are still able to.
+local function sendAfterSwing(kind, threat, dueAt)
+	Engine._feintBusy = false
+	if not ClientCtx.isAlive() or not ClientCtx.Cfg.enabled then return end
+	local state = Adapter.getDefenseState()
+	if not state.alive or state.isStunned or (kind == "dodge" and not state.canDodge) then return end
+	threat.rem = dueAt - os.clock()
+	sendDefense(kind, threat)
+end
+
+-- Answers a threat. The server refuses a guard while we swing, so the swing is feinted first; with the feint on
+-- cooldown we dash, or wait for the swing to end.
+local function executeDefense(kind, threat)
+	local now = os.clock()
+	local state = Adapter.getDefenseState()
+	if not state.alive or state.isStunned then return false end
+
+	local function record(event)
+		Engine.recordEvent({ kind = event, name = threat.name, animId = threat.animId, remMs = math.floor(threat.rem * 1000),
+			note = "animFX=" .. state.activeAnimFX })
+	end
+
+	if ClientCtx.Cfg.feintOwnSwing and state.isSwinging then
+		local dueAt = now + threat.rem
+		if state.hasFeintCD then
+			if state.canDodge and sendDefense("dodge", threat) then return true end
+			if state.activeAnimFX > 0 and not Engine._feintBusy then
+				Engine._feintBusy = true
+				record("FEINT_CD_WAIT")
+				task.spawn(function()
+					while ClientCtx.isAlive() and Adapter.activeAnimFXCount > 0 and os.clock() - now < 0.16 do
+						task.wait(0.012)
+					end
+					sendAfterSwing("parry", threat, dueAt)
+				end)
 				return true
 			end
-		end
-		-- If actively locked in server AnimationFX_* and cannot dodge, briefly wait for swing to finish before pressing Block
-		if (def.activeAnimFX or 0) > 0 and (not Engine._feintBusy) then
+		elseif not Engine._feintBusy and now - Adapter.lastFeintSendAt > FEINT_REPEAT then
 			Engine._feintBusy = true
-			Engine.recordEvent({
-				kind = "FEINT_CD_WAIT",
-				name = threatName,
-				animId = animId,
-				remMs = math.floor((remSec or 0) * 1000),
-				note = "animFX=" .. tostring(def.activeAnimFX),
-			})
-			task.spawn(function()
-				local t0 = os.clock()
-				while ClientCtx.isAlive() and (Adapter.activeAnimFXCount or 0) > 0 and (os.clock() - t0) < 0.16 do
-					task.wait(0.012)
-				end
-				Engine._feintBusy = false
-				if not ClientCtx.isAlive() or not ClientCtx.Cfg.enabled then return end
-				local d2 = Adapter.getDefenseState()
-				if not d2.alive or d2.isStunned then return end
-				if Adapter.pressBlock() then
-					local rtt = ClientCtx.getPingSec()
-					local hold = math.clamp(cfg.minHoldSec + rtt * 0.35, cfg.minHoldSec, cfg.maxHoldSec)
-					Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, os.clock() + hold)
-					Engine.Stats.parriesTriggered += 1
-					Engine._lastDefenseAt = os.clock()
-					Engine._lastDefenseKind = "parry"
-				end
-			end)
+			Engine.Stats.feintsTriggered += 1
+			record("FEINT_BEFORE_" .. kind:upper())
+			Adapter.tapFeintAsync(function() sendAfterSwing(kind, threat, dueAt) end)
 			return true
 		end
-		-- Otherwise the swing is over: parry without waiting
 	end
 
-	-- 2-layer mid-swing Feint before Block/Dodge (only when FeintCD is NOT active!)
-	if cfg.feintOwnSwing and def.isSwinging and (not def.hasFeintCD) and (not Engine._feintBusy)
-		and now - Adapter.lastFeintSendAt > FEINT_REPEAT then
-		Engine._feintBusy = true
-		Engine.Stats.feintsTriggered += 1
-		Engine.recordEvent({
-			kind = "FEINT_BEFORE_" .. actionKind:upper(),
-			name = threatName,
-			animId = animId,
-			remMs = math.floor((remSec or 0) * 1000),
-			note = ("animFX=%d ping=%dms"):format(def.activeAnimFX or 0, math.floor(ClientCtx.getPingSec() * 1000)),
-		})
-		Adapter.tapFeintAsync(function(okFeint)
-			Engine._feintBusy = false
-			if not ClientCtx.isAlive() or not ClientCtx.Cfg.enabled then return end
-			local d2 = Adapter.getDefenseState()
-			if not d2.alive or d2.isStunned then return end
-			if actionKind == "dodge" then
-				if d2.canDodge then
-					Adapter.fireDodge(threatOrigin)
-					Engine.Stats.dodgesTriggered += 1
-					Engine._lastDefenseAt = os.clock()
-					Engine._lastDefenseKind = "dodge"
-				end
-			else
-				if Adapter.pressBlock() then
-					local rtt = ClientCtx.getPingSec()
-					local hold = math.clamp(cfg.minHoldSec + rtt * 0.35, cfg.minHoldSec, cfg.maxHoldSec)
-					Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, os.clock() + hold)
-					Engine.Stats.parriesTriggered += 1
-					Engine._lastDefenseAt = os.clock()
-					Engine._lastDefenseKind = "parry"
-				end
-			end
-		end)
-		return true
-	end
-
-	if actionKind == "dodge" then
-		local ok, dir = Adapter.fireDodge(threatOrigin)
-		if ok then
-			Engine.Stats.dodgesTriggered += 1
-			Engine.Stats.lastActionText = ("DODGE (%s) <- %s"):format(tostring(dir or "?"), tostring(threatName))
-			Engine.Stats.lastActionAt = now
-			Engine.Stats.lastThreatName = tostring(threatName)
-			Engine._lastDefenseAt = now
-			Engine._lastDefenseKind = "dodge"
-			Engine.recordEvent({
-				kind = "DODGE",
-				name = threatName,
-				animId = animId,
-				remMs = math.floor((remSec or 0) * 1000),
-				note = "dir=" .. tostring(dir),
-			})
-			return true
-		end
-		return false
-	else
-		local ok = Adapter.pressBlock()
-		if ok then
-			local rtt = ClientCtx.getPingSec()
-			local dynHold = math.clamp(cfg.minHoldSec + rtt * 0.35 + math.max(0, remSec or 0), cfg.minHoldSec, cfg.maxHoldSec)
-			Engine._blockReleaseAt = math.max(Engine._blockReleaseAt, now + dynHold)
-			if actionKind == "parry" then
-				Engine.Stats.parriesTriggered += 1
-			else
-				Engine.Stats.blocksTriggered += 1
-			end
-			Engine.Stats.lastActionText = ("%s <- %s"):format(actionKind:upper(), tostring(threatName))
-			Engine.Stats.lastActionAt = now
-			Engine.Stats.lastThreatName = tostring(threatName)
-			Engine._lastDefenseAt = now
-			Engine._lastDefenseKind = actionKind
-			Engine.recordEvent({
-				kind = actionKind:upper(),
-				name = threatName,
-				animId = animId,
-				remMs = math.floor((remSec or 0) * 1000),
-				note = ("hold=%.0fms"):format(dynHold * 1000),
-			})
-			return true
-		end
-		return false
-	end
+	return sendDefense(kind, threat)
 end
 
 -- ============================================================================
@@ -4739,9 +4672,8 @@ local function stepEngine(dt)
 	-- 4. FIRE EARLIEST URGENT DEFENSE ACTION
 	-- ------------------------------------------------------------------------
 	if bestCandidate then
-		if executeDefense(bestCandidate.actionKind, bestCandidate.name, bestCandidate.rem, bestCandidate.originPos, bestCandidate.animId) then
-			if bestCandidate.onFire then bestCandidate.onFire() end
-		end
+		local threat = { name = bestCandidate.name, rem = bestCandidate.rem, origin = bestCandidate.originPos, animId = bestCandidate.animId }
+		if executeDefense(bestCandidate.actionKind, threat) then bestCandidate.onFire() end
 	end
 end
 

@@ -129,12 +129,6 @@ function Cal.lungeStuds(animId)
 	return lunges[animId] or 0
 end
 
-function Cal.lungeCount()
-	local n = 0
-	for _ in pairs(lunges) do n += 1 end
-	return n
-end
-
 function Cal.forgetLunge(animId)
 	travels[animId], lunges[animId] = nil, nil
 	dirty = true

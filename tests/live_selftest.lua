@@ -88,6 +88,9 @@ section("parry decisions", function()
 		{ "guard already up -> nothing", hit, { canParry = false, canBlock = false, isBlocking = true }, nil },
 		{ "guard up, unblockable -> dash", { blockable = false }, { canParry = false, isBlocking = true }, "dodge" },
 		{ "unparryable -> dash", { blockable = true, unparryable = true }, {}, "dodge" },
+		{ "parrying, unparryable from another -> dash", { blockable = false, unparryable = true },
+			{ isParrying = true, isBlocking = true, canParry = false, canBlock = false }, "dodge" },
+		{ "parry landed, marker still there -> parry", hit, { isParrying = true }, "parry" },
 		{ "stunned -> nothing", hit, { isStunned = true }, nil },
 	}
 	for _, c in ipairs(cases) do

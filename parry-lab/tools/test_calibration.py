@@ -34,7 +34,7 @@ _G.__ClientCtxNS = {
     },
     LocalPlayer = { CharacterAdded = signal },
   },
-  Catalogs = { ATTACKS = { ["111"] = { hitAt = 0.4 }, ["222"] = { hitAt = 0.5 } } },
+  Catalogs = { ATTACKS = { ["111"] = { hitAt = 0.4 }, ["222"] = { hitAt = 0.5 }, H1 = { hitAt = 0.3 } } },
   isAlive = function() return true end,
   regConn = function(c) return c end,
   regCleanup = function() end,

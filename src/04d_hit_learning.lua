@@ -91,10 +91,14 @@ function Learn.addSample(animId, position)
 	dirty = true
 end
 
+-- NPC swings change speed in the middle and are measured to a few ms already; listed hits (the roar) are
+-- chosen for how the engine answers them
+local function isLearnable(spec)
+	return spec and not spec.release and not spec.multiHits
+end
+
 function Learn.watch(model, track, animId, spec)
-	-- NPC swings change speed in the middle and are measured to a few ms already; listed hits (the roar) are
-	-- chosen for how the engine answers them
-	if spec.release or spec.multiHits then return end
+	if not isLearnable(spec) then return end
 	swings[track] = { model = model, animId = animId, spec = spec, startedAt = os.clock(), lastHitAt = 0 }
 end
 
@@ -142,13 +146,13 @@ function Learn.start()
 	if Learn.Running then return end
 	Learn.Running = true
 	for animId, ring in pairs(Cal.readFile(fileName()) or {}) do
-		local clean = {}
-		for _, v in ipairs(type(ring) == "table" and ring or {}) do
-			if type(v) == "number" and v >= EARLIEST then clean[#clean + 1] = v end
-		end
-		if #clean > 0 then
-			samples[tostring(animId)] = clean
-			learned[tostring(animId)] = findHits(clean)
+		if type(ring) == "table" and isLearnable(ClientCtx.Catalogs.ATTACKS[animId]) then
+			local clean = {}
+			for _, v in ipairs(ring) do
+				if type(v) == "number" and v >= EARLIEST then clean[#clean + 1] = v end
+			end
+			samples[animId] = clean
+			learned[animId] = findHits(clean)
 		end
 	end
 	ClientCtx.regConn(game:GetService("RunService").Heartbeat:Connect(function()
