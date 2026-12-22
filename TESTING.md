@@ -1,6 +1,6 @@
 # Testing
 
-Last run: 2026-12-22. The slayer fights and the self-test are from v3.0, the other live results from v2.7. Forest (PlaceId `14220581641`, PlaceVersion `1066`) first, then Plains (`14220581884`, `1007`) with a level 11 character at 170 to 270 ms ping.
+Last run: 2026-12-22. v1.0 is the public release of the build tested here as v3.0; v2.x and v3.0 are internal numbers from before it. The slayer fights and the self-test are from v3.0, the other live results from v2.7. Forest (PlaceId `14220581641`, PlaceVersion `1066`) first, then Plains (`14220581884`, `1007`) with a level 11 character at 170 to 270 ms ping.
 
 ## How to run
 

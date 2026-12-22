@@ -75,7 +75,7 @@ do
 end
 
 local ClientCtx = {
-	Version        = "3.0",
+	Version        = "1.0",
 	VerifiedGameId = 4127666953,
 	VerifiedPlaces = {
 		[14220581261] = { name = "Tokyo", version = 1876 },
@@ -9853,11 +9853,11 @@ local function initUI()
 		Edition  = "Premium",
 		Stats    = false,
 		Changes  = {
-			"Pathfinding walker with stuck recovery",
-			"Speed governor, backs off when the server pulls you back",
-			"Parry learns hit timing from real outcomes",
-			"Keeps the dash for unblockables, holds facing on parried hits",
-			"Crow and prop missions move at legit speeds",
+			"Auto Parry and Dodge",
+			"Auto Farm, Boss, Raid and Priority Farm",
+			"Auto Mission with Auto Queue",
+			"Player and NPC ESP",
+			"Fly and High Speed",
 			("%d moves, %d counters, %d VFX"):format(nAttacks, nCounters, nPackets),
 		},
 	})
